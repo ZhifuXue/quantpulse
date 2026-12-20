@@ -609,20 +609,6 @@ func (c *TencentClient) fetchSinaCNMinuteKlines(ctx context.Context, code, inter
 	}
 	u := fmt.Sprintf("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=%s&scale=%s&ma=no&datalen=%d",
 		url.QueryEscape(code), scale, limit)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse/1.0)")
-	req.Header.Set("Referer", "https://finance.sina.com.cn/")
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("sina cn kline HTTP %d", resp.StatusCode)
-	}
 	var rows []struct {
 		Day    string `json:"day"`
 		Open   string `json:"open"`
@@ -631,8 +617,46 @@ func (c *TencentClient) fetchSinaCNMinuteKlines(ctx context.Context, code, inter
 		Close  string `json:"close"`
 		Volume string `json:"volume"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&rows); err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-time.After(180 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse/1.0)")
+		req.Header.Set("Referer", "https://finance.sina.com.cn/")
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			lastErr = fmt.Errorf("sina cn kline HTTP %d", resp.StatusCode)
+			continue
+		}
+		rows = rows[:0]
+		err = json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&rows)
+		_ = resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(rows) > 0 {
+			lastErr = nil
+			break
+		}
+		lastErr = fmt.Errorf("empty sina cn minute rows for %s", code)
+	}
+	if lastErr != nil {
+		return nil, lastErr
 	}
 	bars := make([]types.Bar, 0, len(rows))
 	for _, r := range rows {
@@ -690,22 +714,39 @@ func applySinaQFQToDailyBars(ctx context.Context, client *http.Client, code stri
 	if ok && time.Now().Before(cached.expiresAt) {
 		entries = cached.entries
 	} else {
-		fctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
 		u := fmt.Sprintf("https://finance.sina.com.cn/realstock/company/%s/qfq.js", url.PathEscape(key))
-		req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
-		if err != nil {
-			return
+		var raw []byte
+		fetched := false
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-time.After(150 * time.Millisecond):
+				case <-ctx.Done():
+					return
+				}
+			}
+			fctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
+			if err != nil {
+				cancel()
+				return
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse/1.0)")
+			req.Header.Set("Referer", "https://finance.sina.com.cn/")
+			resp, err := client.Do(req)
+			if err != nil {
+				cancel()
+				continue
+			}
+			raw, err = io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+			_ = resp.Body.Close()
+			cancel()
+			if err == nil && resp.StatusCode == http.StatusOK && len(raw) > 0 {
+				fetched = true
+				break
+			}
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse/1.0)")
-		req.Header.Set("Referer", "https://finance.sina.com.cn/")
-		resp, err := client.Do(req)
-		if err != nil {
-			return
-		}
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-		_ = resp.Body.Close()
-		if err != nil || resp.StatusCode != http.StatusOK {
+		if !fetched {
 			return
 		}
 		txt := string(raw)

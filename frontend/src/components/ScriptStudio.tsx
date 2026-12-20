@@ -48,13 +48,13 @@ export const ScriptStudio: React.FC<Props> = ({
   const [language, setLanguage] = useState<'js' | 'python'>(initial?.language || 'js');
   const [description, setDescription] = useState(initial?.description || '');
   const [code, setCode] = useState(initial?.code || '');
-  const [testSymbol, setTestSymbol] = useState('sh601318');
+  const [testSymbol, setTestSymbol] = useState('sh600519');
   const [testInterval, setTestInterval] = useState('1d');
-  const [riskLevel, setRiskLevel] = useState(82);
+  const [riskLevel, setRiskLevel] = useState(88);
   const [validationMsg, setValidationMsg] = useState('');
   const [mbReport, setMbReport] = useState<MultiBatchReport | null>(null);
   const [running, setRunning] = useState(false);
-  const [fusionSym, setFusionSym] = useState('usNVDA');
+  const [fusionSym, setFusionSym] = useState('sh600519');
   const [fusionBusy, setFusionBusy] = useState(false);
   const [activeFusionSpec, setActiveFusionSpec] = useState<SymbolFusionSpec | null>(null);
 

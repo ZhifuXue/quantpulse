@@ -55,9 +55,9 @@ export const CommandCenter: React.FC<Props> = ({
   onJumpTab,
 }) => {
   const [quickSym, setQuickSym] = useState('sh600519');
-  const [quickStrat, setQuickStrat] = useState('evo_bandit_alpha_predator');
+  const [quickStrat, setQuickStrat] = useState('symbol_apex_fusion');
   const [quickBroker, setQuickBroker] = useState('paper');
-  const [quickCash, setQuickCash] = useState(200000);
+  const [quickCash, setQuickCash] = useState(300000);
   const [creating, setCreating] = useState(false);
 
   const runningBots = bots.filter((b) => b.status === 'running').length;
@@ -71,7 +71,7 @@ export const CommandCenter: React.FC<Props> = ({
         strategyId: quickStrat,
         brokerId: quickBroker,
         allocatedCash: quickCash,
-        riskLevel: 68,
+        riskLevel: 88,
         autoStart: true,
       });
     } finally {
@@ -179,7 +179,7 @@ export const CommandCenter: React.FC<Props> = ({
                   <h2 className="qp-card-title">专业手动部署托管实例</h2>
                   <div className="qp-card-sub">自定义指定单一标的、策略与资金</div>
                 </div>
-                <span className="qp-tag blue">PRO</span>
+                <span className="qp-tag amber">默认进取最高收益 · 牛熊全周期</span>
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

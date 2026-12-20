@@ -245,6 +245,7 @@ export default function App() {
           <div className="qp-header-left">
             <h1 className="qp-page-title">{activeNav.title}</h1>
             <span className="qp-tag green">国内直连免翻墙</span>
+            <span className="qp-tag amber">默认进取最高收益</span>
             {data.risk.killSwitchActive && <span className="qp-tag red">熔断锁定中</span>}
           </div>
 

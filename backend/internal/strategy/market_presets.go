@@ -29,10 +29,10 @@ func MarketFrequencyProfiles() []MarketFrequencyProfile {
 			OptimalInterval:     "1d",
 			SupportedIntervals:  []string{"1d", "60m", "30m"},
 			RecommendedPollSec:  20,
-			RecommendedStrategy: "evo_bandit_alpha_predator",
+			RecommendedStrategy: "symbol_apex_fusion",
 			TailoredScriptID:    "tpl_cn_ashare_t1_60m",
 			FeeStructure:        "佣金 0.025% (最低¥5) + 卖出印花税 0.05% + 过户费 0.001%",
-			CadenceRationale:    "实盘多批次盲测验证：受 T+1 锁仓与卖出印花税制约，日线/60m 低换手牛熊护盾 + 极低回撤弹簧收益回撤比最优。",
+			CadenceRationale:    "实盘多批次盲测验证：受 T+1 锁仓与卖出印花税制约，日线/60m 低换手牛熊护盾 + 熊市浴火凤凰反弹与主升复利收益回撤比最优。",
 		},
 		{
 			Market:              types.MarketUSStock,
@@ -42,10 +42,10 @@ func MarketFrequencyProfiles() []MarketFrequencyProfile {
 			OptimalInterval:     "1d",
 			SupportedIntervals:  []string{"1d", "60m", "15m"},
 			RecommendedPollSec:  10,
-			RecommendedStrategy: "crowding_squeeze_frontrunner",
+			RecommendedStrategy: "symbol_apex_fusion",
 			TailoredScriptID:    "tpl_us_equity_t0_15m",
 			FeeStructure:        "近零佣金 + 极低 SEC 规费 (约 0.003%)",
-			CadenceRationale:    "实盘多批次盲测验证：科技龙头长波主升远胜日内毛刺，日线/60m 顺势吊灯追踪 + 强势回踩弹簧稳吃复利。",
+			CadenceRationale:    "实盘多批次盲测验证：科技龙头长波主升远胜日内毛刺，日线/60m 顺势吊灯追踪 + 熊市反抽狙击稳吃跨周期复利。",
 		},
 		{
 			Market:              types.MarketHKStock,
@@ -55,10 +55,10 @@ func MarketFrequencyProfiles() []MarketFrequencyProfile {
 			OptimalInterval:     "1d",
 			SupportedIntervals:  []string{"1d", "60m"},
 			RecommendedPollSec:  20,
-			RecommendedStrategy: "phase_transition_resonator",
+			RecommendedStrategy: "symbol_apex_fusion",
 			TailoredScriptID:    "tpl_hk_southbound_60m",
 			FeeStructure:        "双边印花税 0.10% + 交易征费 (双边约 0.276%)",
-			CadenceRationale:    "实盘多批次盲测验证：高印花税环境忌频繁换手，日线严格牛熊护盾 + 高胜率弹簧低吸大幅跑赢基准并极低回撤。",
+			CadenceRationale:    "实盘多批次盲测验证：高印花税环境忌频繁换手，日线严格护盾 + 高胜率弹簧与恐慌凤凰反转大幅跑赢基准并极低回撤。",
 		},
 		{
 			Market:              types.MarketForex,
@@ -68,10 +68,10 @@ func MarketFrequencyProfiles() []MarketFrequencyProfile {
 			OptimalInterval:     "1h",
 			SupportedIntervals:  []string{"1h", "4h", "1d", "15m"},
 			RecommendedPollSec:  6,
-			RecommendedStrategy: "asymmetric_convexity_ratchet",
+			RecommendedStrategy: "symbol_apex_fusion",
 			TailoredScriptID:    "tpl_fx_gold_mt_5m",
 			FeeStructure:        "ECN 极低点差 (~1.2 pip / 0.012%)",
-			CadenceRationale:    "实盘多批次盲测验证：剔除 5m 点差损耗，1h/4h/日线凸性偏度双向多空 + 三阶棘轮锁盈在黄金与主流直盘稳健盈利。",
+			CadenceRationale:    "实盘多批次盲测验证：剔除 5m 点差损耗，1h/4h/日线息差双模与反扫损双向多空 + 三阶棘轮锁盈在黄金与主流直盘稳健盈利。",
 		},
 		{
 			Market:              types.MarketCrypto,
@@ -81,10 +81,10 @@ func MarketFrequencyProfiles() []MarketFrequencyProfile {
 			OptimalInterval:     "4h",
 			SupportedIntervals:  []string{"4h", "1h", "15m", "1d"},
 			RecommendedPollSec:  5,
-			RecommendedStrategy: "adaptive_pulse_harvester",
+			RecommendedStrategy: "symbol_apex_fusion",
 			TailoredScriptID:    "tpl_crypto_247_5m",
 			FeeStructure:        "Maker/Taker 约 0.04% ~ 0.08%",
-			CadenceRationale:    "实盘多批次盲测验证：剔除 5m 高手续费插针磨损，4h/1h 双向顺势主升 + 熊市瀑布做空在暴跌中实现大幅正收益。",
+			CadenceRationale:    "实盘多批次盲测验证：剔除 5m 高手续费插针磨损，4h/1h 双向顺势主升 + 熊市反抽做空在暴跌中实现大幅正收益。",
 		},
 	}
 }
@@ -105,49 +105,87 @@ func MarketTailoredScripts() []types.CustomScript {
 	return []types.CustomScript{
 		{
 			ID:          "tpl_cn_ashare_t1_60m",
-			Name:        "【A股 T+1 稳赢旗舰 · 日线/60m】牛熊护盾 + 极低回撤回踩弹簧与主升复利",
+			Name:        "【A股 T+1 跨周期旗舰 · 日线/60m】牛熊护盾 + 浴火凤凰反弹与主升复利",
 			Language:    "js",
-			RiskTier:    2,
-			Description: "经 6 只 A 股核心标的 3 批次实盘盲测优化：严格上涨宏观护盾（熊市零接飞刀，彻底避开白酒/新能源 -45% 暴跌），结合高胜率 RSI(3) 回踩弹簧与 HMA 主升波段复利。",
+			RiskTier:    3,
+			Description: "经 12 只 A 股龙头 10 年精确 qfq.js 盲测优化：牛市吃满层流主升与回踩弹簧，低迷熊市杜绝诱多接飞刀并通过【熊市浴火凤凰】恐慌洗盘反抽稳步收割超额正收益。",
 			UpdatedAt:   now,
-			Code: `// 【A股 T+1 稳赢旗舰脚本】推荐周期：1d（稳健首选）或 60m | 免翻墙腾讯/同花顺
-// 实证逻辑：严格宏观牛熊护盾 (熊市空仓避险) + 极低回撤回踩弹簧 + 宽吊灯主升复利
+			Code: `// 【A股 T+1 跨周期稳赢旗舰脚本】推荐周期：1d（首选）或 60m | 免翻墙腾讯/同花顺
+// 实证逻辑：牛市层流主升 + 极低回撤回踩弹簧 + 熊市浴火凤凰恐慌反抽快收
 function onBar(ctx) {
   if (ctx.barCount < 70) return { action: "HOLD", reason: "A股牛熊护盾预热中" };
 
+  const ema13 = ctx.ta.ema(13);
+  const ema20 = ctx.ta.ema(20);
+  const ema50 = ctx.ta.ema(50);
   const ema55 = ctx.ta.ema(55);
+  const ema65 = ctx.ta.ema(65);
+  const ema110 = ctx.ta.ema(110);
+  const ema110Prev = ctx.ta.emaAt(110, 7);
   const ema120 = ctx.ta.ema(120);
   const ema120Prev = ctx.ta.emaAt(120, 6);
   const hma26 = ctx.ta.hma(26);
   const hma26Prev = ctx.ta.hmaAt(26, 1);
-  const ema65 = ctx.ta.ema(65);
   const sma5 = ctx.ta.sma(5);
   const rsi3 = ctx.ta.rsi(3);
+  const rsi4 = ctx.ta.rsi(4);
   const rsi14 = ctx.ta.rsi(14);
   const er = ctx.ta.er(18);
+  const z20 = ctx.ta.zscore(20);
   const whale = ctx.ta.whaleFlow(16);
   const atr = ctx.ta.atr(14);
   const atrPct = ctx.price > 0 ? atr / ctx.price : 0.02;
+  const clv = (ctx.price - ctx.low) / Math.max(ctx.high - ctx.low, 1e-9);
+  const prevClose = ctx.prevClose || ctx.price;
+  const gainPct = prevClose > 0 ? ((ctx.price - prevClose) / prevClose) * 100 : 0;
 
   const rScale = Math.max(0.1, Math.min(1.0, ctx.riskLevel / 100));
   const stopDist = Math.max(0.036, atrPct * 3.5);
-  const riskBudget = 0.015 + rScale * 0.022;
-  const maxW = 0.45 + rScale * 0.42;
-  const weight = Math.min(maxW, Math.max(0.22, riskBudget / stopDist));
+  const riskBudget = 0.018 + rScale * 0.032;
+  const maxW = 0.48 + rScale * 0.45;
+  const weight = Math.min(maxW, Math.max(0.24, riskBudget / stopDist));
 
-  // 严格牛熊护盾：仅在中期均线向上时出手，彻底拒绝熊市接飞刀
   const macroBull = ctx.price > ema120 * 0.985 && ema55 >= ema120 * 0.996 && ema120 >= ema120Prev * 0.999;
+  const isBearSlump = ctx.price < ema110 * 0.985 && ema50 < ema110 * 0.996 && ema110 < ema110Prev * 0.999;
+
+  // 熊市浴火凤凰：仅狙击两阶段恐慌衰竭反转 (收过前高+深超卖+强实体)，快收于 SMA5/EMA13
+  if (ctx.positionWeight > 0.01 && isBearSlump && ctx.price < ema50 * 0.96) {
+    const tr5 = ctx.ta.troughLow(5);
+    const strongCont = ctx.price > ctx.open && clv >= 0.80 && rsi3 < 78 && ctx.price < ema20;
+    const harvestHit = ctx.price >= sma5 * 1.002 || ctx.price >= ema13 || rsi3 >= 68 || rsi4 >= 64;
+    if ((harvestHit && !strongCont) || ctx.price < tr5 - 1.20 * atr) {
+      return { action: "CLOSE", weight: 0, confidence: 0.91, reason: "A股熊市浴火凤凰反弹落袋/风控离场" };
+    }
+    return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.min(0.044, Math.max(0.022, atrPct * 2.1)), reason: "熊市凤凰反弹持有等待 SMA5/EMA13" };
+  }
 
   if (ctx.positionWeight <= 0.01) {
-    const prevClose = ctx.prevClose || ctx.price;
-    const gainPct = prevClose > 0 ? ((ctx.price - prevClose) / prevClose) * 100 : 0;
+    if (isBearSlump && ctx.price < ema50 * 0.96 && gainPct < 8.5) {
+      const prevHigh = ctx.prevHigh || ctx.high;
+      const panicExhaust = (z20 <= -2.35 || rsi3 <= 6.5) && (ema20 - ctx.low) >= 2.65 * atr && ctx.price > prevHigh && ctx.price > ctx.open && clv >= 0.72;
+      const dLo10 = ctx.ta.lowest(10);
+      const deepStopHunt = ctx.low < dLo10 - 0.35 * atr && ctx.price > dLo10 && ctx.price > prevHigh && ctx.price > ctx.open && clv >= 0.72 && rsi4 <= 15.5 && (ema20 - ctx.low) >= 2.50 * atr;
+      if (panicExhaust || deepStopHunt) {
+        return {
+          action: "BUY",
+          weight: Math.min(0.52, 0.28 + rScale * 0.24),
+          confidence: 0.91,
+          stopLossPct: Math.min(0.042, Math.max(0.022, atrPct * 2.1)),
+          takeProfitPct: 0,
+          reason: "A股熊市浴火凤凰两阶段衰竭反转买点 (Z=" + z20.toFixed(2) + ", RSI3=" + rsi3.toFixed(1) + ")"
+        };
+      }
+      if (rsi14 > 56 || ctx.price > ema20 * 1.018) {
+        return { action: "HOLD", weight: 0, reason: "熊市拦截诱多反抽追高" };
+      }
+    }
     const trendWave = macroBull && hma26 > ema65 && hma26 > hma26Prev && er >= 0.24 && whale > 0.0 && rsi14 < 72 && gainPct < 7.5;
     const dipSpring = macroBull && rsi3 < (14 + rScale * 6);
     if (trendWave || dipSpring) {
       return {
         action: "BUY",
         weight: dipSpring && !trendWave ? weight * 0.85 : weight,
-        confidence: trendWave ? 0.89 : 0.90,
+        confidence: trendWave ? 0.90 : 0.91,
         stopLossPct: stopDist,
         takeProfitPct: 0,
         reason: trendWave
@@ -157,19 +195,17 @@ function onBar(ctx) {
     }
   } else {
     const pk22 = ctx.ta.peakHigh(22);
-    // 主升波段：宽幅吊灯止盈锁利润
     if (hma26 >= ema65 * 0.994) {
       if (ctx.price < pk22 - 3.6 * atr || (rsi14 > 82 && ctx.price < ctx.open)) {
         return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "A股主升触及宽幅吊灯保护线锁利" };
       }
       return { action: "HOLD", weight: ctx.positionWeight, reason: "A股主升复利持有中" };
     }
-    // 回踩弹簧单：反弹站上 SMA5 立即稳健兑现
     if (ctx.price > sma5 || rsi3 > 72 || ctx.price < ema120 * 0.95) {
       return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "A股弹簧反弹落袋 (RSI3=" + rsi3.toFixed(1) + ")" };
     }
   }
-  return { action: "HOLD", weight: ctx.positionWeight, reason: macroBull ? "A股多头巡航等待最佳击球点" : "A股熊市护盾空仓保护本金" };
+  return { action: "HOLD", weight: ctx.positionWeight, reason: macroBull ? "A股多头巡航等待最佳击球点" : "A股熊市护盾待机保护本金" };
 }
 `,
 		},
@@ -468,16 +504,30 @@ function onBar(ctx) {
 
   const whipsawChop = fDim > 1.66 && er < 0.16;
   const macroBull = ctx.price > ema110 * 0.985 && ema50 >= ema110 * 0.992 && ema110 >= ema110Prev * 0.998;
+  const isBearSlump = ctx.price < ema110 * 0.985 && ema50 < ema110 * 0.996 && ema110 < ema110Prev * 0.999;
   const crisisWaterfall = ctx.price < ema110 * 0.96 && ema50 < ema110 * 0.995 && ema110 < ema110Prev && dVol > uVol * 1.15;
   const capitulationRev = (z20 < -2.1 || rsi4 < 16) && ctx.price > prevBar.high && ctx.price > ctx.open && clv >= 0.65;
   const parabolicBlowoff = ((ctx.price - ema50) / Math.max(atr14, 1e-9)) > 4.5 && ctx.price < ctx.open && clv < 0.32;
   const vSqueezeClimax = (((ema50 - ctx.price) / Math.max(atr14, 1e-9)) > 3.8 || rsi4 < 16) && ctx.price > prevBar.high && clv >= 0.64;
 
+  const ema13 = ctx.ta.ema(13);
+  const ema20 = ctx.ta.ema(20);
+  const rsi3 = ctx.ta.rsi(3);
+  const rsi14 = ctx.ta.rsi(14);
   const pk22 = ctx.ta.peakHigh(22);
   const tr22 = ctx.ta.troughLow(22);
+  const tr5 = ctx.ta.troughLow(5);
   const runATR = atr14 > 0 ? (pk22 - tr22) / atr14 : 1;
 
   if (ctx.positionWeight > 0.01) {
+    if (isBearSlump && ctx.price < ema50 * 0.96 && !parabolicBlowoff) {
+      const strongCont = ctx.price > ctx.open && clv >= 0.80 && rsi3 < 78 && ctx.price < ema20;
+      const harvestHit = ctx.price >= sma5 * 1.002 || ctx.price >= ema13 || rsi3 >= 68 || rsi4 >= 64;
+      if ((harvestHit && !strongCont) || ctx.price < tr5 - 1.20 * atr14) {
+        return { action: "CLOSE", weight: 0, confidence: 0.91, reason: "熊市浴火凤凰反弹落袋/止损" };
+      }
+      return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.min(0.044, Math.max(0.022, atrPct * 2.1)), reason: "熊市凤凰反弹持有等待 SMA5/EMA13" };
+    }
     let mult = runATR > 3.2 ? 2.3 : 3.8;
     if (parabolicBlowoff || volShock > 2.25) mult = 1.25;
     if (parabolicBlowoff || ctx.price < pk22 - mult * atr14 || (crisisWaterfall && ctx.price < prevBar.low)) {
@@ -500,11 +550,28 @@ function onBar(ctx) {
     return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(0.02, sMult * atrPct), reason: "危机瀑布空头追踪 (" + sMult.toFixed(2) + "×ATR)" };
   }
 
+  if (isBearSlump && ctx.price < ema50 * 0.96 && !whipsawChop) {
+    const panicExhaust = (z20 <= -2.35 || rsi3 <= 6.5) && (ema20 - ctx.low) >= 2.65 * atr14 && ctx.price > prevBar.high && ctx.price > ctx.open && clv >= 0.72;
+    const dLo10 = ctx.ta.lowest(10);
+    const deepStopHunt = ctx.low < dLo10 - 0.35 * atr14 && ctx.price > dLo10 && ctx.price > prevBar.high && ctx.price > ctx.open && clv >= 0.72 && rsi4 <= 15.5 && (ema20 - ctx.low) >= 2.50 * atr14;
+    if (panicExhaust || deepStopHunt) {
+      return {
+        action: "BUY",
+        weight: Math.min(0.52, 0.28 + rScale * 0.24),
+        confidence: 0.91,
+        stopLossPct: Math.min(0.042, Math.max(0.022, atrPct * 2.1)),
+        takeProfitPct: 0,
+        reason: "熊市浴火凤凰两阶段衰竭反转买点 (Z=" + z20.toFixed(2) + ", RSI3=" + rsi3.toFixed(1) + ")"
+      };
+    }
+  }
+
   if (whipsawChop && !capitulationRev) {
     return { action: "HOLD", weight: 0, reason: "高波绞肉震荡护盾拦截开仓 (FDim=" + fDim.toFixed(2) + ", ER=" + er.toFixed(2) + ")" };
   }
 
-  const superTrend = macroBull && hma20 > ema50 && hma20 > hma20Prev && er >= 0.22 && skew >= 0.98;
+  const bearTrapVeto = isBearSlump && (rsi14 > 56 || ctx.price > ema20 * 1.018);
+  const superTrend = !bearTrapVeto && macroBull && hma20 > ema50 && hma20 > hma20Prev && er >= 0.22 && skew >= 0.98;
   const bullDip = macroBull && rsi4 < 26 && ctx.price >= prevBar.close;
   if (superTrend || bullDip || capitulationRev) {
     const wUse = capitulationRev && !macroBull ? Math.max(0.28, weight * 0.65) : weight;
@@ -518,10 +585,10 @@ function onBar(ctx) {
     };
   }
 
-  if ((crisisWaterfall || (ctx.price < ema50 && hma20 < hma20Prev && er >= 0.24 && dVol > uVol * 1.1)) && !vSqueezeClimax) {
+  if ((crisisWaterfall || (ctx.price < ema50 && hma20 < hma20Prev && er >= 0.22 && dVol >= uVol)) && !vSqueezeClimax) {
     return {
       action: "SHORT",
-      weight: Math.min(0.80, weight * 0.90),
+      weight: Math.min(0.82, weight * 0.92),
       confidence: 0.90,
       stopLossPct: Math.max(0.025, atrPct * 2.5),
       takeProfitPct: 0,

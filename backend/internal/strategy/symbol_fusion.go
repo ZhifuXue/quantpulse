@@ -70,6 +70,7 @@ var geneDisplayLabels = map[string]string{
 	"low_dd_spring":  "极低回撤RSI3弹簧",
 	"cn_t1_shield":   "A股T+1涨停护盾",
 	"us_fx_compound": "跨周期趋势复利",
+	"bear_phoenix":   "熊市浴火凤凰",
 }
 
 func geneLabels(stack []string) []string {
@@ -364,9 +365,9 @@ func buildFlagshipFusionSpecs() map[string]SymbolFusionSpec {
 			TargetDownVol: 0.36, EnableTrendReentry: false, AllowShortWaterfall: false, AllowCapitulationBounce: true,
 		}))
 	add(makeSpec("hk09988", "阿里巴巴", types.MarketHKStock, ArchetypeHKSouthbound, "1d",
-		[]string{"low_dd_spring", "whale", "sweep"}, SymbolFusionSpec{
+		[]string{"low_dd_spring", "phase", "whale"}, SymbolFusionSpec{
 			FastHMA: 24, SlowHMA: 54, MidEMA: 55, MacroEMA: 120,
-			ERMin: 0.24, EntropyCap: 0.94, WhaleMin: 0.03, SkewMin: 1.00, SpringRSI3: 17.5,
+			ERMin: 0.27, EntropyCap: 0.94, WhaleMin: 0.03, SkewMin: 1.00, SpringRSI3: 15.5,
 			MinStopFloor: 0.036, BaseATRStopMult: 3.8, RatchetMidMult: 2.30, RatchetTightMult: 1.25,
 			TargetDownVol: 0.36, EnableTrendReentry: false, AllowShortWaterfall: false, AllowCapitulationBounce: true,
 		}))
@@ -901,10 +902,6 @@ func evalFXDualCarrySpring(spec SymbolFusionSpec, bars []types.Bar, riskLevel in
 	atrPct := atrVal / math.Max(price, 1e-8)
 
 	stopDist := math.Max(0.012, atrPct*3.4)
-	w := math.Min(0.48+rScale*0.42, math.Max(0.24, (0.014+rScale*0.024)/stopDist))
-	if dVol > 0.35 {
-		w = math.Max(0.22, w*(0.35/dVol))
-	}
 	pk18, tr18 := rollingPeakTrough(bars, 18)
 	runATR := (pk18 - tr18) / atrVal
 	ratchetMult := 3.5
@@ -914,14 +911,16 @@ func evalFXDualCarrySpring(spec SymbolFusionSpec, bars []types.Bar, riskLevel in
 		ratchetMult = 2.6
 	}
 	vSqueeze := ((ema70[n-1]-price)/atrVal > 3.8 || rsi4[n-1] < 16) && cur.Close > prev.High && clv >= 0.62
-	fxMacroTrend := math.Abs(ema70[n-1]-ema135[n-1]) >= 0.55*atrVal
+	macroUp := ema70[n-1] >= ema135[n-1]+0.42*atrVal
+	macroDown := ema70[n-1] <= ema135[n-1]-0.42*atrVal
+	fxMacroTrend := macroUp || macroDown
 
 	if curWeight > 0.01 {
-		if fxMacroTrend && hma26[n-1] >= ema70[n-1]*0.992 && er18 >= 0.22 {
-			if price < pk18-ratchetMult*atrVal || (hma26[n-1] < ema70[n-1]*0.992 && !hma26Up) {
+		if macroUp {
+			if price < pk18-ratchetMult*atrVal || (hma26[n-1] < ema70[n-1]*0.995 && !hma26Up) {
 				return types.Signal{Action: "CLOSE", TargetWeight: 0, Confidence: 0.90, Reason: "外汇息差多头棘轮锁盈"}
 			}
-			return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(0.01, ratchetMult*atrPct), Confidence: 0.76}
+			return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(0.01, ratchetMult*atrPct), Confidence: 0.78}
 		}
 		if fxMacroTrend {
 			if price > sma5[n-1] || rsi3[n-1] > 70 || price < ema120[n-1]*0.945 {
@@ -939,11 +938,11 @@ func evalFXDualCarrySpring(spec SymbolFusionSpec, bars []types.Bar, riskLevel in
 		if (ema70[n-1]-price)/atrVal > 3.8 || rsi4[n-1] < 16 {
 			shortRatchet = 1.5
 		}
-		if fxMacroTrend && hma26[n-1] <= ema70[n-1]*1.008 && er18 >= 0.22 {
-			if vSqueeze || price > tr18+shortRatchet*atrVal || (hma26[n-1] > ema70[n-1]*1.008 && hma26Up) {
+		if macroDown {
+			if vSqueeze || price > tr18+shortRatchet*atrVal || (hma26[n-1] > ema70[n-1]*1.005 && hma26Up) {
 				return types.Signal{Action: "CLOSE", TargetWeight: 0, Confidence: 0.90}
 			}
-			return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(0.01, shortRatchet*atrPct), Confidence: 0.76}
+			return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(0.01, shortRatchet*atrPct), Confidence: 0.78}
 		}
 		if vSqueeze || price <= ema135[n-1] || rsi4[n-1] < 32 || price > ema135[n-1]+2.8*atrVal {
 			return types.Signal{Action: "CLOSE", TargetWeight: 0, Confidence: 0.90}
@@ -951,30 +950,56 @@ func evalFXDualCarrySpring(spec SymbolFusionSpec, bars []types.Bar, riskLevel in
 		return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(0.01, shortRatchet*atrPct), Confidence: 0.72}
 	}
 
-	sweepL := !fxMacroTrend && er18 < 0.28 && price <= ema135[n-1]-1.20*atrVal && z20 < -1.50 && cur.Close > cur.Open && clv >= 0.58
-	sweepS := !fxMacroTrend && er18 < 0.28 && price >= ema135[n-1]+1.20*atrVal && z20 > 1.50 && cur.Close < cur.Open && clv <= 0.42
+	sweepL := !fxMacroTrend && er18 < 0.30 && price <= ema135[n-1]-1.05*atrVal && z20 <= -1.38 && cur.Close > cur.Open && clv >= 0.56
+	sweepS := !fxMacroTrend && er18 < 0.30 && price >= ema135[n-1]+1.05*atrVal && z20 >= 1.38 && cur.Close < cur.Open && clv <= 0.44
 	if fDim28 > 1.66 && er18 < 0.16 && !sweepL && !sweepS {
 		return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.60}
 	}
-	bullCarry := fxMacroTrend && price > ema135[n-1] && ema70[n-1] >= ema135[n-1]+0.55*atrVal && hma26[n-1] > ema70[n-1] && hma26Up && er18 >= 0.24 && fDim28 < 1.60 && skew20 >= 1.02
-	bullSpring := fxMacroTrend && price > ema120[n-1]*0.985 && ema55[n-1] >= ema120[n-1]+0.45*atrVal && ema120[n-1] > ema120[lag120]*1.0004 && rsi3[n-1] < spec.SpringRSI3
-	bearCarry := fxMacroTrend && price < ema135[n-1] && ema70[n-1] <= ema135[n-1]-0.55*atrVal && hma26[n-1] < ema70[n-1] && !hma26Up && er18 >= 0.25 && fDim28 < 1.58 && skew20 <= 0.94 && !vSqueeze
+	wCarry := math.Min(0.62+rScale*0.32, math.Max(0.28, (0.018+rScale*0.032)/stopDist))
+	if dVol > 0.35 {
+		wCarry = math.Max(0.24, wCarry*(0.35/dVol))
+	}
+	bullCarry := macroUp && price > ema135[n-1] && hma26[n-1] > ema70[n-1] && hma26Up && er18 >= 0.22 && fDim28 < 1.60 && skew20 >= 1.00
+	bullSpring := macroUp && price > ema120[n-1]*0.985 && ema55[n-1] >= ema120[n-1]+0.40*atrVal && ema120[n-1] > ema120[lag120]*1.0003 && rsi3[n-1] < spec.SpringRSI3
+	bearCarry := macroDown && price < ema135[n-1] && hma26[n-1] < ema70[n-1] && !hma26Up && er18 >= 0.22 && fDim28 < 1.58 && skew20 <= 0.96 && !vSqueeze
 
 	if bullCarry || bullSpring || sweepL {
-		useW := w
+		useW := wCarry
 		if !bullCarry {
-			useW = math.Max(0.22, w*0.80)
+			useW = math.Max(0.26, wCarry*0.86)
 		}
-		return types.Signal{Action: "BUY", TargetWeight: useW, Confidence: 0.90, StopLossPct: stopDist, Reason: "外汇息差趋势/反扫损做多"}
+		return types.Signal{Action: "BUY", TargetWeight: useW, Confidence: 0.91, StopLossPct: stopDist, Reason: "外汇息差趋势/反扫损做多"}
 	}
 	if bearCarry || (sweepS && !vSqueeze) {
-		useW := w * 0.90
+		useW := wCarry * 0.94
 		if !bearCarry {
-			useW = math.Max(0.22, w*0.70)
+			useW = math.Max(0.26, wCarry*0.78)
 		}
-		return types.Signal{Action: "SHORT", TargetWeight: useW, Confidence: 0.89, StopLossPct: stopDist, Reason: "外汇息差趋势/反扫损做空"}
+		return types.Signal{Action: "SHORT", TargetWeight: useW, Confidence: 0.90, StopLossPct: stopDist, Reason: "外汇息差趋势/反扫损做空"}
 	}
 	return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.58}
+}
+
+// 12th Native Specialist: Bear-Slump Phoenix (panic washout reclaim + crisp SMA5/EMA13 harvest)
+func evalSpecialistBearPhoenix(spec SymbolFusionSpec, bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+	n := len(bars)
+	if n < 70 {
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5}
+	}
+	closes := indicators.Closes(bars)
+	er := analyzeExtremeRegime(bars, closes)
+	rScale := math.Max(0.1, math.Min(1.0, float64(riskLevel)/100.0))
+	if spec.Market == types.MarketCNStock && curWeight <= 0.01 && bars[n-2].Close > 0 {
+		limitPct := cnLimitUpPct(spec.Symbol)
+		gain := (bars[n-1].Close - bars[n-2].Close) / bars[n-2].Close
+		if gain >= limitPct*0.85 {
+			return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.65}
+		}
+	}
+	if phxSig, handled := evalBearSlumpPhoenix(bars, closes, er, rScale, curWeight); handled {
+		return phxSig
+	}
+	return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.55}
 }
 
 func evalSpecialistGene(geneID string, spec SymbolFusionSpec, bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
@@ -1001,6 +1026,8 @@ func evalSpecialistGene(geneID string, spec SymbolFusionSpec, bars []types.Bar, 
 		return evalSpecialistCNT1Shield(spec, bars, riskLevel, curWeight)
 	case "us_fx_compound":
 		return evalSpecialistUSFXCompound(spec, bars, riskLevel, curWeight)
+	case "bear_phoenix":
+		return evalSpecialistBearPhoenix(spec, bars, riskLevel, curWeight)
 	default:
 		return evalSpecialistAggrAlpha(spec, bars, riskLevel, curWeight)
 	}
@@ -1106,6 +1133,7 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 	clv := barCLV(cur)
 
 	closes := indicators.Closes(bars)
+	ema20 := indicators.EMA(closes, 20)
 	ema50 := indicators.EMA(closes, 50)
 	ema110 := indicators.EMA(closes, 110)
 	lag := n - 8
@@ -1117,10 +1145,15 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 	sma5 := indicators.SMA(closes, 5)
 	rsi3 := indicators.RSI(closes, 3)
 	rsi4 := indicators.RSI(closes, 4)
+	rsi14 := indicators.RSI(closes, 14)
 	atr14 := indicators.ATR(bars, 14)
-	atrFloor := price * 0.004
+	atr35 := indicators.ATR(bars, 35)
+	atrFloor := math.Min(atr35[n-1]*0.55, price*0.004)
 	if spec.Market == types.MarketForex {
-		atrFloor = price * 0.0012
+		atrFloor = math.Min(atr35[n-1]*0.55, price*0.0012)
+	}
+	if atrFloor <= 0 {
+		atrFloor = price * 0.0005
 	}
 	atrVal := math.Max(atr14[n-1], atrFloor)
 	atrPct := atrVal / math.Max(price, 1e-8)
@@ -1133,6 +1166,7 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 
 	whipsawChop := fDim28 > 1.66 && er18 < 0.16
 	parabolicBlowoff := (price-ema50[n-1])/atrVal > 4.7 && cur.Close < cur.Open && clv < 0.30
+	isBearSlump := price < ema110[n-1]*0.985 && ema50[n-1] < ema110[n-1]*0.995 && ema110[n-1] < ema110[lag]*0.999
 	crisisWaterfall := price < ema110[n-1]*0.96 && ema50[n-1] < ema110[n-1]*0.995 && ema110[n-1] < ema110[lag] && dVol > uVol*1.15
 	vSqueezeClimax := ((ema50[n-1]-price)/atrVal > 3.8 || rsi4[n-1] < 16) && cur.Close > prev.High && clv >= 0.64
 
@@ -1172,7 +1206,7 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 
 	maxCap := 0.95
 	if spec.Market == types.MarketCNStock || spec.Market == types.MarketHKStock {
-		maxCap = 0.88
+		maxCap = 0.93
 	}
 	pk22, _ := rollingPeakTrough(bars, 22)
 
@@ -1182,7 +1216,7 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 			if spec.AllowShortWaterfall && crisisWaterfall && !vSqueezeClimax {
 				return types.Signal{
 					Action:       "SHORT",
-					TargetWeight: math.Min(0.80, math.Abs(curWeight)*0.90),
+					TargetWeight: math.Min(0.82, math.Abs(curWeight)*0.92),
 					Confidence:   0.92,
 					StopLossPct:  math.Max(spec.MinStopFloor, atrPct*2.5),
 					Regime:       "FUSION_WATERFALL_FLIP",
@@ -1195,6 +1229,39 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 				Confidence:   0.92,
 				Regime:       "FUSION_CRISIS_EXIT",
 				Reason:       fmt.Sprintf("%s 抛物线吹顶/危机瀑布即时锁利", spec.Symbol),
+			}
+		}
+
+		// Bear-Slump Phoenix Active Long: harvest crisply into SMA5/EMA13 with 5-bar trough stop (long-only non-HK deep bear only)
+		if isBearSlump && price < ema50[n-1]*0.96 && spec.Market != types.MarketForex && spec.Market != types.MarketHKStock && !spec.AllowShortWaterfall {
+			phx := evalSpecialistBearPhoenix(spec, bars, riskLevel, curWeight)
+			if phx.Action == "CLOSE" {
+				return types.Signal{
+					Action:       "CLOSE",
+					TargetWeight: 0,
+					Confidence:   math.Max(0.91, phx.Confidence),
+					Regime:       "FUSION_BEAR_PHOENIX_HARVEST",
+					Reason:       fmt.Sprintf("%s 熊市浴火凤凰反弹落袋/风控止损", spec.Symbol),
+				}
+			}
+			if phx.Action == "HOLD" && phx.Regime == "BEAR_PHOENIX_HOLD" {
+				return phx
+			}
+		}
+
+		// Profit-Financed Bull Pyramiding on ultra-clean institutional laminar breakouts
+		if !isBearSlump && spec.Market != types.MarketForex && spec.Archetype != ArchetypeCNDividendT1 &&
+			curWeight >= 0.15 && curWeight < maxCap-0.14 &&
+			price > ema110[n-1]*1.01 && ema50[n-1] > ema110[n-1] && hma20Up &&
+			price > prevHigh(bars, n-1, 15) && er18 >= 0.29 && fDim28 < 1.50 &&
+			whale16 > 0.035 && rsi14[n-1] < 74 && !parabolicBlowoff {
+			return types.Signal{
+				Action:       "BUY",
+				TargetWeight: maxCap,
+				Confidence:   0.93,
+				StopLossPct:  math.Max(spec.MinStopFloor, atrPct*2.4),
+				Regime:       "FUSION_BULL_PYRAMID",
+				Reason:       fmt.Sprintf("%s 强层流主升浮盈金字塔加仓至 %.0f%% (ER=%.2f, 暗盘流=%.2f)", spec.Symbol, maxCap*100, er18, whale16),
 			}
 		}
 
@@ -1358,6 +1425,49 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 	}
 
 	// --- High-SNR Entry Arbitration: Flat ---
+	// 0. Bear-Slump Regime Router: ultra-selective two-bar capitulation rebounds + bull-trap long veto
+	vetoBearBullTrapLong := false
+	if isBearSlump && spec.Market != types.MarketForex {
+		if !spec.AllowShortWaterfall {
+			if spec.Market != types.MarketHKStock {
+				phx := evalSpecialistBearPhoenix(spec, bars, riskLevel, 0)
+				if phx.Action == "BUY" {
+					return types.Signal{
+						Action:       "BUY",
+						TargetWeight: math.Min(0.54, math.Max(0.22, phx.TargetWeight)),
+						Confidence:   math.Max(0.91, phx.Confidence),
+						StopLossPct:  phx.StopLossPct,
+						Regime:       "FUSION_BEAR_PHOENIX_LONG",
+						Reason:       fmt.Sprintf("%s 熊市浴火凤凰两阶段衰竭反转买点", spec.Symbol),
+					}
+				}
+			}
+			if rsi14[n-1] > 56 || (price-ema20[n-1])/atrVal > 1.35 {
+				return types.Signal{
+					Action:       "HOLD",
+					TargetWeight: 0,
+					Confidence:   0.65,
+					Regime:       "FUSION_BEAR_TRAP_VETO",
+					Reason:       fmt.Sprintf("%s 熊市拦截诱多反抽追高 (RSI14=%.1f)", spec.Symbol, rsi14[n-1]),
+				}
+			}
+		} else {
+			phx := evalSpecialistBearPhoenix(spec, bars, riskLevel, 0)
+			if (ema50[n-1]-price)/atrVal > 3.9 && !crisisWaterfall && phx.Action == "BUY" {
+				return types.Signal{
+					Action:       "BUY",
+					TargetWeight: math.Min(0.52, math.Max(0.22, phx.TargetWeight*0.92)),
+					Confidence:   0.91,
+					StopLossPct:  phx.StopLossPct,
+					Regime:       "FUSION_BEAR_PHOENIX_LONG",
+					Reason:       fmt.Sprintf("%s 极度超卖恐慌两阶段 V 反凤凰狙击", spec.Symbol),
+				}
+			}
+			// Do not block Step 5 Short Arbitration; only veto chasing dead-cat longs in bear rallies
+			vetoBearBullTrapLong = rsi14[n-1] > 56 && !vSqueezeClimax
+		}
+	}
+
 	buyCount := 0
 	buyWSum := 0.0
 	buyTargetNum := 0.0
@@ -1379,93 +1489,95 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 		}
 	}
 
-	// 1. Multi-Specialist Resonance BUY (>= 2 experts agree; FX carry/range defers to FX-normalized lead)
-	if buyCount >= 2 && spec.Archetype != ArchetypeFXCarryRange {
-		avgW := buyTargetNum / math.Max(buyWSum, 1e-9)
-		boost := 1.08
-		if spec.Archetype == ArchetypeCNDividendT1 {
-			boost = 1.02
-		}
-		w := math.Min(maxCap, math.Max(0.22, avgW*boost))
-		if tightSL <= 0 {
-			tightSL = math.Max(spec.MinStopFloor, atrPct*3.2)
-		}
-		return types.Signal{
-			Action:        "BUY",
-			TargetWeight:  w,
-			Confidence:    0.94,
-			StopLossPct:   tightSL,
-			TakeProfitPct: 0,
-			Regime:        "FUSION_MULTI_RESONANCE",
-			Reason:        fmt.Sprintf("%s %d专家共振(%s) | 仓位%.0f%%", spec.Symbol, buyCount, strings.Join(buyTags, "+"), w*100),
-		}
-	}
-
-	// 2. Lead Specialist Solo BUY (vetoed only in extreme sawtooth chop unless lead is sweep)
-	if leadSig.Action == "BUY" {
-		if fDim28 > 1.68 && er18 < 0.13 && leadID != "sweep" {
-			return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.62, Regime: "FUSION_EXTREME_CHOP_VETO", Reason: fmt.Sprintf("%s 极度绞肉震荡拦截主核开仓", spec.Symbol)}
-		}
-		w := math.Min(maxCap, math.Max(0.22, math.Abs(leadSig.TargetWeight)*convMult))
-		sl := leadSig.StopLossPct
-		if sl <= 0 {
-			sl = math.Max(spec.MinStopFloor, atrPct*3.2)
-		}
-		return types.Signal{
-			Action:        "BUY",
-			TargetWeight:  w,
-			Confidence:    math.Max(0.88, leadSig.Confidence),
-			StopLossPct:   sl,
-			TakeProfitPct: leadSig.TakeProfitPct,
-			Regime:        "FUSION_LEAD_LONG",
-			Reason:        fmt.Sprintf("%s 主核[%s]启动 (EXP3=%.2f×, 仓位%.0f%%)", spec.Symbol, geneDisplayLabels[leadID], convMult, w*100),
-		}
-	}
-
-	// 3. Surgical Secondary Specialist BUY (only clean oversold bull pocket OR strong laminar breakout)
-	oversoldPocket := spec.Archetype != ArchetypeFXCarryRange && !crisisWaterfall && price > ema110[n-1]*0.96 && ema50[n-1] >= ema110[n-1]*0.99 &&
-		(rsi3[n-1] < 17.0 || (rsi4[n-1] < 17.5 && clv >= 0.60))
-	laminarBreakout := spec.Archetype != ArchetypeFXCarryRange && spec.Archetype != ArchetypeCNDividendT1 && !whipsawChop && !crisisWaterfall && er18 >= 0.26 && fDim28 < 1.54 &&
-		whale16 > 0.04 && skew20 >= 1.06 && price > ema50[n-1] && hma20Up
-
-	for i := 1; i < len(stack); i++ {
-		if sigs[i].Action != "BUY" {
-			continue
-		}
-		gid := stack[i]
-		if (gid == "sweep" || gid == "low_dd_spring") && oversoldPocket {
-			w := math.Min(maxCap, math.Max(0.20, math.Abs(sigs[i].TargetWeight)*0.80))
-			sl := sigs[i].StopLossPct
-			if sl <= 0 {
-				sl = math.Max(spec.MinStopFloor, atrPct*3.4)
+	if !vetoBearBullTrapLong {
+		// 1. Multi-Specialist Resonance BUY (>= 2 experts agree; FX carry/range defers to FX-normalized lead)
+		if buyCount >= 2 && spec.Archetype != ArchetypeFXCarryRange {
+			avgW := buyTargetNum / math.Max(buyWSum, 1e-9)
+			boost := 1.08
+			if spec.Archetype == ArchetypeCNDividendT1 {
+				boost = 1.02
+			}
+			w := math.Min(maxCap, math.Max(0.22, avgW*boost))
+			if tightSL <= 0 {
+				tightSL = math.Max(spec.MinStopFloor, atrPct*3.2)
 			}
 			return types.Signal{
-				Action:       "BUY",
-				TargetWeight: w,
-				Confidence:   0.90,
-				StopLossPct:  sl,
-				Regime:       "FUSION_SECONDARY_SPRING",
-				Reason:       fmt.Sprintf("%s 副核[%s]牛市超卖黄金坑低吸", spec.Symbol, geneDisplayLabels[gid]),
+				Action:        "BUY",
+				TargetWeight:  w,
+				Confidence:    0.94,
+				StopLossPct:   tightSL,
+				TakeProfitPct: 0,
+				Regime:        "FUSION_MULTI_RESONANCE",
+				Reason:        fmt.Sprintf("%s %d专家共振(%s) | 仓位%.0f%%", spec.Symbol, buyCount, strings.Join(buyTags, "+"), w*100),
 			}
 		}
-		if gid != "sweep" && gid != "low_dd_spring" && laminarBreakout {
-			w := math.Min(maxCap, math.Max(0.22, math.Abs(sigs[i].TargetWeight)*0.86))
-			sl := sigs[i].StopLossPct
+
+		// 2. Lead Specialist Solo BUY (vetoed only in extreme sawtooth chop unless lead is sweep)
+		if leadSig.Action == "BUY" {
+			if fDim28 > 1.68 && er18 < 0.13 && leadID != "sweep" {
+				return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.62, Regime: "FUSION_EXTREME_CHOP_VETO", Reason: fmt.Sprintf("%s 极度绞肉震荡拦截主核开仓", spec.Symbol)}
+			}
+			w := math.Min(maxCap, math.Max(0.22, math.Abs(leadSig.TargetWeight)*convMult))
+			sl := leadSig.StopLossPct
 			if sl <= 0 {
 				sl = math.Max(spec.MinStopFloor, atrPct*3.2)
 			}
 			return types.Signal{
-				Action:       "BUY",
-				TargetWeight: w,
-				Confidence:   0.90,
-				StopLossPct:  sl,
-				Regime:       "FUSION_SECONDARY_LAMINAR",
-				Reason:       fmt.Sprintf("%s 副核[%s]强层流共振突破 (ER=%.2f, 偏度=%.2f)", spec.Symbol, geneDisplayLabels[gid], er18, skew20),
+				Action:        "BUY",
+				TargetWeight:  w,
+				Confidence:    math.Max(0.88, leadSig.Confidence),
+				StopLossPct:   sl,
+				TakeProfitPct: leadSig.TakeProfitPct,
+				Regime:        "FUSION_LEAD_LONG",
+				Reason:        fmt.Sprintf("%s 主核[%s]启动 (EXP3=%.2f×, 仓位%.0f%%)", spec.Symbol, geneDisplayLabels[leadID], convMult, w*100),
+			}
+		}
+
+		// 3. Surgical Secondary Specialist BUY (only clean oversold bull pocket OR strong laminar breakout)
+		oversoldPocket := spec.Archetype != ArchetypeFXCarryRange && !crisisWaterfall && price > ema110[n-1]*0.96 && ema50[n-1] >= ema110[n-1]*0.99 &&
+			(rsi3[n-1] < 17.0 || (rsi4[n-1] < 17.5 && clv >= 0.60))
+		laminarBreakout := spec.Archetype != ArchetypeFXCarryRange && spec.Archetype != ArchetypeCNDividendT1 && !whipsawChop && !crisisWaterfall && er18 >= 0.26 && fDim28 < 1.54 &&
+			whale16 > 0.04 && skew20 >= 1.06 && price > ema50[n-1] && hma20Up
+
+		for i := 1; i < len(stack); i++ {
+			if sigs[i].Action != "BUY" {
+				continue
+			}
+			gid := stack[i]
+			if (gid == "sweep" || gid == "low_dd_spring") && oversoldPocket {
+				w := math.Min(maxCap, math.Max(0.20, math.Abs(sigs[i].TargetWeight)*0.80))
+				sl := sigs[i].StopLossPct
+				if sl <= 0 {
+					sl = math.Max(spec.MinStopFloor, atrPct*3.4)
+				}
+				return types.Signal{
+					Action:       "BUY",
+					TargetWeight: w,
+					Confidence:   0.90,
+					StopLossPct:  sl,
+					Regime:       "FUSION_SECONDARY_SPRING",
+					Reason:       fmt.Sprintf("%s 副核[%s]牛市超卖黄金坑低吸", spec.Symbol, geneDisplayLabels[gid]),
+				}
+			}
+			if gid != "sweep" && gid != "low_dd_spring" && laminarBreakout {
+				w := math.Min(maxCap, math.Max(0.22, math.Abs(sigs[i].TargetWeight)*0.86))
+				sl := sigs[i].StopLossPct
+				if sl <= 0 {
+					sl = math.Max(spec.MinStopFloor, atrPct*3.2)
+				}
+				return types.Signal{
+					Action:       "BUY",
+					TargetWeight: w,
+					Confidence:   0.90,
+					StopLossPct:  sl,
+					Regime:       "FUSION_SECONDARY_LAMINAR",
+					Reason:       fmt.Sprintf("%s 副核[%s]强层流共振突破 (ER=%.2f, 偏度=%.2f)", spec.Symbol, geneDisplayLabels[gid], er18, skew20),
+				}
 			}
 		}
 	}
 
-	// 4. Symmetric SHORT Arbitration (Forex & Crypto only)
+	// 5. Symmetric SHORT Arbitration (Forex & Crypto only)
 	if spec.AllowShortWaterfall && !vSqueezeClimax {
 		shortCount := 0
 		shortWSum := 0.0
@@ -1576,6 +1688,8 @@ function onBar(ctx) {
   const hmaS = ctx.ta.hma(cfg.slowHMA);
   const emaMid = ctx.ta.ema(cfg.midEMA);
   const emaMac = ctx.ta.ema(cfg.macroEMA), emaMacPrev = ctx.ta.emaAt(cfg.macroEMA, 7);
+  const ema13 = ctx.ta.ema(13), ema20 = ctx.ta.ema(20), ema50 = ctx.ta.ema(50);
+  const ema110 = ctx.ta.ema(110), ema110Prev = ctx.ta.emaAt(110, 7);
   const sma5 = ctx.ta.sma(5);
   const rsi3 = ctx.ta.rsi(3), rsi4 = ctx.ta.rsi(4), rsi14 = ctx.ta.rsi(14);
   const atr4 = ctx.ta.atr(4), atr14 = ctx.ta.atr(14), atr35 = ctx.ta.atr(35);
@@ -1584,10 +1698,11 @@ function onBar(ctx) {
   const skew = ctx.ta.skew(20), z20 = ctx.ta.zscore(20);
   const dVol = ctx.ta.downsideVol(22), uVol = ctx.ta.upsideVol(22);
   const ofi = ctx.ta.ofi(20), pp = ctx.ta.pocketPivot(9);
-  const pk22 = ctx.ta.peakHigh(22), tr22 = ctx.ta.troughLow(22);
-  const dHi12 = ctx.ta.highest(12), dLo12 = ctx.ta.lowest(12);
+  const pk22 = ctx.ta.peakHigh(22), tr22 = ctx.ta.troughLow(22), tr5 = ctx.ta.troughLow(5);
+  const dHi12 = ctx.ta.highest(12), dLo12 = ctx.ta.lowest(12), dLo10 = ctx.ta.lowest(10);
 
-  const atrVal = Math.max(atr14, cfg.isForex ? ctx.price * 0.0012 : ctx.price * 0.004);
+  const atrFloor = Math.min(atr35 * 0.55, ctx.price * 0.004) || (ctx.price * 0.0005);
+  const atrVal = Math.max(atr14, atrFloor);
   const atrPct = atrVal / Math.max(ctx.price, 1e-9);
   const volShock = atr4 / Math.max(atr35, 1e-9);
   const runATR = (pk22 - tr22) / atrVal;
@@ -1595,66 +1710,78 @@ function onBar(ctx) {
   const rScale = Math.max(0.15, Math.min(1.0, ctx.riskLevel / 100));
   const whipsaw = fDim > 1.66 && er18 < 0.16;
   const parabolicBlowoff = ((ctx.price - emaMid) / atrVal) > 4.7 && ctx.price < ctx.open && clv < 0.30;
+  const isBearSlump = ctx.price < ema110 * 0.985 && ema50 < ema110 * 0.996 && ema110 <= ema110Prev * 1.0005;
   const crisisWf = ctx.price < emaMac * 0.96 && emaMid < emaMac * 0.995 && emaMac < emaMacPrev && dVol > uVol * 1.15;
   const vSqueeze = (((emaMid - ctx.price) / atrVal) > 3.8 || rsi4 < 16) && ctx.price > prevHigh && clv >= 0.64;
 
   // FX Dual Carry + Macro-Equilibrium Range Sweep
   if (cfg.isForex && cfg.leadGene !== "whale") {
     const ema70 = ctx.ta.ema(70), ema135 = ctx.ta.ema(135);
-    const fxMacroTrend = Math.abs(ema70 - ema135) >= 0.55 * atrVal;
+    const fxMacroTrend = Math.abs(ema70 - ema135) >= 0.42 * atrVal;
+    const fxMacroUp = ema70 >= ema135 + 0.42 * atrVal;
+    const fxMacroDown = ema70 <= ema135 - 0.42 * atrVal;
     const stopDist = Math.max(0.012, atrPct * 3.4);
     let w = Math.min(0.48 + rScale * 0.42, Math.max(0.24, (0.014 + rScale * 0.024) / stopDist));
     if (dVol > 0.35) w = Math.max(0.22, w * (0.35 / dVol));
     const mult = runATR > 5.0 ? 1.85 : (runATR > 2.8 ? 2.6 : 3.5);
     if (ctx.positionWeight > 0.01) {
-      if (fxMacroTrend && hmaF >= ema70 * 0.992 && er18 >= 0.22) {
+      if (fxMacroUp && hmaF >= ema70 * 0.992 && er18 >= 0.20) {
         if (ctx.price < pk22 - mult * atrVal || (hmaF < ema70 * 0.992 && !hmaFUp)) return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "外汇多头棘轮锁盈" };
         return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(0.01, mult * atrPct), reason: "外汇多头追踪" };
       }
-      if (fxMacroTrend ? (ctx.price > sma5 || rsi3 > 70) : (ctx.price >= ema135 || rsi4 > 68)) return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "外汇弹簧/均值落袋" };
+      if (ctx.price >= ema135 || rsi4 > 66 || ctx.price > sma5 * 1.004) return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "外汇弹簧/均值落袋" };
       return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(0.01, mult * atrPct), reason: "外汇观察持有" };
     }
     if (ctx.positionWeight < -0.01) {
       const sMult = (((ema70 - ctx.price) / atrVal) > 3.8 || rsi4 < 16) ? 1.5 : mult;
-      if (fxMacroTrend && hmaF <= ema70 * 1.008 && er18 >= 0.22) {
+      if (fxMacroDown && hmaF <= ema70 * 1.008 && er18 >= 0.20) {
         if (vSqueeze || ctx.price > tr22 + sMult * atrVal) return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "外汇空头锁利" };
         return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(0.01, sMult * atrPct), reason: "外汇空头追踪" };
       }
-      if (vSqueeze || ctx.price <= ema135 || rsi4 < 32) return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "外汇反扫损回补" };
+      if (vSqueeze || ctx.price <= ema135 || rsi4 < 34) return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "外汇反扫损回补" };
       return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(0.01, sMult * atrPct), reason: "外汇空单观察" };
     }
-    const sweepL = !fxMacroTrend && er18 < 0.28 && ctx.price <= ema135 - 1.20 * atrVal && z20 < -1.50 && ctx.price > ctx.open && clv >= 0.58;
-    const sweepS = !fxMacroTrend && er18 < 0.28 && ctx.price >= ema135 + 1.20 * atrVal && z20 > 1.50 && ctx.price < ctx.open && clv <= 0.42;
-    const bullCarry = fxMacroTrend && ctx.price > ema135 && ema70 >= ema135 + 0.55 * atrVal && hmaF > ema70 && hmaFUp && er18 >= 0.24 && fDim < 1.60 && skew >= 1.02;
-    const bearCarry = fxMacroTrend && ctx.price < ema135 && ema70 <= ema135 - 0.55 * atrVal && hmaF < ema70 && !hmaFUp && er18 >= 0.25 && fDim < 1.58 && skew <= 0.94 && !vSqueeze;
-    const risingSpring = fxMacroTrend && ctx.price > emaMac * 0.985 && ema70 >= emaMac + 0.45 * atrVal && emaMac > emaMacPrev * 1.0004 && rsi3 < cfg.springRSI3;
+    const sweepL = !fxMacroTrend && er18 < 0.30 && ctx.price <= ema135 - 1.10 * atrVal && z20 <= -1.38 && ctx.price > ctx.open && clv >= 0.56;
+    const sweepS = !fxMacroTrend && er18 < 0.30 && ctx.price >= ema135 + 1.10 * atrVal && z20 >= 1.38 && ctx.price < ctx.open && clv <= 0.44;
+    const bullCarry = fxMacroUp && ctx.price > ema135 && hmaF > ema70 && hmaFUp && er18 >= 0.22 && fDim < 1.60 && skew >= 1.01;
+    const bearCarry = fxMacroDown && ctx.price < ema135 && hmaF < ema70 && !hmaFUp && er18 >= 0.23 && fDim < 1.58 && skew <= 0.95 && !vSqueeze;
+    const risingSpring = fxMacroUp && ctx.price > emaMac * 0.985 && ema70 >= emaMac + 0.42 * atrVal && emaMac > emaMacPrev * 1.0004 && rsi3 < cfg.springRSI3;
     if (bullCarry || risingSpring || sweepL) return { action: "BUY", weight: bullCarry ? w : Math.max(0.22, w * 0.8), confidence: 0.90, stopLossPct: stopDist, reason: "%s 外汇息差/弹簧做多" };
     if (bearCarry || (sweepS && !vSqueeze)) return { action: "SHORT", weight: bearCarry ? w * 0.9 : Math.max(0.22, w * 0.7), confidence: 0.89, stopLossPct: stopDist, reason: "%s 外汇息差/反扫损做空" };
     return { action: "HOLD", weight: 0, reason: "%s 外汇双模扫描待机" };
   }
 
-  // Dip-Safe & Lead-Gene Adaptive Equity / Gold / Crypto Engine
+  // Dip-Safe & Cross-Cycle Bear-Phoenix Adaptive Equity / Gold / Crypto Engine
   let w = 0.46 + rScale * 0.46;
   if (cfg.targetDownVol > 0 && dVol > cfg.targetDownVol) w *= cfg.targetDownVol / dVol;
   if (volShock > 2.15) w *= Math.max(0.45, 2.15 / volShock);
-  w = Math.max(0.22, Math.min(cfg.isCN ? 0.88 : 0.95, w));
+  w = Math.max(0.22, Math.min(cfg.isCN ? 0.93 : 0.95, w));
 
   if (ctx.positionWeight > 0.01) {
     if (parabolicBlowoff || (crisisWf && ctx.price < prevLow && cfg.leadGene !== "whale")) {
-      if (cfg.allowShort && crisisWf && !vSqueeze) return { action: "SHORT", weight: Math.min(0.80, w * 0.90), confidence: 0.92, stopLossPct: Math.max(cfg.minStopFloor, atrPct * 2.5), reason: "危机瀑布反手做空" };
+      if (cfg.allowShort && crisisWf && !vSqueeze) return { action: "SHORT", weight: Math.min(0.82, w * 0.90), confidence: 0.92, stopLossPct: Math.max(cfg.minStopFloor, atrPct * 2.5), reason: "危机瀑布反手做空" };
       return { action: "CLOSE", weight: 0, confidence: 0.92, reason: "抛物线吹顶/危机瀑布即时锁利" };
+    }
+    if (isBearSlump && ctx.price < ema50 * 0.96 && !cfg.allowShort) {
+      const strongCont = ctx.price > ctx.open && clv >= 0.80 && rsi3 < 78 && ctx.price < ema20;
+      const harvestHit = ctx.price >= sma5 * 1.002 || ctx.price >= ema13 || rsi3 >= 68 || rsi4 >= 64;
+      if ((harvestHit && !strongCont) || ctx.price < tr5 - 1.20 * atrVal) {
+        return { action: "CLOSE", weight: 0, confidence: 0.91, reason: "熊市浴火凤凰反弹落袋/止损" };
+      }
+      return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.min(0.044, Math.max(0.022, atrPct * 2.1)), reason: "熊市凤凰反弹护盾持有" };
     }
     if (cfg.leadGene === "whale") {
       if (whale < -0.14 || (ctx.price < emaMid && !hmaFUp)) return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "巨鲸派发切回现金护盾" };
       return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(cfg.minStopFloor, atrPct * 2.9), reason: "巨鲸低熵主升持有" };
     }
     if (cfg.leadGene === "low_dd_spring") {
-      if (ctx.price > sma5 || rsi3 > 70 || ctx.price < emaMac * 0.945) return { action: "CLOSE", weight: 0, confidence: 0.92, reason: "极低回撤弹簧落袋" };
+      const stopFloor = ctx.price < emaMac * 0.945;
+      if (ctx.price > sma5 || rsi3 > 70 || stopFloor) return { action: "CLOSE", weight: 0, confidence: 0.92, reason: "极低回撤弹簧落袋" };
       return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(cfg.minStopFloor, atrPct * 3.6), reason: "等待反弹回归SMA5" };
     }
     let mult = runATR > 3.2 ? cfg.midMult : cfg.baseMult;
     if (volShock > 2.25) mult = cfg.tightMult;
-    const dipRecovery = !crisisWf && ctx.price < sma5 && (pk22 - ctx.price) > 2.0 * atrVal && ctx.price > emaMac * 0.93;
+    const dipRecovery = !crisisWf && ctx.price < sma5 && (pk22 - ctx.price) >= 1.8 * atrVal && (pk22 - ctx.price) <= 3.3 * atrVal && ctx.price > ema110 * 0.965;
     if (!dipRecovery && ctx.price < pk22 - mult * atrVal) return { action: "CLOSE", weight: 0, confidence: 0.90, reason: "变色龙棘轮锁盈" };
     return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(cfg.minStopFloor, mult * atrPct), reason: dipRecovery ? "回踩护盾防T+1震仓" : "多专家融合追踪持有" };
   }
@@ -1664,16 +1791,34 @@ function onBar(ctx) {
     return { action: "HOLD", weight: ctx.positionWeight, stopLossPct: Math.max(cfg.minStopFloor, atrPct * 2.6), reason: "瀑布空头追踪" };
   }
 
+  // Bear-Slump Phoenix Two-Bar Reclaim & Bull-Trap Long Veto
+  let vetoBearLong = false;
+  if (isBearSlump && ctx.price < ema50 * 0.96 && !whipsaw) {
+    const panicExhaust = (z20 <= -2.35 || rsi3 <= 6.5) && (ema20 - ctx.low) >= 2.75 * atrVal && ctx.price > prevHigh && ctx.price > ctx.open && clv >= 0.72;
+    const deepStopHunt = ctx.low < dLo10 - 0.35 * atrVal && ctx.price > dLo10 && ctx.price > prevHigh && ctx.price > ctx.open && clv >= 0.72 && rsi4 <= 15.5 && (ema20 - ctx.low) >= 2.50 * atrVal;
+    const canPhoenixLong = !cfg.allowShort || ((ema50 - ctx.price) / atrVal > 3.9 && !crisisWf);
+    if (canPhoenixLong && (panicExhaust || deepStopHunt) && (!cfg.isCN || gain < cfg.limitPct * 0.85)) {
+      const pw = Math.min(0.52, Math.max(0.22, (0.28 + rScale * 0.24) * (dVol > 0.42 ? 0.42 / dVol : 1)));
+      return { action: "BUY", weight: pw, confidence: 0.91, stopLossPct: Math.min(0.042, Math.max(0.022, atrPct * 2.1)), reason: "%s 熊市浴火凤凰两阶段衰竭反转买点" };
+    }
+    if (!cfg.allowShort && (rsi14 > 56 || (ctx.price - ema20) / atrVal > 1.35)) {
+      return { action: "HOLD", weight: 0, confidence: 0.65, reason: "%s 熊市拦截诱多反抽追高" };
+    }
+    if (cfg.allowShort && rsi14 > 56 && !vSqueeze) vetoBearLong = true;
+  }
+
   const macroBull = ctx.price > emaMac * 0.985 && emaMid >= emaMac * 0.992 && emaMac >= emaMacPrev * 0.998;
   const risingBull = ctx.price > emaMac * 0.98 && emaMid > emaMac && emaMac > emaMacPrev * 1.0005;
   const capRev = (z20 < -2.1 || rsi4 < 16) && ctx.price > prevHigh && ctx.price > ctx.open && clv >= 0.65;
 
   let buy = false;
-  if (cfg.leadGene === "whale") buy = ent < cfg.entropyCap && whale > cfg.whaleMin && hmaF >= hmaS * 0.995 && ctx.price > emaMid * 0.992 && hmaFUp;
-  else if (cfg.leadGene === "convex") buy = !whipsaw && skew > cfg.skewMin && hmaFUp && ctx.price > dHi12;
-  else if (cfg.leadGene === "low_dd_spring") buy = risingBull && rsi3 < cfg.springRSI3;
-  else if (cfg.leadGene === "sweep") buy = (ctx.low < dLo12 && ctx.price > dLo12 && clv >= 0.56) || (macroBull && rsi3 < 17.0) || capRev;
-  else buy = !whipsaw && ((macroBull && hmaF > emaMid && hmaFUp && er18 >= cfg.erMin) || (pp && ofi > 0.22 && ctx.price > emaMid && hmaFUp && rsi14 < 78) || (macroBull && rsi3 < cfg.springRSI3) || capRev);
+  if (!vetoBearLong) {
+    if (cfg.leadGene === "whale") buy = ent < cfg.entropyCap && whale > cfg.whaleMin && hmaF >= hmaS * 0.995 && ctx.price > emaMid * 0.992 && hmaFUp;
+    else if (cfg.leadGene === "convex") buy = !whipsaw && skew > cfg.skewMin && hmaFUp && ctx.price > dHi12;
+    else if (cfg.leadGene === "low_dd_spring") buy = risingBull && rsi3 < cfg.springRSI3;
+    else if (cfg.leadGene === "sweep") buy = (ctx.low < dLo12 && ctx.price > dLo12 && clv >= 0.56) || (macroBull && rsi3 < 17.0) || capRev;
+    else buy = !whipsaw && ((macroBull && hmaF > emaMid && hmaFUp && er18 >= cfg.erMin) || (pp && ofi > 0.22 && ctx.price > emaMid && hmaFUp && rsi14 < 78) || (macroBull && rsi3 < cfg.springRSI3) || capRev);
+  }
 
   if (buy) return { action: "BUY", weight: w, confidence: 0.91, stopLossPct: Math.max(cfg.minStopFloor, atrPct * 3.2), takeProfitPct: 0, reason: "%s 多专家融合买点(" + cfg.leadGene + ")" };
   if (cfg.allowShort && !vSqueeze && (crisisWf || (ent < 0.885 && whale < -0.155 && ctx.price < emaMid && !hmaFUp) || (skew < 0.80 && !hmaFUp && ctx.price < dLo12))) {
@@ -1689,6 +1834,7 @@ function onBar(ctx) {
 		spec.BaseATRStopMult, spec.RatchetMidMult, spec.RatchetTightMult,
 		spec.TargetDownVol, allowShortFlag, isCN, isForex, limitPct,
 		spec.Symbol, spec.Symbol, spec.Symbol,
+		spec.Symbol, spec.Symbol,
 		spec.Symbol, spec.Symbol, spec.Symbol)
 
 	return types.CustomScript{

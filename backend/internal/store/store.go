@@ -44,6 +44,7 @@ type UserPreferences struct {
 	ActiveSymbol   string `json:"activeSymbol"`   // sh600519
 	ActiveInterval string `json:"activeInterval"` // 1d
 	UIMode         string `json:"uiMode"`         // beginner | pro
+	RiskProfile    string `json:"riskProfile"`    // aggressive | balanced | conservative
 }
 
 type Store struct {
@@ -83,6 +84,11 @@ func New(dataDir string) (*Store, error) {
 
 func defaultState() PersistedState {
 	now := time.Now().UTC()
+	rc := types.DefaultRiskConfig()
+	rc.MaxSingleOrderPct = 65.0
+	rc.MaxSymbolExposurePct = 85.0
+	rc.MaxDailyLossPct = 5.0
+	rc.MaxDrawdownPct = 15.0
 	return PersistedState{
 		Version: 1,
 		Watchlist: []WatchlistItem{
@@ -99,7 +105,7 @@ func defaultState() PersistedState {
 			{Symbol: "ETHUSDT", Name: "以太坊 ETH/USDT", Market: types.MarketCrypto, Source: "binance", DirectChina: false},
 			{Symbol: "SOLUSDT", Name: "Solana SOL/USDT", Market: types.MarketCrypto, Source: "okx", DirectChina: false},
 		},
-		RiskConfig: types.DefaultRiskConfig(),
+		RiskConfig: rc,
 		AIConfig: types.AIConfig{
 			Enabled:        false,
 			Mode:           "off",
@@ -145,6 +151,7 @@ func defaultState() PersistedState {
 			ActiveSymbol:   "sh600519",
 			ActiveInterval: "1d",
 			UIMode:         "beginner",
+			RiskProfile:    "aggressive",
 		},
 	}
 }
@@ -220,6 +227,9 @@ func (s *Store) load() error {
 	}
 	if st.Preferences.Theme == "" {
 		st.Preferences = defaultState().Preferences
+	}
+	if st.Preferences.RiskProfile == "" {
+		st.Preferences.RiskProfile = "aggressive"
 	}
 	s.state = st
 	return nil

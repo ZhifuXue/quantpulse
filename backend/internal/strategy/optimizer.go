@@ -560,10 +560,10 @@ func riskLevelsForProfile(profile string) (levels []int, ddWeight, ddCap float64
 	switch strings.ToLower(strings.TrimSpace(profile)) {
 	case "conservative":
 		return []int{24, 40}, 3.8, 5.5
-	case "aggressive":
-		return []int{62, 86}, 2.15, 14.5
-	default: // "balanced"
+	case "balanced":
 		return []int{45, 68}, 2.6, 9.5
+	default: // "aggressive" (default highest-yield cross-cycle mode)
+		return []int{62, 88}, 2.15, 14.5
 	}
 }
 
@@ -863,6 +863,19 @@ func scoreMultiBatch(rep MultiBatchReport, profile string, ddWeight, ddCap float
 		negRetPen = 22.0 - full.TotalReturnPct*2.0
 	}
 
+	bearCycleBonus := 0.0
+	for _, b := range rep.Batches {
+		if b.BenchmarkPct < -5.0 {
+			if b.ReturnPct > 0.15 {
+				bearCycleBonus += 4.5 + math.Min(10.0, b.ReturnPct*0.40)
+			} else if b.ReturnPct >= -0.05 && b.ReturnPct <= 0.15 {
+				bearCycleBonus += 3.0
+			} else if b.ReturnPct < -2.0 {
+				bearCycleBonus -= (-b.ReturnPct - 2.0) * 1.60
+			}
+		}
+	}
+
 	if strings.EqualFold(profile, "aggressive") {
 		activeBonus := 0.0
 		if full.TotalTrades >= 8 && full.TotalReturnPct > 5.0 {
@@ -878,7 +891,8 @@ func scoreMultiBatch(rep MultiBatchReport, profile string, ddWeight, ddCap float
 			outPerfRatio*14.0 +
 			crisisAlphaCapped*0.65 +
 			rep.ExtremeSurvivalPct*0.85 +
-			activeBonus -
+			activeBonus +
+			bearCycleBonus -
 			full.MaxDrawdownPct*ddWeight -
 			ddCapPen -
 			extremeDDPen -
@@ -902,7 +916,8 @@ func scoreMultiBatch(rep MultiBatchReport, profile string, ddWeight, ddCap float
 		crisisAlphaCapped*0.50 +
 		rep.ExtremeSurvivalPct*0.38 +
 		full.WinRatePct*0.06 +
-		activeBonus -
+		activeBonus +
+		bearCycleBonus -
 		full.MaxDrawdownPct*ddWeight -
 		ddCapPen -
 		extremeDDPen -

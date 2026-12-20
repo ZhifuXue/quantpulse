@@ -61,6 +61,7 @@ export interface UserPreferences {
   activeSymbol: string;
   activeInterval: string;
   uiMode?: 'beginner' | 'pro';
+  riskProfile?: 'aggressive' | 'balanced' | 'conservative';
 }
 
 export interface AccountSnapshot {

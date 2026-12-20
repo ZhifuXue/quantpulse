@@ -353,6 +353,12 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		if pref.ActiveInterval != "" {
 			st.Preferences.ActiveInterval = pref.ActiveInterval
 		}
+		if pref.UIMode != "" {
+			st.Preferences.UIMode = pref.UIMode
+		}
+		if pref.RiskProfile != "" {
+			st.Preferences.RiskProfile = pref.RiskProfile
+		}
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "preferences": s.Store.Snapshot().Preferences})
 }
@@ -795,9 +801,11 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 			}
 			evalFn = b.Eval
 		}
-		rl := m.DefaultRisk
+		rl := 88
 		if riskLvl > 0 {
 			rl = riskLvl
+		} else if m.DefaultRisk > 0 {
+			rl = m.DefaultRisk
 		}
 		bt, berr := strategy.RunBacktest(bars, strategy.BacktestRequest{
 			Symbol:         sym,
@@ -1292,7 +1300,7 @@ func (s *Server) handleMultiBatchBacktest(w http.ResponseWriter, r *http.Request
 		req.Limit = 2400
 	}
 	if req.RiskLevel <= 0 {
-		req.RiskLevel = 65
+		req.RiskLevel = 88
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -1360,7 +1368,7 @@ func (s *Server) handleMultiSymbolMatrix(w http.ResponseWriter, r *http.Request)
 	}
 	_ = decodeBody(r, &req)
 	if req.RiskProfile == "" {
-		req.RiskProfile = "balanced"
+		req.RiskProfile = "aggressive"
 	}
 	if req.Limit <= 0 {
 		req.Limit = 2400
@@ -1459,7 +1467,7 @@ func (s *Server) handleSmartPlan(w http.ResponseWriter, r *http.Request) {
 		req.Symbol = "sh600519"
 	}
 	if req.RiskProfile == "" {
-		req.RiskProfile = "balanced"
+		req.RiskProfile = "aggressive"
 	}
 	if req.Capital <= 0 {
 		req.Capital = 100000
@@ -1515,13 +1523,13 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if len(req.Symbols) == 0 {
-		req.Symbols = []string{"sh601318", "sh510300", "usQQQ"}
+		req.Symbols = []string{"sh600519", "sz300750", "sz002594"}
 	}
 	if req.RiskProfile == "" {
-		req.RiskProfile = "balanced"
+		req.RiskProfile = "aggressive"
 	}
 	if req.TotalCapital <= 0 {
-		req.TotalCapital = 300000
+		req.TotalCapital = 500000
 	}
 	if req.BrokerID == "" {
 		req.BrokerID = "paper"

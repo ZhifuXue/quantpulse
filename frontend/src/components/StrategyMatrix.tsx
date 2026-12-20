@@ -26,7 +26,7 @@ const RISK_PRESETS = [
   { label: '反扫损猎手', val: 36, desc: '假破收回弹簧 · 强平逆向' },
   { label: '分形相变', val: 52, desc: '零滞后 HMA · 抛物线先撤' },
   { label: '凸性棘轮', val: 72, desc: '免 Theta 期权凸性 + 踏空抢跑' },
-  { label: 'EXP3 自进化', val: 90, desc: '零冲击双模态 + 7臂在线夺魁' },
+  { label: '巅峰融合 · 最高收益', val: 88, desc: '12专核牛熊双吃 · 默认进取档' },
 ];
 
 export const StrategyMatrix: React.FC<Props> = ({
@@ -41,8 +41,8 @@ export const StrategyMatrix: React.FC<Props> = ({
 }) => {
   const [symbol, setSymbol] = useState(activeSymbol || 'sh600519');
   const [interval, setInterval] = useState('1d');
-  const [riskLevel, setRiskLevel] = useState(72);
-  const [selectedStrat, setSelectedStrat] = useState('evo_bandit_alpha_predator');
+  const [riskLevel, setRiskLevel] = useState(88);
+  const [selectedStrat, setSelectedStrat] = useState('symbol_apex_fusion');
   const [leaderboard, setLeaderboard] = useState<BacktestResult[]>([]);
   const [detail, setDetail] = useState<BacktestResult | null>(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
@@ -133,9 +133,9 @@ export const StrategyMatrix: React.FC<Props> = ({
       <div className="qp-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
           <div>
-            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>反机构超额掠食与在线自进化策略矩阵 · 零冲击成本超越传统机构</h2>
+            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>反机构超额掠食与跨周期巅峰融合策略矩阵 · 默认进取最高收益</h2>
             <div className="qp-card-sub">
-              严格零前视偏差回测（次根开盘成交 + 滑点/印花税/A股T+1/外汇与加密双向做空），实时对比全部 7 套原创掠食引擎盈利能力
+              严格零前视偏差回测（次根开盘成交 + 滑点/印花税/A股T+1/外汇与加密双向做空），实时对比全部 8 套原创策略（含 12 专核牛熊双吃巅峰融合）
             </div>
           </div>
 
@@ -189,7 +189,7 @@ export const StrategyMatrix: React.FC<Props> = ({
             <div style={{ fontWeight: 600, fontSize: 13 }}>
               全局风控激进度滑块：<span className="mono" style={{ color: 'var(--accent)', fontSize: 15 }}>{riskLevel} / 100</span>
               <span style={{ fontSize: 12, color: 'var(--text-muted)', marginLeft: 10 }}>
-                {riskLevel <= 25 ? '保守稳健型（低波复利）' : riskLevel <= 50 ? '均衡套利型（高夏普）' : riskLevel <= 75 ? '成长进取型（主升波段）' : '激进复利型（半凯利高弹性）'}
+                {riskLevel <= 25 ? '保守稳健型（低波复利）' : riskLevel <= 50 ? '均衡套利型（高夏普）' : riskLevel <= 75 ? '成长进取型（主升波段）' : '进取最高收益（浮盈加速 + 跨周期牛熊双吃）'}
               </span>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -234,13 +234,13 @@ export const StrategyMatrix: React.FC<Props> = ({
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <select
               className="qp-select"
-              style={{ width: 175, height: 30 }}
+              style={{ width: 190, height: 30 }}
               value={matrixProfile}
               onChange={(e) => setMatrixProfile(e.target.value as 'conservative' | 'balanced' | 'aggressive')}
             >
-              <option value="conservative">稳健保本优先</option>
+              <option value="aggressive">进取最高收益 · 默认推荐</option>
               <option value="balanced">均衡稳赢推荐</option>
-              <option value="aggressive">进取高收益 · 极端抗压</option>
+              <option value="conservative">稳健保本优先</option>
             </select>
             <button
               className="qp-btn qp-btn-sm qp-btn-primary"
@@ -429,7 +429,7 @@ export const StrategyMatrix: React.FC<Props> = ({
       <div className="qp-card">
         <div className="qp-card-header">
           <div>
-            <h3 className="qp-card-title">7 大原创反机构掠食策略实战排行榜（按夏普比率降序 · {symbol} / {interval}）</h3>
+            <h3 className="qp-card-title">8 大原创反机构与巅峰融合策略排行榜（按综合评分/夏普 · {symbol} / {interval}）</h3>
             <div className="qp-card-sub">点击任意策略查看精确多空买卖点 K 线图、水下回撤与样本外 Walk-Forward 稳健度</div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -508,11 +508,11 @@ export const StrategyMatrix: React.FC<Props> = ({
                     </td>
                     <td className="qp-right mono" style={{ fontWeight: 650 }}>{row.sharpeRatio.toFixed(2)}</td>
                     <td className="qp-right mono neg">-{row.maxDrawdownPct.toFixed(2)}%</td>
-                    <td className="qp-right mono">{row.winRatePct.toFixed(1)}% / {row.profitFactor.toFixed(2)}</td>
-                    <td className={`qp-right mono ${row.walkForwardOosPct >= 0 ? 'pos' : 'neg'}`}>
+                    <td className="qp-right mono" style={{ whiteSpace: 'nowrap' }}>{row.winRatePct.toFixed(1)}% / {row.profitFactor.toFixed(2)}</td>
+                    <td className={`qp-right mono ${row.walkForwardOosPct >= 0 ? 'pos' : 'neg'}`} style={{ whiteSpace: 'nowrap' }}>
                       {row.walkForwardOosPct >= 0 ? '+' : ''}{row.walkForwardOosPct.toFixed(2)}%
                     </td>
-                    <td className="qp-right" onClick={(e) => e.stopPropagation()}>
+                    <td className="qp-right" style={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                       <button
                         className="qp-btn qp-btn-sm qp-btn-primary"
                         onClick={() => handleDeploy(row.strategyId, row.strategyName)}

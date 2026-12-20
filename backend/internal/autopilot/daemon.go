@@ -123,7 +123,7 @@ func (d *Daemon) CreateBot(req CreateBotRequest) (types.BotInstance, error) {
 		req.StrategyID = preset.RecommendedStrategy
 	}
 	if req.RiskLevel <= 0 || req.RiskLevel > 100 {
-		req.RiskLevel = 65
+		req.RiskLevel = 88
 	}
 	if req.AllocatedCash <= 0 {
 		req.AllocatedCash = 100000

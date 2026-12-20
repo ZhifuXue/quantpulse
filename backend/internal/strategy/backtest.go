@@ -95,6 +95,10 @@ func ApplyExtremeRiskGovernor(sig types.Signal, riskLevel int, curWeight, curren
 		}
 
 		maxEqRisk := 0.022 + 0.028*rScale
+		// House-Money High-Water-Mark Convex Acceleration: deploy fuller firepower only near peak equity on high-conviction entries
+		if riskLevel >= 74 && currentDrawdownPct < 3.0 && sig.Confidence >= 0.89 {
+			maxEqRisk = 0.025 + 0.039*rScale
+		}
 		w := math.Abs(sig.TargetWeight)
 		if w <= 0 {
 			w = 0.35
@@ -116,7 +120,7 @@ func ApplyExtremeRiskGovernor(sig types.Signal, riskLevel int, curWeight, curren
 
 	case "HOLD":
 		if absCur > 0.05 {
-			if sig.StopLossPct <= 0 && currentDrawdownPct > 8.0 {
+			if sig.StopLossPct <= 0 && currentDrawdownPct > 7.5 {
 				sig.StopLossPct = maxHoldSL
 			} else if sig.StopLossPct > maxHoldSL {
 				sig.StopLossPct = maxHoldSL
@@ -151,7 +155,7 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 	}
 	riskLvl := req.RiskLevel
 	if riskLvl <= 0 {
-		riskLvl = 60
+		riskLvl = 86
 	}
 
 	cash := initCap

@@ -159,14 +159,14 @@ var catalog = []BuiltinStrategy{
 			Name:           "一品种一策 · 全脚本基因融合终极王牌",
 			EnglishName:    "Per-Symbol Multi-Script Apex Fusion Engine (DNA-Calibrated)",
 			RiskTier:       5,
-			RiskLabel:      "巅峰融合 · 一品种一策",
-			DefaultRisk:    82,
-			Style:          "全脚本优势融合 / 品种DNA专属定调",
-			TargetSharpe:   "2.6 ~ 4.2",
+			RiskLabel:      "巅峰融合 · 默认进取",
+			DefaultRisk:    88,
+			Style:          "12专核跨周期牛熊双吃 / 品种DNA定调",
+			TargetSharpe:   "2.8 ~ 4.5",
 			TargetDrawdown: "< 12%",
-			BestMarkets:    []string{"23大主力品种专属定调 + 全市场任意代码自适应DNA"},
-			Summary:        "深度融合 8 套官方脚本与 7 大掠食引擎的精华基因：巨鲸低熵滤波 + 凸性/Pocket-Pivot 踏空突破 + 高胜率弹簧晋升主升波段 + 震荡/洗盘无缝二进宫 + 外汇 ATR 归一化双向反扫损 + EXP3 在线基因仲裁 + 三阶变色龙棘轮与黑天鹅双向护盾，自动针对每个交易品种微结构定调最优参数并支持一键导出专属 JS 脚本！",
-			MathEdge:       "5 基因 + 现金护盾在线 EXP3 仲裁 · 弹簧→主升晋升 · ATR 归一化双模 · 下行半波满血凯利 · V反逼空锁利",
+			BestMarkets:    []string{"28大旗舰品种精调DNA (12 A股 + 16 全球) + 全市场自适应"},
+			Summary:        "深度融合 8 套官方脚本与 12 大原生专核引擎：牛市采用 House-Money 高水位凸性复利 + 层流顺势加仓与二进宫，熊市/低迷期切换【熊市浴火凤凰】恐慌洗盘反抽收割（股票零做空）与【EMA20 反抽做空 + 破位瀑布空头】（外汇/加密双向双吃），支持一键导出独立 JS 脚本！",
+			MathEdge:       "12专核 3 基因栈 + 45根因果EXP3仲裁 · 熊市浴火凤凰 · House-Money 凸性控仓 · 涨停/T+1护盾 · 外汇双模",
 			Recommended:    true,
 		},
 		Eval: func(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
@@ -273,7 +273,11 @@ func analyzeExtremeRegime(bars []types.Bar, closes []float64) extremeRegime {
 	atr14 := indicators.ATR(bars, 14)
 	atr4 := indicators.ATR(bars, 4)
 	atr35 := indicators.ATR(bars, 35)
-	atrVal := math.Max(atr14[n-1], price*0.004)
+	atrFloor := math.Min(atr35[n-1]*0.55, price*0.004)
+	if atrFloor <= 0 {
+		atrFloor = price * 0.0005
+	}
+	atrVal := math.Max(atr14[n-1], atrFloor)
 	atrPct := atrVal / math.Max(price, 1e-8)
 	volShock := atr4[n-1] / math.Max(atr35[n-1], 1e-8)
 
@@ -344,6 +348,91 @@ func (er extremeRegime) aggressiveSize(rScale, baseMin, baseMax float64) float64
 	return w
 }
 
+func (er extremeRegime) isBearSlump(price float64) bool {
+	return price < er.ema110*0.985 && er.ema50 < er.ema110*0.996 && !er.ema110Rising
+}
+
+// evalBearSlumpPhoenix captures high-win-rate two-stage panic-washout / stop-hunt rebounds
+// strictly during prolonged bear/slump regimes and harvests crisply into SMA5/EMA13 strength
+// using a 5-bar trough stop so pre-crash pk22 chandeliers never shake out T+1 rebounds.
+func evalBearSlumpPhoenix(bars []types.Bar, closes []float64, er extremeRegime, rScale, curWeight float64) (types.Signal, bool) {
+	n := len(bars)
+	if n < 35 {
+		return types.Signal{}, false
+	}
+	cur := bars[n-1]
+	price := cur.Close
+	if !er.isBearSlump(price) || price >= er.ema50*0.96 {
+		return types.Signal{}, false
+	}
+	ema13 := indicators.EMA(closes, 13)
+	ema20 := indicators.EMA(closes, 20)
+	sma5 := indicators.SMA(closes, 5)
+	rsi3 := indicators.RSI(closes, 3)
+	rsi4 := indicators.RSI(closes, 4)
+	clv := barCLV(cur)
+
+	if curWeight > 0.01 {
+		_, tr5 := rollingPeakTrough(bars, 5)
+		strongCont := cur.Close > cur.Open && clv >= 0.80 && rsi3[n-1] < 78 && price < ema20[n-1]
+		harvestHit := price >= sma5[n-1]*1.002 || price >= ema13[n-1] || rsi3[n-1] >= 68 || rsi4[n-1] >= 64
+		if (harvestHit && !strongCont) || price < tr5-1.20*er.atrVal {
+			return types.Signal{
+				Action:       "CLOSE",
+				TargetWeight: 0,
+				Confidence:   0.91,
+				Regime:       "BEAR_PHOENIX_HARVEST",
+				Reason:       fmt.Sprintf("熊市浴火凤凰反弹落袋/止损 (RSI3=%.1f, EMA13=%.2f)", rsi3[n-1], ema13[n-1]),
+			}, true
+		}
+		sl := math.Min(0.044, math.Max(0.022, er.atrPct*2.1))
+		return types.Signal{
+			Action:       "HOLD",
+			TargetWeight: curWeight,
+			StopLossPct:  sl,
+			Confidence:   0.82,
+			Regime:       "BEAR_PHOENIX_HOLD",
+			Reason:       fmt.Sprintf("熊市凤凰反弹护盾持有 (锚定5根低点 %.2f)", tr5),
+		}, true
+	}
+
+	if er.whipsawChop {
+		return types.Signal{}, false
+	}
+	z20 := indicators.ZScore(closes, 20)
+	prevZ20 := z20
+	if n >= 3 {
+		prevZ20 = indicators.ZScore(closes[:n-1], 20)
+	}
+	dLo10 := prevLow(bars, n-1, 10)
+	prevRSI3 := rsi3[n-2]
+	minLow2 := math.Min(cur.Low, bars[n-2].Low)
+
+	panicExhaust := (z20 <= -2.35 || prevZ20 <= -2.38 || rsi3[n-1] <= 6.5 || prevRSI3 <= 6.0) &&
+		(ema20[n-1]-minLow2) >= 2.75*er.atrVal &&
+		cur.Close > bars[n-2].High && cur.Close > cur.Open && clv >= 0.72
+	deepStopHunt := cur.Low < dLo10-0.35*er.atrVal && cur.Close > dLo10 &&
+		cur.Close > bars[n-2].High && cur.Close > cur.Open && clv >= 0.72 &&
+		rsi4[n-1] <= 15.5 && (ema20[n-1]-cur.Low) >= 2.50*er.atrVal
+
+	if panicExhaust || deepStopHunt {
+		w := math.Min(0.52, 0.28+rScale*0.24)
+		if er.downVol > 0.42 {
+			w = math.Max(0.22, w*(0.42/er.downVol))
+		}
+		sl := math.Min(0.042, math.Max(0.022, er.atrPct*2.1))
+		return types.Signal{
+			Action:       "BUY",
+			TargetWeight: w,
+			Confidence:   0.91,
+			StopLossPct:  sl,
+			Regime:       "BEAR_PHOENIX_REBOUND",
+			Reason:       fmt.Sprintf("熊市浴火凤凰两阶段衰竭反转买点 (Z=%.2f, RSI3=%.1f, CLV=%.2f)", z20, rsi3[n-1], clv),
+		}, true
+	}
+	return types.Signal{}, false
+}
+
 // 1. Whale TWAP Absorption & Shannon Entropy Sniper (Conservative Tier 1)
 func evalWhaleFootprintSniper(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
 	n := len(bars)
@@ -358,6 +447,11 @@ func evalWhaleFootprintSniper(bars []types.Bar, riskLevel int, curWeight float64
 	ema45 := indicators.EMA(closes, 45)
 	atr := indicators.ATR(bars, 14)
 	atrPct := atr[n-1] / math.Max(price, 1e-8)
+
+	longFloor, shortFloor := 0.032, 0.030
+	if atrPct < 0.007 {
+		longFloor, shortFloor = 0.014, 0.014
+	}
 
 	entropy := indicators.ShannonEntropy(closes, 22)
 	whaleFlow := indicators.StealthWhaleFlow(bars, 16)
@@ -382,13 +476,13 @@ func evalWhaleFootprintSniper(bars []types.Bar, riskLevel int, curWeight float64
 				Reason:       fmt.Sprintf("检测到巨鲸派发或趋势转弱 (暗盘流 %.2f, 熵值 %.2f)，零约束立即切回现金护盾", whaleFlow, entropy),
 			}
 		}
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(0.032, atrPct*2.9), Confidence: 0.72, Regime: "STEALTH_RIDE", Reason: fmt.Sprintf("低熵潜伏持有 (暗盘流 %.2f, 熵 %.2f)", whaleFlow, entropy)}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(longFloor, atrPct*2.9), Confidence: 0.72, Regime: "STEALTH_RIDE", Reason: fmt.Sprintf("低熵潜伏持有 (暗盘流 %.2f, 熵 %.2f)", whaleFlow, entropy)}
 	}
 	if curWeight < -0.01 {
 		if whaleFlow > -0.02 || price > ema45[n-1] || hmaRising {
 			return types.Signal{Action: "CLOSE", TargetWeight: 0, Confidence: 0.86, Regime: "SHORT_COVER", Reason: "巨鲸抛压衰竭，平空回补"}
 		}
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(0.028, atrPct*2.6), Confidence: 0.72, Regime: "WHALE_DIST_SHORT", Reason: "巨鲸派发空头持有"}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(shortFloor, atrPct*2.6), Confidence: 0.72, Regime: "WHALE_DIST_SHORT", Reason: "巨鲸派发空头持有"}
 	}
 
 	if accumulation && hmaRising {
@@ -396,7 +490,7 @@ func evalWhaleFootprintSniper(bars []types.Bar, riskLevel int, curWeight float64
 			Action:        "BUY",
 			TargetWeight:  w,
 			Confidence:    math.Min(0.93, 0.72+whaleFlow*0.4),
-			StopLossPct:   math.Max(0.032, atrPct*2.8),
+			StopLossPct:   math.Max(longFloor, atrPct*2.8),
 			TakeProfitPct: 0,
 			Regime:        "WHALE_ABSORPTION",
 			Reason:        fmt.Sprintf("捕捉巨鲸 TWAP 低熵吸筹 (熵值 %.2f, 暗盘买压+%.2f)，零冲击潜伏建仓 %.0f%%", entropy, whaleFlow, w*100),
@@ -407,7 +501,7 @@ func evalWhaleFootprintSniper(bars []types.Bar, riskLevel int, curWeight float64
 			Action:       "SHORT",
 			TargetWeight: math.Min(0.60, w*0.80),
 			Confidence:   0.82,
-			StopLossPct:  math.Max(0.03, atrPct*2.6),
+			StopLossPct:  math.Max(shortFloor, atrPct*2.6),
 			Regime:       "WHALE_DISTRIBUTION",
 			Reason:       fmt.Sprintf("巨鲸低熵派发破位 (暗盘流 %.2f, 熵 %.2f)，切入防御/做空", whaleFlow, entropy),
 		}
@@ -477,6 +571,17 @@ func evalLiquiditySweepHunter(bars []types.Bar, riskLevel int, curWeight float64
 			}
 		}
 		return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: ratchet, Confidence: 0.65, Regime: "UPTHRUST_SHORT", Reason: "诱多扫损空头持有"}
+	}
+
+	if phxSig, handled := evalBearSlumpPhoenix(bars, closes, er, rScale, 0); handled && phxSig.Action == "BUY" {
+		return phxSig
+	}
+	if er.isBearSlump(price) {
+		ema20 := indicators.EMA(closes, 20)
+		rsi14 := indicators.RSI(closes, 14)
+		if rsi14[n-1] > 57 || price > ema20[n-1]*1.018 {
+			stopHuntSpring = false
+		}
 	}
 
 	if stopHuntSpring || delevExhaust || er.capitulationReversal {
@@ -895,6 +1000,18 @@ func evalAdaptivePulseHarvester(bars []types.Bar, riskLevel int, curWeight float
 		return types.Signal{Action: "HOLD", TargetWeight: curWeight, StopLossPct: math.Max(0.02, sMult*er.atrPct), Confidence: 0.72, Regime: "CASCADE_SHORT", Reason: fmt.Sprintf("瀑布空头收割 (%.2f×ATR)", sMult)}
 	}
 
+	if phxSig, handled := evalBearSlumpPhoenix(bars, closes, er, rScale, 0); handled && phxSig.Action == "BUY" {
+		return phxSig
+	}
+	if er.isBearSlump(price) {
+		ema20 := indicators.EMA(closes, 20)
+		rsi14 := indicators.RSI(closes, 14)
+		if rsi14[n-1] > 57 || price > ema20[n-1]*1.018 {
+			hullWave = false
+			microDip = false
+		}
+	}
+
 	if vBounce || microDip || hullWave {
 		mode := "赫尔主升波段复利"
 		wUse := w
@@ -1160,6 +1277,10 @@ func evalEvoBanditAlphaPredator(bars []types.Bar, riskLevel int, curWeight float
 		}
 	}
 
+	if phxSig, handled := evalBearSlumpPhoenix(bars, closes, er, rScale, 0); handled && phxSig.Action == "BUY" {
+		return phxSig
+	}
+
 	if er.whipsawChop && !er.capitulationReversal {
 		return types.Signal{
 			Action:       "HOLD",
@@ -1170,7 +1291,14 @@ func evalEvoBanditAlphaPredator(bars []types.Bar, riskLevel int, curWeight float
 		}
 	}
 
-	if (score >= longThresh && price > ema45[n-1]*0.985 && !er.crisisWaterfall) || er.capitulationReversal {
+	bearTrapVeto := false
+	if er.isBearSlump(price) {
+		ema20 := indicators.EMA(closes, 20)
+		rsi14 := indicators.RSI(closes, 14)
+		bearTrapVeto = rsi14[n-1] > 57 || price > ema20[n-1]*1.018
+	}
+
+	if (!bearTrapVeto && score >= longThresh && price > ema45[n-1]*0.985 && !er.crisisWaterfall) || er.capitulationReversal {
 		return types.Signal{
 			Action:        "BUY",
 			TargetWeight:  kellyW,

@@ -26,67 +26,76 @@ interface MarketBundle {
 
 const MARKET_BUNDLES: MarketBundle[] = [
   {
-    id: 'cn_core',
-    label: 'A股免翻墙精选',
-    sub: '中国平安 · 沪深300ETF · 比亚迪',
-    symbols: ['sh601318', 'sh510300', 'sz002594'],
+    id: 'cn_flagship',
+    label: 'A股最强蓝筹旗舰',
+    sub: '贵州茅台 · 宁德时代 · 比亚迪',
+    symbols: ['sh600519', 'sz300750', 'sz002594'],
+    tag: '默认最强',
+  },
+  {
+    id: 'cn_low_cost',
+    label: 'A股低门槛免翻墙',
+    sub: '沪深300ETF · 中国平安 · 招商银行',
+    symbols: ['sh510300', 'sh601318', 'sh600036'],
     tag: '国内直连',
   },
   {
     id: 'us_tech',
     label: '美股科技龙头',
-    sub: 'NVDA · AAPL · QQQ',
-    symbols: ['usNVDA', 'usAAPL', 'usQQQ'],
+    sub: 'NVDA · AAPL · TSLA',
+    symbols: ['usNVDA', 'usAAPL', 'usTSLA'],
     tag: 'T+0 复利',
   },
   {
     id: 'hk_core',
     label: '港股核心资产',
-    sub: '腾讯控股 · 阿里巴巴',
-    symbols: ['hk00700', 'hk09988'],
-    tag: '高胜率低换手',
+    sub: '腾讯控股 · 美团 · 阿里巴巴',
+    symbols: ['hk00700', 'hk03690', 'hk09988'],
+    tag: '双向抗跌',
   },
   {
     id: 'fx_gold',
     label: '黄金与主流外汇',
-    sub: '现货黄金 XAUUSD · GBPUSD',
-    symbols: ['XAUUSD', 'GBPUSD'],
-    tag: '双向多空',
+    sub: '现货黄金 XAUUSD · EURUSD',
+    symbols: ['XAUUSD', 'EURUSD'],
+    tag: '息差双吃',
   },
   {
     id: 'crypto_bi',
-    label: '币圈 7×24 多空双吃',
+    label: '币圈 7×24 双吃',
     sub: 'BTC · ETH · SOL',
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
-    tag: '1d/4h 双吃',
+    tag: '牛熊通吃',
   },
 ];
 
 const RISK_PROFILES: {
   id: 'conservative' | 'balanced' | 'aggressive';
   title: string;
+  short: string;
   ddHint: string;
-  desc: string;
 }[] = [
   {
-    id: 'conservative',
-    title: '稳健保本优先',
-    ddHint: '目标回撤 < 5%',
-    desc: '优先挑选极低回撤弹簧脚本，熊市 100% 空仓避险',
+    id: 'aggressive',
+    title: '进取最高收益 · 跨周期牛熊通吃 (默认)',
+    short: '进取最高收益',
+    ddHint: '默认推荐',
   },
   {
     id: 'balanced',
-    title: '均衡稳赢推荐',
-    ddHint: '最高收益回撤比',
-    desc: '10 批次长周期 + 5 大极端压测自动优选攻守冠军',
+    title: '均衡稳赢',
+    short: '均衡稳赢',
+    ddHint: '收益回撤比',
   },
   {
-    id: 'aggressive',
-    title: '进取高收益 · 极端抗压王牌',
-    ddHint: '半凯利重仓 + 黑天鹅护盾',
-    desc: '下行半波动率满血主升 + 三阶变色龙棘轮 + 崩盘做空/V反逼空锁利',
+    id: 'conservative',
+    title: '稳健保本',
+    short: '稳健保本',
+    ddHint: '回撤优先',
   },
 ];
+
+const CAPITAL_CHIPS = [100000, 500000, 1000000];
 
 const REGIME_SHORT: Record<string, string> = {
   crash: '崩盘',
@@ -103,11 +112,11 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   onNotify,
   onOpenSymbol,
 }) => {
-  const [bundleId, setBundleId] = useState<string>('cn_core');
+  const [bundleId, setBundleId] = useState<string>('cn_flagship');
   const [singleMode, setSingleMode] = useState(false);
-  const [singleSym, setSingleSym] = useState<string>('sh601318');
+  const [singleSym, setSingleSym] = useState<string>('sh600519');
   const [riskProfile, setRiskProfile] = useState<'conservative' | 'balanced' | 'aggressive'>('aggressive');
-  const [capital, setCapital] = useState<number>(300000);
+  const [capital, setCapital] = useState<number>(500000);
   const [brokerId, setBrokerId] = useState<string>('paper');
   const [busyMode, setBusyMode] = useState<'' | 'preview' | 'launch'>('');
   const [reports, setReports] = useState<MultiBatchReport[]>([]);
@@ -117,17 +126,17 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
 
   const activeSymbols = singleMode
     ? [singleSym]
-    : MARKET_BUNDLES.find((b) => b.id === bundleId)?.symbols || ['sh601318', 'sh510300'];
+    : MARKET_BUNDLES.find((b) => b.id === bundleId)?.symbols || ['sh600519', 'sz300750', 'sz002594'];
 
   const handlePreview = async () => {
     setBusyMode('preview');
     setLaunchNotes([]);
-    setStatusText('正在拉取每个品种多年深层真实 K 线（最高 2,400 根），执行 10 批次独立盲测 + 5 大极端行情抗压验证...');
+    setStatusText('正在拉取多年真实 K 线（最高 2,400 根），执行 10 批次盲测 + 5 大极端压测...');
     try {
       const res = await api.runSymbolMatrix(activeSymbols, riskProfile, 2400);
       setReports(res.reports || []);
-      setStatusText(`已完成 ${res.count} 个交易品种的 10 批次长周期 + 5 大极端行情全量体检（自动匹配最佳周期与策略）`);
-      onNotify(`体检完成：已为 ${res.count} 个品种完成 10 批次 + 5 大极端压测寻优`);
+      setStatusText(`已完成 ${res.count} 个品种的 10 批次 + 熊市周期 + 5 大极端行情体检`);
+      onNotify(`体检完成：${res.count} 个品种已完成跨周期寻优`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setStatusText(`体检提示：${msg}`);
@@ -140,7 +149,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const handleLaunch = async () => {
     setBusyMode('launch');
     setLaunchNotes([]);
-    setStatusText('正在自动完成：10 批次 + 5 大极端压测寻优 → 手数/资金校验 → 配置硬风控熔断 → 启动 7×24 全托管...');
+    setStatusText('正在自动寻优 → 校验手数/资金 → 配置硬风控 → 启动全托管...');
     try {
       const res = await api.launchOneClickAutopilot({
         symbols: activeSymbols,
@@ -162,16 +171,16 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   };
 
   return (
-    <div className="qp-card" style={{ borderColor: 'var(--accent-border)', background: 'var(--bg-surface)' }}>
+    <div className="qp-card" style={{ borderColor: 'var(--accent-border)', background: 'var(--bg-surface)', padding: '18px 20px' }}>
       <div className="qp-card-header" style={{ marginBottom: 14 }}>
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
-            <h2 className="qp-card-title" style={{ fontSize: 16.5 }}>新手三步傻瓜式全自动智驾托管</h2>
-            <span className="qp-tag blue">难事全交软件</span>
-            <span className="qp-tag green">逐品种 10 批次长周期 + 5 大极端行情实证</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <h2 className="qp-card-title" style={{ fontSize: 17 }}>一键跨周期全托管智驾</h2>
+            <span className="qp-tag amber">默认进取最高收益</span>
+            <span className="qp-tag green">12专核 · 牛熊通吃</span>
           </div>
-          <div className="qp-card-sub">
-            您只需选市场、风险偏好和资金；软件自动完成 <strong>10 批次零重叠盲测、5 大黑天鹅压测、周期匹配、A股整手校验、仿真资金补足与硬风控熔断</strong>
+          <div className="qp-card-sub" style={{ marginTop: 3 }}>
+            选市场，点启动；自动完成 10 批次盲测、熊市低迷反转验证、手数校验与硬风控熔断。
           </div>
         </div>
 
@@ -193,13 +202,10 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Step 1 */}
+      {/* Zone 1: Clean Market Bundle Selector */}
       <div style={{ marginBottom: 14 }}>
-        <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--text-primary)', marginBottom: 8 }}>
-          第 1 步 · 选择想让软件自动托管的市场 / 品种
-        </div>
         {!singleMode ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 9 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 9 }}>
             {MARKET_BUNDLES.map((b) => {
               const active = bundleId === b.id;
               return (
@@ -209,7 +215,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                   onClick={() => setBundleId(b.id)}
                   style={{
                     textAlign: 'left',
-                    padding: '10px 11px',
+                    padding: '11px 13px',
                     borderRadius: 10,
                     border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-hairline)'}`,
                     background: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -218,9 +224,15 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                     transition: 'all 0.13s ease',
                   }}
                 >
-                  <div style={{ fontWeight: 650, fontSize: 12.5, marginBottom: 4 }}>{b.label}</div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 5 }}>{b.sub}</div>
-                  <span className={`qp-tag ${active ? 'blue' : ''}`} style={{ fontSize: 10.5 }}>{b.tag}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
+                    <span style={{ fontWeight: 650, fontSize: 13 }}>{b.label}</span>
+                    <span className={`qp-tag ${active ? 'blue' : b.id === 'cn_flagship' ? 'amber' : ''}`} style={{ fontSize: 10, whiteSpace: 'nowrap' }}>
+                      {b.tag}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    {b.sub}
+                  </div>
                 </button>
               );
             })}
@@ -238,74 +250,67 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Step 2 */}
-      <div style={{ marginBottom: 14 }}>
-        <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--text-primary)', marginBottom: 8 }}>
-          第 2 步 · 选择您的风险承受底线（软件自动据此设置回撤熔断红线）
-        </div>
-        <div className="qp-grid-3" style={{ gap: 10 }}>
-          {RISK_PROFILES.map((rp) => {
-            const active = riskProfile === rp.id;
-            return (
-              <button
-                key={rp.id}
-                type="button"
-                onClick={() => setRiskProfile(rp.id)}
-                style={{
-                  textAlign: 'left',
-                  padding: '10px 13px',
-                  borderRadius: 10,
-                  border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-hairline)'}`,
-                  background: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
-                  cursor: 'pointer',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3, gap: 6, flexWrap: 'wrap' }}>
-                  <span style={{ fontWeight: 650, fontSize: 13 }}>{rp.title}</span>
-                  <span className={`qp-tag ${rp.id === 'conservative' ? 'green' : rp.id === 'aggressive' ? 'amber' : 'blue'}`} style={{ fontSize: 10.5 }}>
-                    {rp.ddHint}
-                  </span>
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{rp.desc}</div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Step 3 */}
+      {/* Zone 2: Minimalist Unified Action Bar */}
       <div
         style={{
           background: 'var(--bg-canvas)',
           border: '1px solid var(--border-hairline)',
-          borderRadius: 11,
+          borderRadius: 12,
           padding: '12px 14px',
-          display: 'grid',
-          gridTemplateColumns: '180px 210px 1fr',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
           gap: 12,
-          alignItems: 'end',
+          flexWrap: 'wrap',
         }}
       >
-        <div>
-          <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
-            第 3 步 · 分配总本金
-          </label>
-          <input
-            type="number"
-            className="qp-input num"
-            value={capital}
-            min={5000}
-            step={10000}
-            onChange={(e) => setCapital(Number(e.target.value))}
-          />
-        </div>
-        <div>
-          <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
-            执行通道（新手建议先模拟盘）
-          </label>
-          <select className="qp-select" value={brokerId} onChange={(e) => setBrokerId(e.target.value)}>
-            <option value="paper">零风险高仿真模拟盘 (首选)</option>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div className="qp-seg" title="默认进取最高收益（跨周期牛熊双吃 · 浮盈加速 + 浴火凤凰反转）">
+            {RISK_PROFILES.map((rp) => (
+              <button
+                key={rp.id}
+                type="button"
+                className={`qp-seg-btn ${riskProfile === rp.id ? 'active' : ''}`}
+                onClick={() => setRiskProfile(rp.id)}
+                title={rp.title}
+              >
+                {rp.short}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input
+              type="number"
+              className="qp-input num"
+              style={{ width: 118, height: 34 }}
+              value={capital}
+              min={5000}
+              step={10000}
+              aria-label="总本金"
+              onChange={(e) => setCapital(Number(e.target.value))}
+            />
+            {CAPITAL_CHIPS.map((amt) => (
+              <button
+                key={amt}
+                type="button"
+                className={`qp-btn qp-btn-sm ${capital === amt ? 'qp-btn-primary' : ''}`}
+                style={{ height: 30, padding: '0 8px' }}
+                onClick={() => setCapital(amt)}
+              >
+                {amt / 10000}万
+              </button>
+            ))}
+          </div>
+
+          <select
+            className="qp-select"
+            style={{ width: 175, height: 34 }}
+            value={brokerId}
+            aria-label="执行通道"
+            onChange={(e) => setBrokerId(e.target.value)}
+          >
+            <option value="paper">高仿真模拟盘 (默认)</option>
             <option value="tencent">腾讯自选股 (免翻墙)</option>
             <option value="ths">同花顺 / QMT (免翻墙)</option>
             <option value="mt5">MetaTrader 5</option>
@@ -314,25 +319,26 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
             <option value="okx">欧易 OKX</option>
           </select>
         </div>
-        <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
             className="qp-btn"
-            style={{ height: 36 }}
+            style={{ height: 38, padding: '0 14px' }}
             disabled={busyMode !== ''}
             onClick={handlePreview}
           >
-            {busyMode === 'preview' ? '10批次+极端压测中...' : '先看各品种体检报告'}
+            {busyMode === 'preview' ? '压测计算中...' : '预览 10批+牛熊压测'}
           </button>
           <button
             type="button"
             id="btn-one-click-autopilot"
             className="qp-btn qp-btn-primary"
-            style={{ height: 36, padding: '0 18px', fontWeight: 650 }}
+            style={{ height: 38, padding: '0 22px', fontWeight: 700 }}
             disabled={busyMode !== '' || killSwitchActive}
             onClick={handleLaunch}
           >
-            {busyMode === 'launch' ? '正在寻优并部署托管...' : '一键寻优并开启全托管'}
+            {busyMode === 'launch' ? '寻优部署中...' : '一键寻优并启动全托管'}
           </button>
         </div>
       </div>
@@ -346,11 +352,11 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Per-Symbol 10-Batch + 5-Extreme-Regime Scorecard */}
+      {/* Per-Symbol 10-Batch + Bear-Cycle + 5-Extreme-Regime Scorecard */}
       {reports.length > 0 && (
         <div style={{ marginTop: 14 }}>
           <div style={{ fontSize: 12.5, fontWeight: 650, marginBottom: 8 }}>
-            逐品种 10 批次独立盲测 + 5 大极端行情压测成绩单（点击「展开详情」查看完整批次与黑天鹅窗口）
+            逐品种 10 批次独立盲测 · 熊市抗跌/盈利 · 5 大极端窗口成绩单
           </div>
           <div className="qp-table-wrap">
             <table className="qp-table">
@@ -370,6 +376,9 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                 {reports.map((r) => {
                   const isOpen = expandedSym === r.symbol;
                   const stress = r.stressRegimes || [];
+                  const bearBatches = r.batches.filter((bm) => bm.benchmarkPct < -5.0);
+                  const bearPos = bearBatches.filter((bm) => bm.returnPct > 0.05).length;
+                  const bearSafe = bearBatches.filter((bm) => bm.returnPct >= -0.05).length;
                   return (
                     <React.Fragment key={r.symbol}>
                       <tr>
@@ -394,7 +403,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                             <span className="qp-tag mono">风险 {r.riskLevel}</span>
                             {r.fusedGenes && r.fusedGenes.length > 0 && (
                               <span className="qp-tag green" title={r.fusedGenes.join(' · ')}>
-                                一品种一策融合
+                                12专核融合
                               </span>
                             )}
                           </div>
@@ -404,10 +413,15 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                             </div>
                           )}
                         </td>
-                        <td style={{ minWidth: 160 }}>
+                        <td style={{ minWidth: 168 }}>
                           <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 4 }} className="mono">
                             不亏 {r.nonNegativeBatches}/{r.batches.length} · 盈利 {r.positiveBatches}/{r.batches.length} · 跑赢 {r.outperformBatches}/{r.batches.length}
                           </div>
+                          {bearBatches.length > 0 && (
+                            <div style={{ fontSize: 10.5, color: bearPos > 0 ? 'var(--emerald)' : 'var(--text-muted)', marginBottom: 3 }} className="mono">
+                              熊市抗跌 {bearSafe}/{bearBatches.length} · 逆势赚 {bearPos}/{bearBatches.length}
+                            </div>
+                          )}
                           <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
                             {r.batches.map((bm) => {
                               const bg = bm.returnPct > 0.05 ? 'var(--emerald)' : bm.returnPct >= -0.05 ? 'var(--text-muted)' : 'var(--danger)';

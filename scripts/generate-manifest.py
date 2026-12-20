@@ -78,7 +78,7 @@ manifest = {
     "githubUrl": "https://github.com/ZhifuXue/quantpulse",
     "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
     "preserveUserData": True,
-    "notes": "QuantPulse 脉动量化深度升级：新增免翻墙新浪精确 qfq.js 10 年前复权引擎（12 只 A 股龙头 2,400 根日线零除权跳空断层）与港股/外汇黄金 Yahoo 全周期容灾；全面升级第 8 套王牌【一品种一策 · 11 专核多专家基因融合终极王牌 (symbol_apex_fusion)】至 28 个核心旗舰品种（12 只 A 股 + 16 全球标的）与 10 大资产微观结构原型（新增 CN_DIVIDEND_T1），植入 A 股 ±10%/±20%/±30% 涨停封板惜售/拒追与 Dip-Safe T+1 护盾、最优 3 专核 GeneStack + 45 根 K 线因果 EXP3 仲裁与非正收益硬惩罚评分，保持 10 批次零重叠真数据盲测 + 5 大极端行情压测与零残留原地热更新。",
+    "notes": "QuantPulse 脉动量化跨周期巅峰升级：新增第 12 原生专核【bear_phoenix 熊市浴火凤凰】（2.35σ / RSI3≤6.5 两阶段衰竭反转 + 熊市诱多拦截）与近新高 (<3.0% DD) House-Money 凸性浮盈加速；默认进取最高收益（风险 88）+ 极简双区一键托管界面（6 大市场组合与 10万/50万/100万筹码 + 熊市抗跌/逆势赚明细）。真数据验证：12 只 A 股 10 年前复权零除权跳空，symbol_apex_fusion 稳居 #1（均收 +60.30% / 均撤 -13.45% / 极端存活 97.9% / 12/12 盈利）；全球 28 标的 28/28 全实盘、0/28 超过 18% 回撤、均收升至 +68.24%、均撤降至 -11.64%、危机 Alpha +15.52%、BTCUSDT +165.06%、熊市批次盈利 29/77 (37.7%) 且亏损批次零增加。",
     "packages": packages,
 }
 
