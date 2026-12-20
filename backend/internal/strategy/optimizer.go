@@ -567,6 +567,15 @@ func riskLevelsForProfile(profile string) (levels []int, ddWeight, ddCap float64
 	}
 }
 
+// ComputeReportScore scores a single MultiBatchReport under the given risk profile.
+func ComputeReportScore(rep MultiBatchReport, riskProfile string) float64 {
+	if strings.TrimSpace(riskProfile) == "" {
+		riskProfile = "aggressive"
+	}
+	_, ddWeight, ddCap := riskLevelsForProfile(riskProfile)
+	return round4(scoreMultiBatch(rep, riskProfile, ddWeight, ddCap))
+}
+
 type optTask struct {
 	interval        string
 	bars            []types.Bar
@@ -849,6 +858,11 @@ func scoreMultiBatch(rep MultiBatchReport, profile string, ddWeight, ddCap float
 		idlePen = 14.0
 	}
 
+	negRetPen := 0.0
+	if full.TotalReturnPct <= 0 {
+		negRetPen = 22.0 - full.TotalReturnPct*2.0
+	}
+
 	if strings.EqualFold(profile, "aggressive") {
 		activeBonus := 0.0
 		if full.TotalTrades >= 8 && full.TotalReturnPct > 5.0 {
@@ -870,7 +884,8 @@ func scoreMultiBatch(rep MultiBatchReport, profile string, ddWeight, ddCap float
 			extremeDDPen -
 			lowSurvPen -
 			batchBlowupPen -
-			idlePen
+			idlePen -
+			negRetPen
 	}
 
 	activeBonus := 0.0
@@ -893,5 +908,6 @@ func scoreMultiBatch(rep MultiBatchReport, profile string, ddWeight, ddCap float
 		extremeDDPen -
 		lowSurvPen -
 		batchBlowupPen -
-		idlePen
+		idlePen -
+		negRetPen
 }

@@ -1338,6 +1338,13 @@ func (s *Server) handleMultiBatchBacktest(w http.ResponseWriter, r *http.Request
 	rep.DisplayName = s.lookupDisplayName(req.Symbol)
 	rep.FusedGenes = fusedGenes
 	rep.SymbolArchetype = symArchetype
+	scoreProfile := "aggressive"
+	if req.RiskLevel <= 42 {
+		scoreProfile = "conservative"
+	} else if req.RiskLevel <= 70 {
+		scoreProfile = "balanced"
+	}
+	rep.Score = strategy.ComputeReportScore(rep, scoreProfile)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "report": rep})
 }
 

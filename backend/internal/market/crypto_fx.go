@@ -694,23 +694,62 @@ func (c *CryptoFXClient) FetchForexKlines(ctx context.Context, symbol, interval 
 	}
 
 	bars, err := c.fetchSinaForexOrGoldKlines(ctx, sym, interval, limit)
-	if err == nil && len(bars) > 0 && isFXIntraday && isMajorFX && limit > 1050 && len(bars) < 1050 {
-		if yBars, yerr := c.fetchYahooFXKlines(ctx, sym+"=X", interval, limit); yerr == nil && len(yBars) > len(bars) {
+	if err != nil || len(bars) < 60 || (limit > 1050 && len(bars) < 600) {
+		if yBars, yerr := c.fetchYahooFXKlines(ctx, fxYahooTicker(sym), interval, limit); yerr == nil && len(yBars) > len(bars) {
 			return yBars, nil
 		}
 	}
 	return bars, err
 }
 
+func fxYahooTicker(sym string) string {
+	switch strings.ToUpper(strings.TrimSpace(sym)) {
+	case "XAUUSD":
+		return "GC=F"
+	case "XAGUSD":
+		return "SI=F"
+	case "USDJPY":
+		return "JPY=X"
+	default:
+		return strings.ToUpper(strings.TrimSpace(sym)) + "=X"
+	}
+}
+
 func (c *CryptoFXClient) fetchYahooFXKlines(ctx context.Context, yahooSymbol, interval string, limit int) ([]types.Bar, error) {
 	need := limit
-	if interval == "4h" {
-		need = limit * 4
-		if need > 10000 {
-			need = 10000
+	yhInt := "60m"
+	rng := "730d"
+	timeFmt := "2006-01-02 15:04"
+	switch interval {
+	case "", "1d", "day":
+		yhInt = "1d"
+		rng = "10y"
+		if limit > 2500 {
+			rng = "15y"
+		}
+		timeFmt = "2006-01-02"
+	case "1w", "week":
+		yhInt = "1wk"
+		rng = "10y"
+		timeFmt = "2006-01-02"
+	case "15m":
+		yhInt = "15m"
+		rng = "60d"
+	case "5m", "1m":
+		yhInt = "5m"
+		rng = "60d"
+	default:
+		yhInt = "60m"
+		rng = "730d"
+		if interval == "4h" {
+			need = limit * 4
+			if need > 10000 {
+				need = 10000
+			}
 		}
 	}
-	u := fmt.Sprintf("https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=60m&range=730d", url.QueryEscape(yahooSymbol))
+	u := fmt.Sprintf("https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=%s&range=%s",
+		url.QueryEscape(yahooSymbol), yhInt, rng)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -767,7 +806,7 @@ func (c *CryptoFXClient) fetchYahooFXKlines(ctx context.Context, yahooSymbol, in
 		}
 		bars = append(bars, types.Bar{
 			Timestamp: ts,
-			TimeStr:   time.Unix(ts, 0).UTC().Format("2006-01-02 15:04"),
+			TimeStr:   time.Unix(ts, 0).UTC().Format(timeFmt),
 			Open:      *q.Open[i],
 			High:      *q.High[i],
 			Low:       *q.Low[i],

@@ -19,6 +19,7 @@ type cachedQuote struct {
 
 type cachedBars struct {
 	bars      []types.Bar
+	src       string
 	expiresAt time.Time
 }
 
@@ -207,7 +208,11 @@ func (r *Router) GetKlines(ctx context.Context, symbol, interval string, limit i
 	r.mu.RLock()
 	if c, ok := r.barCache[cacheKey]; ok && time.Now().Before(c.expiresAt) {
 		r.mu.RUnlock()
-		return c.bars, "cache", nil
+		cachedSrc := c.src
+		if cachedSrc == "" {
+			cachedSrc = "cache"
+		}
+		return c.bars, cachedSrc, nil
 	}
 	r.mu.RUnlock()
 
@@ -251,7 +256,7 @@ func (r *Router) GetKlines(ctx context.Context, symbol, interval string, limit i
 	}
 
 	r.mu.Lock()
-	r.barCache[cacheKey] = cachedBars{bars: bars, expiresAt: time.Now().Add(ttl)}
+	r.barCache[cacheKey] = cachedBars{bars: bars, src: src, expiresAt: time.Now().Add(ttl)}
 	r.mu.Unlock()
 	return bars, src, nil
 }

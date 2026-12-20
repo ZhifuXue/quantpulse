@@ -28,9 +28,9 @@ const MARKET_SYMBOL_MAP: Record<string, string> = {
 };
 
 const FUSION_QUICK_SYMS = [
-  'sh600519', 'sz300750', 'sh510300', 'usNVDA', 'usTSLA',
-  'hk00700', 'hk09988', 'XAUUSD', 'EURUSD', 'USDJPY',
-  'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT',
+  'sh600519', 'sz300750', 'sz002594', 'sh601318', 'sh510300', 'sz000858',
+  'sz000001', 'sh600036', 'sh601899', 'sz000333', 'sh600900', 'sz300059',
+  'usNVDA', 'usTSLA', 'hk00700', 'XAUUSD', 'BTCUSDT', 'ETHUSDT',
 ];
 
 export const ScriptStudio: React.FC<Props> = ({

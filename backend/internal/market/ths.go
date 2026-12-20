@@ -421,6 +421,9 @@ func (c *THSClient) fetchSinaCNKlines(ctx context.Context, symbol, interval stri
 	if len(bars) == 0 {
 		return nil, fmt.Errorf("empty sina cn klines for %s", symbol)
 	}
+	if scale == "240" {
+		applySinaQFQToDailyBars(ctx, c.httpClient, code, bars)
+	}
 	return bars, nil
 }
 

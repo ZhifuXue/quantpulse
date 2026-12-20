@@ -339,15 +339,23 @@ func (c *TencentClient) FetchKlines(ctx context.Context, symbol, interval string
 
 	isMinute := interval == "1m" || interval == "5m" || interval == "15m" || interval == "30m" || interval == "60m" || interval == "1h"
 
-	// CN & HK deep forward-adjusted daily (>640 bars): Zero-VPN contiguous 2-year Tencent qfq chunks
-	if (mkt == types.MarketCNStock || mkt == types.MarketHKStock) && !isMinute && (interval == "" || interval == "1d" || interval == "day") && limit > 640 {
+	// CN & HK deep forward-adjusted daily (>640 bars):
+	// For CN A-shares, prefer Zero-VPN Sina exact qfq.js daily feed (2 lightweight requests, immune to Tencent WAF 501)
+	// with Tencent contiguous 2-year qfq chunks as backup.
+	if mkt == types.MarketCNStock && !isMinute && (interval == "" || interval == "1d" || interval == "day") && limit > 640 {
+		if bars, err := c.fetchSinaCNMinuteKlines(ctx, code, "1d", limit); err == nil && len(bars) >= 60 {
+			return bars, nil
+		}
 		if bars, err := c.fetchTencentDeepDailyQFQ(ctx, code, mkt, limit); err == nil && len(bars) >= 60 {
 			return bars, nil
 		}
-		if mkt == types.MarketCNStock {
-			if bars, err := c.fetchSinaCNMinuteKlines(ctx, code, "1d", limit); err == nil && len(bars) >= 60 {
-				return bars, nil
-			}
+	}
+	if mkt == types.MarketHKStock && !isMinute && (interval == "" || interval == "1d" || interval == "day") && limit > 640 {
+		if bars, err := c.fetchTencentDeepDailyQFQ(ctx, code, mkt, limit); err == nil && len(bars) >= 60 {
+			return bars, nil
+		}
+		if bars, err := c.fetchYahooKlines(ctx, hkYahooTicker(code), "1d", limit); err == nil && len(bars) >= 60 {
+			return bars, nil
 		}
 	}
 
@@ -508,7 +516,7 @@ func (c *TencentClient) fetchTencentDeepDailyQFQ(ctx context.Context, code strin
 		e := fmt.Sprintf("%d-12-31", yr)
 		chunks = append(chunks, chunk{start: s, end: e})
 	}
-	gctx, gcancel := context.WithTimeout(ctx, 5500*time.Millisecond)
+	gctx, gcancel := context.WithTimeout(ctx, 8500*time.Millisecond)
 	defer gcancel()
 
 	var mu sync.Mutex
@@ -566,6 +574,14 @@ func (c *TencentClient) fetchTencentDeepDailyQFQ(ctx context.Context, code strin
 		}
 		return out[i].TimeStr < out[j].TimeStr
 	})
+	if limit >= 1200 && len(out) < 600 {
+		return nil, fmt.Errorf("truncated deep tencent qfq bars for %s: got %d (want >=600)", code, len(out))
+	}
+	for i := 1; i < len(out); i++ {
+		if out[i-1].Close > 0 && (out[i].Close-out[i-1].Close)/out[i-1].Close < -0.32 {
+			return nil, fmt.Errorf("unadjusted split drop detected in tencent qfq bars for %s at %s", code, out[i].TimeStr)
+		}
+	}
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
 	}
@@ -638,7 +654,114 @@ func (c *TencentClient) fetchSinaCNMinuteKlines(ctx context.Context, code, inter
 	if len(bars) == 0 {
 		return nil, fmt.Errorf("empty sina cn minute bars for %s", code)
 	}
+	if scale == "240" {
+		applySinaQFQToDailyBars(ctx, c.httpClient, code, bars)
+	}
 	return bars, nil
+}
+
+type sinaQFQEntry struct {
+	day    string
+	factor float64
+}
+
+type cachedSinaQFQ struct {
+	entries   []sinaQFQEntry
+	expiresAt time.Time
+}
+
+var (
+	sinaQFQMu    sync.RWMutex
+	sinaQFQCache = make(map[string]cachedSinaQFQ)
+)
+
+// applySinaQFQToDailyBars fetches Sina's Zero-VPN exact forward-adjustment (前复权) factor table
+// (cached 10m per symbol) and normalizes daily OHLCV bars to eliminate split/dividend cliffs.
+func applySinaQFQToDailyBars(ctx context.Context, client *http.Client, code string, bars []types.Bar) {
+	if len(bars) == 0 || code == "" {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(code))
+	sinaQFQMu.RLock()
+	cached, ok := sinaQFQCache[key]
+	sinaQFQMu.RUnlock()
+
+	var entries []sinaQFQEntry
+	if ok && time.Now().Before(cached.expiresAt) {
+		entries = cached.entries
+	} else {
+		fctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		u := fmt.Sprintf("https://finance.sina.com.cn/realstock/company/%s/qfq.js", url.PathEscape(key))
+		req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse/1.0)")
+		req.Header.Set("Referer", "https://finance.sina.com.cn/")
+		resp, err := client.Do(req)
+		if err != nil {
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			return
+		}
+		txt := string(raw)
+		sIdx := strings.IndexByte(txt, '{')
+		eIdx := strings.LastIndexByte(txt, '}')
+		if sIdx < 0 || eIdx <= sIdx {
+			return
+		}
+		var payload struct {
+			Data []struct {
+				D string `json:"d"`
+				F string `json:"f"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(txt[sIdx:eIdx+1]), &payload); err != nil {
+			return
+		}
+		entries = make([]sinaQFQEntry, 0, len(payload.Data))
+		for _, it := range payload.Data {
+			fv := parseFloat(it.F)
+			day := strings.TrimSpace(it.D)
+			if len(day) >= 10 && fv > 0 {
+				entries = append(entries, sinaQFQEntry{day: day[:10], factor: fv})
+			}
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].day < entries[j].day
+		})
+		sinaQFQMu.Lock()
+		sinaQFQCache[key] = cachedSinaQFQ{entries: entries, expiresAt: time.Now().Add(10 * time.Minute)}
+		sinaQFQMu.Unlock()
+	}
+	if len(entries) == 0 {
+		return
+	}
+	for i := range bars {
+		day := bars[i].TimeStr
+		if len(day) >= 10 {
+			day = day[:10]
+		}
+		fv := entries[0].factor
+		for _, e := range entries {
+			if day >= e.day {
+				fv = e.factor
+			} else {
+				break
+			}
+		}
+		if fv > 0 && fv != 1.0 {
+			bars[i].Open /= fv
+			bars[i].High /= fv
+			bars[i].Low /= fv
+			bars[i].Close /= fv
+			bars[i].Volume *= fv
+		}
+	}
 }
 
 func (c *TencentClient) fetchSinaUSMinuteKlines(ctx context.Context, ticker, interval string, limit int) ([]types.Bar, error) {

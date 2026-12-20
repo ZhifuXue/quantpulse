@@ -501,14 +501,57 @@ func makeFXRangeBars(n int) []types.Bar {
 	return bars
 }
 
+func makeCNDividendDipBars(n int) []types.Bar {
+	bars := make([]types.Bar, n)
+	p := 30.0
+	for i := 0; i < n; i++ {
+		o := p
+		drift := 0.0022
+		loMult := 0.992
+		hiMult := 1.008
+		vol := 100000.0 + float64(i%5)*18000.0
+		switch i % 22 {
+		case 12, 13, 14:
+			// Controlled dividend-stock pullback so RSI(3) genuinely compresses without breaking macro bull
+			drift = -0.014
+			loMult = 0.985
+			vol = 135000.0
+		case 15:
+			// Reversal sweep reclaim candle
+			drift = 0.019
+			loMult = 0.972
+			hiMult = 1.006
+			vol = 185000.0
+		case 16, 17, 18:
+			drift = 0.011
+			vol = 155000.0
+		}
+		c := o * (1.0 + drift)
+		hi := math.Max(o, c) * hiMult
+		lo := math.Min(o, c) * loMult
+		bars[i] = types.Bar{
+			Timestamp: int64(1700000000 + i*86400),
+			TimeStr:   "2026-01-01",
+			Open:      o,
+			High:      hi,
+			Low:       lo,
+			Close:     c,
+			Volume:    vol,
+		}
+		p = c
+	}
+	return bars
+}
+
 func TestPerSymbolApexFusionAll23SpecsAndJSCodegen(t *testing.T) {
 	bullBars := makeTrendingBullBars(240)
 	bearBars := makeBearCrashBars(220)
 	fxBars := makeFXRangeBars(240)
+	divBars := makeCNDividendDipBars(240)
 
 	specs := ListFlagshipFusionSymbols()
-	if len(specs) != 23 {
-		t.Fatalf("expected 23 flagship fusion specs, got %d", len(specs))
+	if len(specs) != 28 {
+		t.Fatalf("expected 28 flagship fusion specs, got %d", len(specs))
 	}
 
 	type testSym struct {
@@ -521,7 +564,7 @@ func TestPerSymbolApexFusionAll23SpecsAndJSCodegen(t *testing.T) {
 		allSyms = append(allSyms, testSym{symbol: sp.Symbol, name: sp.DisplayName, mkt: sp.Market})
 	}
 	allSyms = append(allSyms,
-		testSym{symbol: "sh600036", name: "招商银行", mkt: types.MarketCNStock},
+		testSym{symbol: "sh601088", name: "中国神华", mkt: types.MarketCNStock},
 		testSym{symbol: "usAMD", name: "AMD", mkt: types.MarketUSStock},
 		testSym{symbol: "AUDUSD", name: "AUD/USD", mkt: types.MarketForex},
 		testSym{symbol: "DOGEUSDT", name: "DOGE/USDT", mkt: types.MarketCrypto},
@@ -533,6 +576,10 @@ func TestPerSymbolApexFusionAll23SpecsAndJSCodegen(t *testing.T) {
 			testBars = fxBars
 		}
 		spec := ResolveSymbolFusionSpec(ts.symbol, ts.name, ts.mkt, testBars)
+		if spec.Archetype == ArchetypeCNDividendT1 {
+			testBars = divBars
+			spec = ResolveSymbolFusionSpec(ts.symbol, ts.name, ts.mkt, testBars)
+		}
 		if len(spec.FusedGenes) < 4 {
 			t.Fatalf("%s expected >=4 fused genes, got %v", ts.symbol, spec.FusedGenes)
 		}
@@ -581,6 +628,6 @@ func TestPerSymbolApexFusionAll23SpecsAndJSCodegen(t *testing.T) {
 			t.Fatalf("generated JS backtest failed for %s: err=%v eq=%v", ts.symbol, jrErr, jRes.FinalEquity)
 		}
 	}
-	t.Logf("All 23 flagship + 4 dynamic symbols passed native & JS fusion codegen verification (27/27)!")
+	t.Logf("All 28 flagship + 4 dynamic symbols passed native & JS fusion codegen verification (32/32)!")
 }
 

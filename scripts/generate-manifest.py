@@ -78,7 +78,7 @@ manifest = {
     "githubUrl": "https://github.com/ZhifuXue/quantpulse",
     "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
     "preserveUserData": True,
-    "notes": "QuantPulse 脉动量化更新：重磅推出第 8 套王牌【一品种一策 · 全脚本基因融合终极王牌 (symbol_apex_fusion)】与 23 大核心品种精调 DNA 合成器（9 大资产微观结构原型，支持任意自定义标的一键生成零反射独立 JS 专属脚本，新增 ctx.ta.ofi / pocketPivot）；全链路融合巨鲸低熵层流、Pocket-Pivot/BB-KC 凸性突破、RSI(3) 弹簧→三阶变色龙主升晋升、HMA 洗盘二进宫、外汇/加密反扫损与危机瀑布双向做空/V 反逼空锁利及 65 根 K 线因果在线 EXP3 6 臂基因仲裁，继续保持 10 批次零重叠真数据盲测 + 5 大极端行情压测与零残留原地热更新。",
+    "notes": "QuantPulse 脉动量化深度升级：新增免翻墙新浪精确 qfq.js 10 年前复权引擎（12 只 A 股龙头 2,400 根日线零除权跳空断层）与港股/外汇黄金 Yahoo 全周期容灾；全面升级第 8 套王牌【一品种一策 · 11 专核多专家基因融合终极王牌 (symbol_apex_fusion)】至 28 个核心旗舰品种（12 只 A 股 + 16 全球标的）与 10 大资产微观结构原型（新增 CN_DIVIDEND_T1），植入 A 股 ±10%/±20%/±30% 涨停封板惜售/拒追与 Dip-Safe T+1 护盾、最优 3 专核 GeneStack + 45 根 K 线因果 EXP3 仲裁与非正收益硬惩罚评分，保持 10 批次零重叠真数据盲测 + 5 大极端行情压测与零残留原地热更新。",
     "packages": packages,
 }
 
