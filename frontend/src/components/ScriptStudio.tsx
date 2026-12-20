@@ -4,6 +4,7 @@ import type {
   CustomScript,
   MarketFrequencyProfile,
   MultiBatchReport,
+  SymbolFusionSpec,
   WatchlistItem,
 } from '../types/quant';
 import { EquityChart } from './EquityChart';
@@ -26,6 +27,12 @@ const MARKET_SYMBOL_MAP: Record<string, string> = {
   CRYPTO: 'BTCUSDT',
 };
 
+const FUSION_QUICK_SYMS = [
+  'sh600519', 'sz300750', 'sh510300', 'usNVDA', 'usTSLA',
+  'hk00700', 'hk09988', 'XAUUSD', 'EURUSD', 'USDJPY',
+  'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT',
+];
+
 export const ScriptStudio: React.FC<Props> = ({
   scripts,
   marketPresets,
@@ -47,6 +54,31 @@ export const ScriptStudio: React.FC<Props> = ({
   const [validationMsg, setValidationMsg] = useState('');
   const [mbReport, setMbReport] = useState<MultiBatchReport | null>(null);
   const [running, setRunning] = useState(false);
+  const [fusionSym, setFusionSym] = useState('usNVDA');
+  const [fusionBusy, setFusionBusy] = useState(false);
+  const [activeFusionSpec, setActiveFusionSpec] = useState<SymbolFusionSpec | null>(null);
+
+  const handleSynthesizeFusion = async (symArg?: string, save = false) => {
+    const sym = (symArg || fusionSym).trim();
+    if (!sym) return;
+    setFusionBusy(true);
+    try {
+      const res = await api.getSymbolFusionScript(sym, save);
+      setActiveFusionSpec(res.spec);
+      loadScript(res.script, res.spec.symbol, res.spec.recommendedInterval);
+      if (save && 'scripts' in res && Array.isArray(res.scripts) && res.scripts.length > 0) {
+        onScriptsChanged(res.scripts);
+      }
+      setValidationMsg(`已为【${res.spec.displayName || res.spec.symbol}】融合生成专属 JS 策略（原型：${res.spec.archetypeLabel} · 推荐周期：${res.spec.recommendedInterval} · 数据源：${res.dataSource}），点击「10批+5极端回测」即可实盘验证！`);
+      onNotify(`已合成 ${res.spec.symbol} 专属多基因融合策略脚本`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setValidationMsg(`合成失败：${msg}`);
+      onNotify(`合成失败：${msg}`);
+    } finally {
+      setFusionBusy(false);
+    }
+  };
 
   const loadScript = (sc: CustomScript, recommendedSymbol?: string, recommendedInterval?: string) => {
     setSelectedId(sc.id);
@@ -149,13 +181,78 @@ export const ScriptStudio: React.FC<Props> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* One-Symbol-One-Strategy Apex Fusion Generator */}
+      <div className="qp-card" style={{ borderColor: 'var(--accent-border)' }}>
+        <div className="qp-card-header" style={{ marginBottom: 10 }}>
+          <div>
+            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>一品种一策 · 全脚本优点融合专属生成器</h2>
+            <div className="qp-card-sub">
+              自动融合巨鲸低熵滤波、Pocket-Pivot 凸性突破、RSI(3) 弹簧晋升主升、洗盘二进宫、外汇 ATR 双模反扫损与三阶变色龙棘轮（23 大主力预标定 + 任意代码自适应 DNA）
+            </div>
+          </div>
+          <span className="qp-tag green">零切片反射 · 极速沙箱</span>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+          <input
+            className="qp-input mono"
+            style={{ width: 145 }}
+            value={fusionSym}
+            onChange={(e) => setFusionSym(e.target.value)}
+            placeholder="如 usNVDA / sh600519"
+          />
+          <button
+            className="qp-btn qp-btn-primary"
+            disabled={fusionBusy}
+            onClick={() => handleSynthesizeFusion(fusionSym, false)}
+          >
+            {fusionBusy ? '正在合成...' : '一键融合生成该品种最强脚本'}
+          </button>
+          <button
+            className="qp-btn"
+            disabled={fusionBusy}
+            onClick={() => handleSynthesizeFusion(fusionSym, true)}
+          >
+            合成并保存到脚本库
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: activeFusionSpec ? 10 : 0 }}>
+          {FUSION_QUICK_SYMS.map((sym) => (
+            <button
+              key={sym}
+              type="button"
+              className={`qp-btn qp-btn-sm mono ${fusionSym.toLowerCase() === sym.toLowerCase() ? 'qp-btn-primary' : ''}`}
+              style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+              onClick={() => {
+                setFusionSym(sym);
+                handleSynthesizeFusion(sym, false);
+              }}
+            >
+              {sym}
+            </button>
+          ))}
+        </div>
+
+        {activeFusionSpec && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', paddingTop: 8, borderTop: '1px solid var(--border-hairline)', fontSize: 11.5 }}>
+            <strong className="mono">{activeFusionSpec.symbol}</strong>
+            <span className="qp-tag blue">{activeFusionSpec.archetypeLabel}</span>
+            <span className="qp-tag mono">推荐 {activeFusionSpec.recommendedInterval}</span>
+            {activeFusionSpec.fusedGenes.map((g) => (
+              <span key={g} className="qp-tag green">{g}</span>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Dedicated Per-Market Optimal Frequency Custom Scripts Showcase */}
       <div className="qp-card">
         <div className="qp-card-header">
           <div>
             <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>分市场最优频率定制脚本（一键加载 · 针对各市场微结构量身打造）</h2>
             <div className="qp-card-sub">
-              A股避开 T+1 与印花税磨损（60m/日线） · 美股吃透 T+0 零佣 VWAP（15m） · 外汇/黄金与币圈 24h 极速频段（5m/15m）
+              A股避开 T+1 与印花税磨损（1d/60m） · 美股吃透 T+0 长波复利（1d/60m） · 外汇/黄金与币圈 24h 双向频段（1d/4h/1h）
             </div>
           </div>
           <span className="qp-tag blue">5 大市场专属脚本内置</span>
@@ -242,7 +339,7 @@ export const ScriptStudio: React.FC<Props> = ({
           <div style={{ marginTop: 14, padding: 10, borderRadius: 8, background: 'var(--bg-subtle)', fontSize: 11.5, color: 'var(--text-secondary)' }}>
             <div style={{ fontWeight: 650, marginBottom: 6 }}>内置反机构 TA 函数 (`ctx.ta.*`)</div>
             <div className="mono" style={{ lineHeight: 1.7, fontSize: 11 }}>
-              downsideVol(p) · upsideVol(p)<br />
+              downsideVol(p) · upsideVol(p) · ofi(p) · pocketPivot(p)<br />
               hma(p) · hmaAt(p,lag) · emaAt(p,lag)<br />
               highest(p) · lowest(p) · peakHigh(p)<br />
               entropy(p) · fractalDim(p) · troughLow(p)<br />

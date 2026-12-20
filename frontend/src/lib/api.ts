@@ -15,6 +15,7 @@ import type {
   Quote,
   RiskConfig,
   SearchResult,
+  SymbolFusionSpec,
   UpdaterStatus,
   UserPreferences,
   WatchlistItem,
@@ -168,6 +169,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ language, code }),
     }),
+
+  getSymbolFusionScript: (symbol: string, save = false) =>
+    save
+      ? request<{ ok: boolean; dataSource: string; spec: SymbolFusionSpec; script: CustomScript; scripts: CustomScript[]; flagships: SymbolFusionSpec[] }>('/api/scripts/symbol-fusion', {
+          method: 'POST',
+          body: JSON.stringify({ symbol, save: true }),
+        })
+      : request<{ ok: boolean; dataSource: string; spec: SymbolFusionSpec; script: CustomScript; flagships: SymbolFusionSpec[] }>(
+          `/api/scripts/symbol-fusion?symbol=${encodeURIComponent(symbol)}`
+        ),
 
   createBot: (payload: Record<string, unknown>) =>
     request<{ ok: boolean; bot: BotInstance; bots: BotInstance[] }>('/api/bots', {

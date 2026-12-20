@@ -78,7 +78,7 @@ manifest = {
     "githubUrl": "https://github.com/ZhifuXue/quantpulse",
     "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
     "preserveUserData": True,
-    "notes": "QuantPulse 脉动量化更新：升级至逐品种 10 批次零重叠长周期真数据验证（最高 2,400–3,000 根多年 K 线，腾讯 2 年分块前复权/币安翻页/Yahoo 10-15 年）+ 5 大真实历史极端行情窗口自动压测（崩盘/闪崩/绞肉/V反/主升）；全面强化进取型极端抗压架构（下行半波动率满血控仓、3.8→2.3→1.25×ATR 三阶变色龙移动棘轮、两阶段投降衰竭 V 反狙击、EXP3 黑天鹅反射、实盘 TrailingStopPrice 保护及第 8 套脚本 tpl_aggressive_extreme_alpha），同步池化 JS 沙箱提速。",
+    "notes": "QuantPulse 脉动量化更新：重磅推出第 8 套王牌【一品种一策 · 全脚本基因融合终极王牌 (symbol_apex_fusion)】与 23 大核心品种精调 DNA 合成器（9 大资产微观结构原型，支持任意自定义标的一键生成零反射独立 JS 专属脚本，新增 ctx.ta.ofi / pocketPivot）；全链路融合巨鲸低熵层流、Pocket-Pivot/BB-KC 凸性突破、RSI(3) 弹簧→三阶变色龙主升晋升、HMA 洗盘二进宫、外汇/加密反扫损与危机瀑布双向做空/V 反逼空锁利及 65 根 K 线因果在线 EXP3 6 臂基因仲裁，继续保持 10 批次零重叠真数据盲测 + 5 大极端行情压测与零残留原地热更新。",
     "packages": packages,
 }
 

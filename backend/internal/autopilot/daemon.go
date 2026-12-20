@@ -686,6 +686,16 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 }
 
 func (d *Daemon) evaluateStrategy(ctx context.Context, bot types.BotInstance, bars []types.Bar, curWeight float64) (types.Signal, error) {
+	if strings.HasPrefix(bot.StrategyID, "fusion:") || bot.StrategyID == "symbol_apex_fusion" {
+		targetSym := bot.Symbol
+		if strings.HasPrefix(bot.StrategyID, "fusion:") {
+			if raw := strings.TrimPrefix(bot.StrategyID, "fusion:"); raw != "" {
+				targetSym = raw
+			}
+		}
+		spec := strategy.ResolveSymbolFusionSpec(targetSym, bot.DisplayName, bot.Market, bars)
+		return strategy.EvalSymbolApexFusion(spec, bars, bot.RiskLevel, curWeight), nil
+	}
 	if strings.HasPrefix(bot.StrategyID, "custom:") {
 		scriptID := strings.TrimPrefix(bot.StrategyID, "custom:")
 		snap := d.store.Snapshot()

@@ -287,6 +287,38 @@ export interface MultiBatchReport {
   safetyGrade: string;
   score: number;
   plainExplanation: string;
+  fusedGenes?: string[];
+  symbolArchetype?: string;
+}
+
+export interface SymbolFusionSpec {
+  symbol: string;
+  displayName: string;
+  market: MarketClass;
+  archetype: string;
+  archetypeLabel: string;
+  strategyId: string;
+  strategyName: string;
+  recommendedInterval: string;
+  fusedGenes: string[];
+  fastHma: number;
+  slowHma: number;
+  midEma: number;
+  macroEma: number;
+  erMin: number;
+  entropyCap: number;
+  whaleMin: number;
+  skewMin: number;
+  springRsi3: number;
+  minStopFloor: number;
+  baseAtrStopMult: number;
+  ratchetMidMult: number;
+  ratchetTightMult: number;
+  targetDownVol: number;
+  enableTrendReentry: boolean;
+  enableRangeSweepBiDir: boolean;
+  allowShortWaterfall: boolean;
+  allowCapitulationBounce: boolean;
 }
 
 export interface OneClickAutopilotResponse {

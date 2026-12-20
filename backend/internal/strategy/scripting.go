@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"strings"
 	"sync"
@@ -227,6 +228,29 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 			})
 			_ = taObj.Set("upsideVol", func(period int) float64 {
 				return indicators.UpsideVol(p.closes, period, 252)
+			})
+			_ = taObj.Set("ofi", func(period int) float64 {
+				return indicators.OrderFlowPressure(p.window, period)
+			})
+			_ = taObj.Set("pocketPivot", func(period int) bool {
+				n := len(p.window)
+				if n < 3 {
+					return false
+				}
+				cur := p.last
+				rng := math.Max(cur.High-cur.Low, 1e-9)
+				clv := (cur.Close - cur.Low) / rng
+				start := n - 1 - period
+				if start < 0 {
+					start = 0
+				}
+				maxDownVol := 0.0
+				for j := start; j < n-1; j++ {
+					if p.window[j].Close < p.window[j].Open && p.window[j].Volume > maxDownVol {
+						maxDownVol = p.window[j].Volume
+					}
+				}
+				return cur.Close > cur.Open && clv >= 0.52 && maxDownVol > 0 && cur.Volume > maxDownVol
 			})
 			_ = p.ctxObj.Set("ta", taObj)
 			return p

@@ -281,9 +281,19 @@ export const StrategyMatrix: React.FC<Props> = ({
                             {r.symbol} · {r.dataSource} · {r.totalBars}根
                           </div>
                         </td>
-                        <td style={{ maxWidth: 230 }}>
+                        <td style={{ maxWidth: 240 }}>
                           <div style={{ fontWeight: 600, fontSize: 12 }}>{r.strategyName}</div>
-                          <span className="qp-tag blue mono">{r.interval} · 风险{r.riskLevel}</span>
+                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 2 }}>
+                            <span className="qp-tag blue mono">{r.interval} · 风险{r.riskLevel}</span>
+                            {r.fusedGenes && r.fusedGenes.length > 0 && (
+                              <span className="qp-tag green" title={r.fusedGenes.join(' · ')}>
+                                一品种一策融合
+                              </span>
+                            )}
+                          </div>
+                          {r.symbolArchetype && (
+                            <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>{r.symbolArchetype}</div>
+                          )}
                         </td>
                         <td style={{ minWidth: 155 }}>
                           <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginBottom: 4 }}>
@@ -365,6 +375,15 @@ export const StrategyMatrix: React.FC<Props> = ({
                         <tr>
                           <td colSpan={8} style={{ background: 'var(--bg-canvas)', padding: '12px 14px' }}>
                             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>{r.plainExplanation}</div>
+                            {r.fusedGenes && r.fusedGenes.length > 0 && (
+                              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 650 }}>融合基因：</span>
+                                {r.symbolArchetype && <span className="qp-tag blue">{r.symbolArchetype}</span>}
+                                {r.fusedGenes.map((g) => (
+                                  <span key={g} className="qp-tag green">{g}</span>
+                                ))}
+                              </div>
+                            )}
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, marginBottom: 10 }}>
                               {stress.map((sr) => (
                                 <div key={sr.regimeId} style={{ padding: '7px 9px', borderRadius: 8, border: `1px solid ${sr.survived ? 'var(--border-hairline)' : 'var(--danger)'}`, background: 'var(--bg-surface)' }}>

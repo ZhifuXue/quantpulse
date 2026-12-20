@@ -59,8 +59,8 @@ func TestAll7PredatorStrategiesCleanAndProfitable(t *testing.T) {
 	simBars := market.GenerateRealisticOfflineBars("sh600519", "1d", 240)
 
 	metas := ListBuiltinMeta()
-	if len(metas) != 7 {
-		t.Fatalf("expected 7 builtin strategies, got %d", len(metas))
+	if len(metas) != 8 {
+		t.Fatalf("expected 8 builtin strategies, got %d", len(metas))
 	}
 
 	shortProfitCount := 0
@@ -469,3 +469,118 @@ func TestTenBatchWalkForwardAndExtremeBlackSwanTorture(t *testing.T) {
 	t.Logf("tpl_aggressive_extreme_alpha: Ret=%+.2f%% DD=-%.2f%% CrisisAlpha=%+.2f%% Surv=%.0f%%",
 		extRep.Full.TotalReturnPct, extRep.Full.MaxDrawdownPct, extRep.CrisisAlphaPct, extRep.ExtremeSurvivalPct)
 }
+
+func makeFXRangeBars(n int) []types.Bar {
+	bars := make([]types.Bar, n)
+	p := 1.0800
+	for i := 0; i < n; i++ {
+		target := 1.0800 + 0.011*math.Sin(float64(i)/7.5)
+		o := p
+		c := o + (target-o)*0.52 + 0.0018*math.Cos(float64(i)*1.7)
+		hi := math.Max(o, c) + 0.0028
+		lo := math.Min(o, c) - 0.0028
+		if i%17 == 5 {
+			lo = math.Min(o, c) - 0.0065
+			c = o + 0.0020
+		}
+		if i%17 == 13 {
+			hi = math.Max(o, c) + 0.0065
+			c = o - 0.0020
+		}
+		bars[i] = types.Bar{
+			Timestamp: int64(1700000000 + i*14400),
+			TimeStr:   "2026-01-01 00:00",
+			Open:      o,
+			High:      hi,
+			Low:       lo,
+			Close:     c,
+			Volume:    50000 + float64(i%6)*8000,
+		}
+		p = c
+	}
+	return bars
+}
+
+func TestPerSymbolApexFusionAll23SpecsAndJSCodegen(t *testing.T) {
+	bullBars := makeTrendingBullBars(240)
+	bearBars := makeBearCrashBars(220)
+	fxBars := makeFXRangeBars(240)
+
+	specs := ListFlagshipFusionSymbols()
+	if len(specs) != 23 {
+		t.Fatalf("expected 23 flagship fusion specs, got %d", len(specs))
+	}
+
+	type testSym struct {
+		symbol string
+		name   string
+		mkt    types.MarketClass
+	}
+	allSyms := make([]testSym, 0, len(specs)+4)
+	for _, sp := range specs {
+		allSyms = append(allSyms, testSym{symbol: sp.Symbol, name: sp.DisplayName, mkt: sp.Market})
+	}
+	allSyms = append(allSyms,
+		testSym{symbol: "sh600036", name: "招商银行", mkt: types.MarketCNStock},
+		testSym{symbol: "usAMD", name: "AMD", mkt: types.MarketUSStock},
+		testSym{symbol: "AUDUSD", name: "AUD/USD", mkt: types.MarketForex},
+		testSym{symbol: "DOGEUSDT", name: "DOGE/USDT", mkt: types.MarketCrypto},
+	)
+
+	for _, ts := range allSyms {
+		testBars := bullBars
+		if ts.mkt == types.MarketForex && ts.symbol != "XAUUSD" {
+			testBars = fxBars
+		}
+		spec := ResolveSymbolFusionSpec(ts.symbol, ts.name, ts.mkt, testBars)
+		if len(spec.FusedGenes) < 4 {
+			t.Fatalf("%s expected >=4 fused genes, got %v", ts.symbol, spec.FusedGenes)
+		}
+
+		// Native Go evaluation
+		res, err := RunBacktest(testBars, BacktestRequest{
+			Symbol: ts.symbol, Market: ts.mkt, Interval: spec.RecommendedInterval,
+			StrategyID: spec.StrategyID, RiskLevel: 78, InitialCapital: 1000000, SlippageBps: 3.0,
+		}, func(b []types.Bar, rl int, cw float64) types.Signal {
+			return EvalSymbolApexFusion(spec, b, rl, cw)
+		}, spec.StrategyName, "test_fusion")
+		if err != nil || math.IsNaN(res.FinalEquity) || res.FinalEquity <= 0 {
+			t.Fatalf("native fusion failed for %s: err=%v eq=%v", ts.symbol, err, res.FinalEquity)
+		}
+		if ts.mkt != types.MarketForex && res.TotalReturnPct <= 0 {
+			t.Fatalf("expected positive bull return for %s (%s), got %.2f%%", ts.symbol, spec.Archetype, res.TotalReturnPct)
+		}
+		if ts.mkt == types.MarketForex && ts.symbol != "XAUUSD" && res.TotalReturnPct < -1.0 {
+			t.Fatalf("FX range fusion unexpected loss for %s: %.2f%%", ts.symbol, res.TotalReturnPct)
+		}
+
+		// Crypto bear crash bidirectional check
+		if ts.mkt == types.MarketCrypto {
+			bRes, bErr := RunBacktest(bearBars, BacktestRequest{
+				Symbol: ts.symbol, Market: ts.mkt, Interval: "1d",
+				StrategyID: spec.StrategyID, RiskLevel: 80, InitialCapital: 1000000, SlippageBps: 3.0,
+			}, func(b []types.Bar, rl int, cw float64) types.Signal {
+				return EvalSymbolApexFusion(spec, b, rl, cw)
+			}, spec.StrategyName, "test_bear")
+			if bErr != nil || bRes.TotalReturnPct <= 0 {
+				t.Fatalf("expected positive crypto bear short profit for %s, got err=%v ret=%.2f%%", ts.symbol, bErr, bRes.TotalReturnPct)
+			}
+		}
+
+		// Generated standalone JS script compile & run check
+		sc := GenerateSymbolFusedJSScript(spec)
+		ev, jErr := BuildJSEvaluator(sc.Code)
+		if jErr != nil {
+			t.Fatalf("generated JS failed compile for %s: %v", ts.symbol, jErr)
+		}
+		jRes, jrErr := RunBacktest(testBars[:140], BacktestRequest{
+			Symbol: ts.symbol, Market: ts.mkt, Interval: spec.RecommendedInterval,
+			StrategyID: "custom:" + sc.ID, RiskLevel: 78, InitialCapital: 1000000,
+		}, ev, sc.Name, "test_fusion_js")
+		if jrErr != nil || math.IsNaN(jRes.FinalEquity) || jRes.FinalEquity <= 0 {
+			t.Fatalf("generated JS backtest failed for %s: err=%v eq=%v", ts.symbol, jrErr, jRes.FinalEquity)
+		}
+	}
+	t.Logf("All 23 flagship + 4 dynamic symbols passed native & JS fusion codegen verification (27/27)!")
+}
+

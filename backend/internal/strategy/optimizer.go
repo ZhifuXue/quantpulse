@@ -73,6 +73,8 @@ type MultiBatchReport struct {
 	SafetyGrade          string                 `json:"safetyGrade"`
 	Score                float64                `json:"score"`
 	PlainExplanation     string                 `json:"plainExplanation"`
+	FusedGenes           []string               `json:"fusedGenes,omitempty"`
+	SymbolArchetype      string                 `json:"symbolArchetype,omitempty"`
 }
 
 // CandidateIntervalsForMarket returns the empirically effective real timeframes evaluated per asset class.
@@ -566,17 +568,20 @@ func riskLevelsForProfile(profile string) (levels []int, ddWeight, ddCap float64
 }
 
 type optTask struct {
-	interval   string
-	bars       []types.Bar
-	source     string
-	strategyID string
-	stratName  string
-	eval       Evaluator
-	riskLevel  int
+	interval        string
+	bars            []types.Bar
+	source          string
+	strategyID      string
+	stratName       string
+	eval            Evaluator
+	riskLevel       int
+	fusedGenes      []string
+	symbolArchetype string
 }
 
-// OptimizeForSymbol evaluates all 7 built-in predator strategies and all applicable JS scripts
-// across every real timeframe in `barsByInterval` using 10-batch disjoint Walk-Forward + 5-regime extreme scoring.
+// OptimizeForSymbol evaluates all 8 built-in predator strategies (with per-symbol DNA calibration
+// on symbol_apex_fusion) and all applicable JS scripts across every real timeframe in `barsByInterval`
+// using 10-batch disjoint Walk-Forward + 5-regime extreme scoring.
 func OptimizeForSymbol(
 	barsByInterval map[string][]types.Bar,
 	sources map[string]string,
@@ -586,6 +591,22 @@ func OptimizeForSymbol(
 	scripts []types.CustomScript,
 ) (MultiBatchReport, []MultiBatchReport, error) {
 	levels, ddWeight, ddCap := riskLevelsForProfile(riskProfile)
+
+	var sampleBars []types.Bar
+	if b1d, ok := barsByInterval["1d"]; ok && len(b1d) >= 30 {
+		sampleBars = b1d
+	} else {
+		for _, bs := range barsByInterval {
+			if len(bs) >= 30 {
+				sampleBars = bs
+				break
+			}
+		}
+	}
+	fusionSpec := ResolveSymbolFusionSpec(symbol, displayName, mkt, sampleBars)
+	fusionEval := func(b []types.Bar, rl int, cw float64) types.Signal {
+		return EvalSymbolApexFusion(fusionSpec, b, rl, cw)
+	}
 
 	type compiledScript struct {
 		id   string
@@ -609,13 +630,29 @@ func OptimizeForSymbol(
 	}
 
 	builtins := ListBuiltinMeta()
-	tasks := make([]optTask, 0, len(barsByInterval)*(len(builtins)+len(compiled))*len(levels))
+	tasks := make([]optTask, 0, len(barsByInterval)*(len(builtins)+len(compiled))*len(levels)+len(barsByInterval))
 	for iv, bars := range barsByInterval {
 		if len(bars) < 40 {
 			continue
 		}
 		src := sources[iv]
 		for _, m := range builtins {
+			if m.ID == "symbol_apex_fusion" {
+				for _, rl := range levels {
+					tasks = append(tasks, optTask{
+						interval:        iv,
+						bars:            bars,
+						source:          src,
+						strategyID:      fusionSpec.StrategyID,
+						stratName:       fusionSpec.StrategyName,
+						eval:            fusionEval,
+						riskLevel:       rl,
+						fusedGenes:      fusionSpec.FusedGenes,
+						symbolArchetype: fusionSpec.ArchetypeLabel,
+					})
+				}
+				continue
+			}
 			b, ok := FindBuiltin(m.ID)
 			if !ok {
 				continue
@@ -679,6 +716,8 @@ func OptimizeForSymbol(
 					continue
 				}
 				rep.DisplayName = displayName
+				rep.FusedGenes = t.fusedGenes
+				rep.SymbolArchetype = t.symbolArchetype
 				rep.Score = round4(scoreMultiBatch(rep, riskProfile, ddWeight, ddCap))
 				resCh <- rep
 			}
@@ -806,6 +845,8 @@ func scoreMultiBatch(rep MultiBatchReport, profile string, ddWeight, ddCap float
 	idlePen := 0.0
 	if full.TotalTrades == 0 && bullBench > 12.0 {
 		idlePen = 35.0
+	} else if full.TotalReturnPct < 1.5 && bullBench > 3.0 {
+		idlePen = 14.0
 	}
 
 	if strings.EqualFold(profile, "aggressive") {
@@ -819,7 +860,7 @@ func scoreMultiBatch(rep MultiBatchReport, profile string, ddWeight, ddCap float
 			rep.MedianBatchReturnPct*2.4 +
 			sortino*4.2 +
 			calmar*3.8 +
-			posRatio*22.0 +
+			posRatio*26.0 +
 			outPerfRatio*14.0 +
 			crisisAlphaCapped*0.65 +
 			rep.ExtremeSurvivalPct*0.85 +

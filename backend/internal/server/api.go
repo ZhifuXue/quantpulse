@@ -216,6 +216,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/backtest/leaderboard", s.handleLeaderboard)
 	mux.HandleFunc("/api/scripts", s.handleScripts)
 	mux.HandleFunc("/api/scripts/validate", s.handleScriptValidate)
+	mux.HandleFunc("/api/scripts/symbol-fusion", s.handleSymbolFusionScript)
 
 	// Autonomous Hosted Bots & Beginner 1-Click Smart Autopilot
 	mux.HandleFunc("/api/bots", s.handleBots)
@@ -735,34 +736,14 @@ func (s *Server) handleBacktest(w http.ResponseWriter, r *http.Request) {
 		}
 		eval = ev
 		stratName = "自定义 JS 脚本策略"
-	} else if strings.HasPrefix(req.StrategyID, "custom:") {
-		sid := strings.TrimPrefix(req.StrategyID, "custom:")
-		found := false
-		for _, sc := range s.Store.Snapshot().CustomScripts {
-			if sc.ID == sid {
-				ev, err := strategy.BuildJSEvaluator(sc.Code)
-				if err != nil {
-					writeErr(w, http.StatusBadRequest, err.Error())
-					return
-				}
-				eval = ev
-				stratName = sc.Name
-				found = true
-				break
-			}
-		}
-		if !found {
-			writeErr(w, http.StatusNotFound, "自定义脚本不存在")
-			return
-		}
 	} else {
-		builtin, ok := strategy.FindBuiltin(req.StrategyID)
-		if !ok {
-			writeErr(w, http.StatusBadRequest, "未知策略: "+req.StrategyID)
+		ev, resolvedName, _, _, rerr := strategy.ResolveStrategyEvaluator(req.StrategyID, req.Symbol, s.lookupDisplayName(req.Symbol), req.Market, bars, s.Store.Snapshot().CustomScripts)
+		if rerr != nil {
+			writeErr(w, http.StatusBadRequest, rerr.Error())
 			return
 		}
-		eval = builtin.Eval
-		stratName = builtin.Meta.Name
+		eval = ev
+		stratName = resolvedName
 	}
 
 	res, err := strategy.RunBacktest(bars, req, eval, stratName, src)
@@ -793,12 +774,26 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mkt := market.ClassifySymbol(sym)
+	disp := s.lookupDisplayName(sym)
+	fusionSpec := strategy.ResolveSymbolFusionSpec(sym, disp, mkt, bars)
 	metas := strategy.ListBuiltinMeta()
 	results := make([]strategy.BacktestResult, 0, len(metas))
 	for _, m := range metas {
-		b, ok := strategy.FindBuiltin(m.ID)
-		if !ok {
-			continue
+		evalFn := strategy.Evaluator(nil)
+		sid := m.ID
+		sName := m.Name
+		if m.ID == "symbol_apex_fusion" {
+			sid = fusionSpec.StrategyID
+			sName = fusionSpec.StrategyName
+			evalFn = func(b []types.Bar, rl int, cw float64) types.Signal {
+				return strategy.EvalSymbolApexFusion(fusionSpec, b, rl, cw)
+			}
+		} else {
+			b, ok := strategy.FindBuiltin(m.ID)
+			if !ok {
+				continue
+			}
+			evalFn = b.Eval
 		}
 		rl := m.DefaultRisk
 		if riskLvl > 0 {
@@ -808,11 +803,11 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 			Symbol:         sym,
 			Market:         mkt,
 			Interval:       interval,
-			StrategyID:     m.ID,
+			StrategyID:     sid,
 			RiskLevel:      rl,
 			InitialCapital: 1000000,
 			SlippageBps:    3.0,
-		}, b.Eval, m.Name, src)
+		}, evalFn, sName, src)
 		if berr == nil {
 			// Omit full bar array on leaderboard payload to keep JSON lightweight & fast
 			bt.Bars = nil
@@ -915,6 +910,63 @@ func (s *Server) handleScriptValidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "JS 策略沙箱编译校验通过（含 120ms 防死循环超时保护）"})
+}
+
+func (s *Server) handleSymbolFusionScript(w http.ResponseWriter, r *http.Request) {
+	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	save := false
+	if r.Method == http.MethodPost {
+		var req struct {
+			Symbol string `json:"symbol"`
+			Save   bool   `json:"save"`
+		}
+		_ = decodeBody(r, &req)
+		if strings.TrimSpace(req.Symbol) != "" {
+			sym = strings.TrimSpace(req.Symbol)
+		}
+		save = req.Save
+	} else if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "GET/POST only")
+		return
+	}
+	if sym == "" {
+		sym = "sh600519"
+	}
+	mkt := market.ClassifySymbol(sym)
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	bars, src, _ := s.Router.GetKlines(ctx, sym, "1d", 240, "")
+	spec := strategy.ResolveSymbolFusionSpec(sym, s.lookupDisplayName(sym), mkt, bars)
+	script := strategy.GenerateSymbolFusedJSScript(spec)
+	if err := strategy.ValidateAndCompileJS(script.Code); err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("专属融合脚本编译校验失败: %v", err))
+		return
+	}
+	var allScripts []types.CustomScript
+	if save {
+		_ = s.Store.Update(func(st *store.PersistedState) {
+			replaced := false
+			for i := range st.CustomScripts {
+				if st.CustomScripts[i].ID == script.ID {
+					st.CustomScripts[i] = script
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				st.CustomScripts = append([]types.CustomScript{script}, st.CustomScripts...)
+			}
+		})
+		allScripts = s.Store.Snapshot().CustomScripts
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"dataSource": src,
+		"spec":       spec,
+		"script":     script,
+		"scripts":    allScripts,
+		"flagships":  strategy.ListFlagshipFusionSymbols(),
+	})
 }
 
 func (s *Server) handleBots(w http.ResponseWriter, r *http.Request) {
@@ -1035,22 +1087,16 @@ func (s *Server) handleAITest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	bars, _, _ := s.Router.GetKlines(ctx, req.Symbol, "1d", 80, "")
 	q, _ := s.Router.GetQuote(ctx, req.Symbol, "")
-	builtin, ok := strategy.FindBuiltin("evo_bandit_alpha_predator")
-	if !ok {
-		metas := strategy.ListBuiltinMeta()
-		if len(metas) > 0 {
-			builtin, _ = strategy.FindBuiltin(metas[0].ID)
-		}
-	}
+	mkt := market.ClassifySymbol(req.Symbol)
 	var qSig types.Signal
-	if builtin != nil {
-		qSig = builtin.Eval(bars, 70, 0)
+	if ev, _, _, _, rerr := strategy.ResolveStrategyEvaluator("symbol_apex_fusion", req.Symbol, s.lookupDisplayName(req.Symbol), mkt, bars, s.Store.Snapshot().CustomScripts); rerr == nil && ev != nil {
+		qSig = ev(bars, 70, 0)
 	}
 	acct, _ := s.Brokers.Paper.GetAccount(ctx)
 
 	dec, err := s.Brain.Evaluate(ctx, ai.DecisionInput{
 		Symbol:      req.Symbol,
-		Market:      market.ClassifySymbol(req.Symbol),
+		Market:      mkt,
 		Price:       q.Price,
 		ChangePct:   q.ChangePct,
 		QuantSignal: qSig,
@@ -1259,6 +1305,8 @@ func (s *Server) handleMultiBatchBacktest(w http.ResponseWriter, r *http.Request
 
 	var eval strategy.Evaluator
 	stratName := req.StrategyID
+	var fusedGenes []string
+	var symArchetype string
 	if strings.TrimSpace(req.CustomCode) != "" {
 		ev, err := strategy.BuildJSEvaluator(req.CustomCode)
 		if err != nil {
@@ -1270,34 +1318,16 @@ func (s *Server) handleMultiBatchBacktest(w http.ResponseWriter, r *http.Request
 		if req.StrategyID == "" {
 			req.StrategyID = "custom:inline"
 		}
-	} else if strings.HasPrefix(req.StrategyID, "custom:") {
-		sid := strings.TrimPrefix(req.StrategyID, "custom:")
-		found := false
-		for _, sc := range s.Store.Snapshot().CustomScripts {
-			if sc.ID == sid {
-				ev, err := strategy.BuildJSEvaluator(sc.Code)
-				if err != nil {
-					writeErr(w, http.StatusBadRequest, err.Error())
-					return
-				}
-				eval = ev
-				stratName = sc.Name
-				found = true
-				break
-			}
-		}
-		if !found {
-			writeErr(w, http.StatusNotFound, "自定义脚本不存在")
-			return
-		}
 	} else {
-		builtin, ok := strategy.FindBuiltin(req.StrategyID)
-		if !ok {
-			writeErr(w, http.StatusBadRequest, "未知策略: "+req.StrategyID)
+		ev, rName, genes, arch, rerr := strategy.ResolveStrategyEvaluator(req.StrategyID, req.Symbol, s.lookupDisplayName(req.Symbol), req.Market, bars, s.Store.Snapshot().CustomScripts)
+		if rerr != nil {
+			writeErr(w, http.StatusBadRequest, rerr.Error())
 			return
 		}
-		eval = builtin.Eval
-		stratName = builtin.Meta.Name
+		eval = ev
+		stratName = rName
+		fusedGenes = genes
+		symArchetype = arch
 	}
 
 	rep, err := strategy.RunMultiBatchBacktest(bars, req, eval, stratName, src)
@@ -1306,6 +1336,8 @@ func (s *Server) handleMultiBatchBacktest(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rep.DisplayName = s.lookupDisplayName(req.Symbol)
+	rep.FusedGenes = fusedGenes
+	rep.SymbolArchetype = symArchetype
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "report": rep})
 }
 

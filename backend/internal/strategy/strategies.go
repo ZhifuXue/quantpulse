@@ -153,6 +153,26 @@ var catalog = []BuiltinStrategy{
 		},
 		Eval: evalEvoBanditAlphaPredator,
 	},
+	{
+		Meta: Meta{
+			ID:             "symbol_apex_fusion",
+			Name:           "一品种一策 · 全脚本基因融合终极王牌",
+			EnglishName:    "Per-Symbol Multi-Script Apex Fusion Engine (DNA-Calibrated)",
+			RiskTier:       5,
+			RiskLabel:      "巅峰融合 · 一品种一策",
+			DefaultRisk:    82,
+			Style:          "全脚本优势融合 / 品种DNA专属定调",
+			TargetSharpe:   "2.6 ~ 4.2",
+			TargetDrawdown: "< 12%",
+			BestMarkets:    []string{"23大主力品种专属定调 + 全市场任意代码自适应DNA"},
+			Summary:        "深度融合 8 套官方脚本与 7 大掠食引擎的精华基因：巨鲸低熵滤波 + 凸性/Pocket-Pivot 踏空突破 + 高胜率弹簧晋升主升波段 + 震荡/洗盘无缝二进宫 + 外汇 ATR 归一化双向反扫损 + EXP3 在线基因仲裁 + 三阶变色龙棘轮与黑天鹅双向护盾，自动针对每个交易品种微结构定调最优参数并支持一键导出专属 JS 脚本！",
+			MathEdge:       "5 基因 + 现金护盾在线 EXP3 仲裁 · 弹簧→主升晋升 · ATR 归一化双模 · 下行半波满血凯利 · V反逼空锁利",
+			Recommended:    true,
+		},
+		Eval: func(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+			return EvalSymbolApexFusion(defaultUniversalFusionSpec(), bars, riskLevel, curWeight)
+		},
+	},
 }
 
 func ListBuiltinMeta() []Meta {

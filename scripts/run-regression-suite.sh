@@ -57,7 +57,8 @@ st, health = req("/api/health")
 assert st == 200 and health["ok"], f"health failed: {health}"
 
 st, boot = req("/api/bootstrap")
-assert st == 200 and len(boot["strategies"]) == 7, "expected 7 strategies"
+assert st == 200 and len(boot["strategies"]) == 8, f"expected 8 strategies, got {len(boot['strategies'])}"
+assert any(s["id"] == "symbol_apex_fusion" for s in boot["strategies"]), "missing symbol_apex_fusion builtin"
 assert len(boot["marketPresets"]) == 5, "expected 5 market frequency presets"
 assert len(boot["scripts"]) >= 8, "expected 8+ tailored scripts (7 JS + 1 Python)"
 assert any(s["id"] == "tpl_aggressive_extreme_alpha" for s in boot["scripts"]), "missing tpl_aggressive_extreme_alpha"
@@ -74,10 +75,16 @@ st, ths_res = req("/api/brokers/test", "POST", {"id": "ths"})
 assert st == 200 and ths_res["ok"], f"THS zero-VPN probe failed: {ths_res}"
 print("  [PASS] THS Zero-VPN probe:", ths_res["message"])
 
-# Test Live 7-Strategy Leaderboard Backtest
+# Test Live 8-Strategy Leaderboard Backtest
 st, lb = req("/api/backtest/leaderboard?symbol=sh600519&interval=1d&riskLevel=70")
-assert st == 200 and lb["ok"] and len(lb["leaderboard"]) == 7, f"leaderboard failed: {lb}"
-print(f"  [PASS] Live 7-strategy leaderboard on sh600519 ({lb['dataSource']}): top={lb['leaderboard'][0]['strategyName']} Sharpe={lb['leaderboard'][0]['sharpeRatio']}")
+assert st == 200 and lb["ok"] and len(lb["leaderboard"]) == 8, f"leaderboard failed: {lb}"
+print(f"  [PASS] Live 8-strategy leaderboard on sh600519 ({lb['dataSource']}): top={lb['leaderboard'][0]['strategyName']} Sharpe={lb['leaderboard'][0]['sharpeRatio']}")
+
+# Test Per-Symbol Apex Fusion JS Codegen endpoints (usNVDA & EURUSD)
+for fsym in ("usNVDA", "EURUSD"):
+    st, sf = req(f"/api/scripts/symbol-fusion?symbol={fsym}")
+    assert st == 200 and sf["ok"] and len(sf["spec"]["fusedGenes"]) >= 4 and "function onBar" in sf["script"]["code"], f"symbol-fusion failed for {fsym}: {sf}"
+print("  [PASS] Per-symbol Apex Fusion JS codegen verified for usNVDA & EURUSD")
 
 # Test Custom Market-Tailored JS Script Backtest
 cn_script = next(s for s in boot["scripts"] if s["id"] == "tpl_cn_ashare_t1_60m")
@@ -85,15 +92,16 @@ st, bt = req("/api/backtest", "POST", {"symbol": "sh600519", "interval": "60m", 
 assert st == 200 and bt["ok"] and bt["result"]["barsAnalyzed"] >= 30, f"custom script backtest failed: {bt}"
 print(f"  [PASS] Market-tailored CN T+1 60m script backtest OK ({bt['result']['barsAnalyzed']} bars)")
 
-# Test 10-Batch + 5-Extreme-Regime Deep Real-Data Backtest (sh601318 1d, limit=2400)
-st, mb = req("/api/backtest/multi-batch", "POST", {"symbol": "sh601318", "interval": "1d", "strategyId": "custom:tpl_cn_ashare_t1_60m", "limit": 2400, "riskLevel": 55})
+# Test 10-Batch + 5-Extreme-Regime Deep Real-Data Backtest (fusion:sh601318 1d, limit=2400)
+st, mb = req("/api/backtest/multi-batch", "POST", {"symbol": "sh601318", "interval": "1d", "strategyId": "fusion:sh601318", "limit": 2400, "riskLevel": 74})
 assert st == 200 and mb["ok"], f"multi-batch backtest failed: {mb}"
 mrep = mb["report"]
 assert mrep["totalBars"] >= 1500, f"expected >= 1500 deep daily bars for sh601318, got {mrep['totalBars']}"
 assert len(mrep["batches"]) == 10, f"expected 10 disjoint batches, got {len(mrep['batches'])}"
 assert len(mrep["stressRegimes"]) == 5, f"expected 5 extreme stress regimes, got {len(mrep['stressRegimes'])}"
+assert len(mrep.get("fusedGenes") or []) >= 4, f"expected fusedGenes on fusion:sh601318 report, got {mrep.get('fusedGenes')}"
 assert mrep["dataSource"] != "offline_sim", f"expected live real data for sh601318, got {mrep['dataSource']}"
-print(f"  [PASS] 10-batch + 5-extreme live backtest on sh601318 ({mrep['dataSource']}, {mrep['totalBars']} bars): ret={mrep['full']['totalReturnPct']:+.2f}% dd=-{mrep['full']['maxDrawdownPct']:.2f}% alpha={mrep['crisisAlphaPct']:+.2f}% surv={mrep['extremeSurvivalPct']:.0f}%")
+print(f"  [PASS] 10-batch + 5-extreme live fusion backtest on sh601318 ({mrep['dataSource']}, {mrep['totalBars']} bars): ret={mrep['full']['totalReturnPct']:+.2f}% dd=-{mrep['full']['maxDrawdownPct']:.2f}% alpha={mrep['crisisAlphaPct']:+.2f}% surv={mrep['extremeSurvivalPct']:.0f}%")
 
 # Test Aggressive Smart-Plan on BTCUSDT (10 batches + 5 extreme regimes + positive Crisis Alpha)
 st, bsp = req("/api/autopilot/smart-plan", "POST", {"symbol": "BTCUSDT", "riskProfile": "aggressive", "capital": 100000})

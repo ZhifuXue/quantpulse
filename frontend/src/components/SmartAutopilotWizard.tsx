@@ -387,12 +387,22 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                             {r.dataSource} · {r.totalBars}根K线
                           </div>
                         </td>
-                        <td style={{ maxWidth: 220 }}>
+                        <td style={{ maxWidth: 240 }}>
                           <div style={{ fontWeight: 600, fontSize: 12 }}>{r.strategyName}</div>
                           <div style={{ display: 'flex', gap: 5, marginTop: 2, flexWrap: 'wrap' }}>
                             <span className="qp-tag blue mono">{r.interval}</span>
                             <span className="qp-tag mono">风险 {r.riskLevel}</span>
+                            {r.fusedGenes && r.fusedGenes.length > 0 && (
+                              <span className="qp-tag green" title={r.fusedGenes.join(' · ')}>
+                                一品种一策融合
+                              </span>
+                            )}
                           </div>
+                          {r.symbolArchetype && (
+                            <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                              {r.symbolArchetype}
+                            </div>
+                          )}
                         </td>
                         <td style={{ minWidth: 160 }}>
                           <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 4 }} className="mono">
@@ -462,9 +472,18 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                       {isOpen && (
                         <tr>
                           <td colSpan={8} style={{ background: 'var(--bg-canvas)', padding: '12px 14px' }}>
-                            <div style={{ fontSize: 12, marginBottom: 10, color: 'var(--text-secondary)' }}>
+                            <div style={{ fontSize: 12, marginBottom: 8, color: 'var(--text-secondary)' }}>
                               {r.plainExplanation}
                             </div>
+                            {r.fusedGenes && r.fusedGenes.length > 0 && (
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 650 }}>融合基因：</span>
+                                {r.symbolArchetype && <span className="qp-tag blue">{r.symbolArchetype}</span>}
+                                {r.fusedGenes.map((g) => (
+                                  <span key={g} className="qp-tag green">{g}</span>
+                                ))}
+                              </div>
+                            )}
                             <div style={{ fontWeight: 650, fontSize: 12, marginBottom: 6 }}>5 大真实历史极端行情窗口抗压明细</div>
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, marginBottom: 12 }}>
                               {stress.map((sr) => (
