@@ -8,21 +8,21 @@ import (
 	"quantpulse/internal/types"
 )
 
-// Meta describes one built-in institutional strategy along the Conservative -> Ultra-Aggressive spectrum.
+// Meta describes one original beyond-institutional predator strategy along the Conservative -> Self-Evolving spectrum.
 type Meta struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	EnglishName     string   `json:"englishName"`
-	RiskTier        int      `json:"riskTier"` // 1=保守, 2=稳健, 3=均衡成长, 4=成长进取, 5=激进/极速复利
-	RiskLabel       string   `json:"riskLabel"`
-	DefaultRisk     int      `json:"defaultRisk"` // 1..100 slider position
-	Style           string   `json:"style"`
-	TargetSharpe    string   `json:"targetSharpe"`
-	TargetDrawdown  string   `json:"targetDrawdown"`
-	BestMarkets     []string `json:"bestMarkets"`
-	Summary         string   `json:"summary"`
-	MathEdge        string   `json:"mathEdge"`
-	Recommended     bool     `json:"recommended,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	EnglishName    string   `json:"englishName"`
+	RiskTier       int      `json:"riskTier"` // 1=保守, 2=稳健, 3=均衡, 4=成长/进取, 5=激进/旗舰自进化
+	RiskLabel      string   `json:"riskLabel"`
+	DefaultRisk    int      `json:"defaultRisk"` // 1..100 slider position
+	Style          string   `json:"style"`
+	TargetSharpe   string   `json:"targetSharpe"`
+	TargetDrawdown string   `json:"targetDrawdown"`
+	BestMarkets    []string `json:"bestMarkets"`
+	Summary        string   `json:"summary"`
+	MathEdge       string   `json:"mathEdge"`
+	Recommended    bool     `json:"recommended,omitempty"`
 }
 
 type Evaluator func(bars []types.Bar, riskLevel int, currentPosWeight float64) types.Signal
@@ -35,123 +35,123 @@ type BuiltinStrategy struct {
 var catalog = []BuiltinStrategy{
 	{
 		Meta: Meta{
-			ID:             "all_weather_risk_parity",
-			Name:           "全天候波动率目标风险平价",
-			EnglishName:    "All-Weather Vol-Target Risk Parity",
+			ID:             "whale_footprint_sniper",
+			Name:           "巨鲸暗盘吸筹熵减狙击",
+			EnglishName:    "Whale TWAP Absorption & Shannon Entropy Sniper",
 			RiskTier:       1,
 			RiskLabel:      "保守 · Tier 1",
-			DefaultRisk:    18,
-			Style:          "低波复利 / 抗崩盘",
-			TargetSharpe:   "1.5 ~ 2.2",
-			TargetDrawdown: "< 6%",
-			BestMarkets:    []string{"A股蓝筹/ETF", "美股指数", "现货黄金"},
-			Summary:        "借鉴桥水全天候与 AQR 波动率目标范式：按实时年化波动率反比动态控仓，市场恐慌放量暴跌自动降仓避险，趋势稳定期稳健吃复利。",
-			MathEdge:       "目标波动率倒数加权 w = min(w_max, σ_target / σ_EWMA) × 双均线牛熊门控 + 2σ 尾部风险避险",
+			DefaultRisk:    20,
+			Style:          "反巨鲸拆单 / 低熵潜伏",
+			TargetSharpe:   "1.8 ~ 2.7",
+			TargetDrawdown: "< 5%",
+			BestMarkets:    []string{"A股核心蓝筹", "美股大盘龙头", "现货黄金"},
+			Summary:        "专吃大资金船大难掉头的结构性弱点：大型基金拆单 TWAP/VWAP 吸筹必然压低收益香农熵并留下隐性买压足迹；个人零冲击资本提前潜伏上车，一旦派发立即 100% 现金护盾离场（无机构基准持仓约束）。",
+			MathEdge:       "ShannonEntropy(22) < 0.94 + StealthWhaleFlow(16) + 零滞后 HMA(24/55) + 波动率倒数控仓",
 		},
-		Eval: evalAllWeatherRiskParity,
+		Eval: evalWhaleFootprintSniper,
 	},
 	{
 		Meta: Meta{
-			ID:             "kalman_mean_reversion",
-			Name:           "卡尔曼滤波统计套利均值回归",
-			EnglishName:    "Kalman Stat-Arb Mean Reversion",
+			ID:             "liquidity_sweep_hunter",
+			Name:           "反机构假跌破扫损猎手",
+			EnglishName:    "Stop-Hunt Liquidity Sweep & Forced-Deleveraging Hunter",
 			RiskTier:       2,
 			RiskLabel:      "稳健 · Tier 2",
-			DefaultRisk:    34,
-			Style:          "高胜率 / 震荡收割",
-			TargetSharpe:   "1.8 ~ 2.8",
-			TargetDrawdown: "< 8%",
-			BestMarkets:    []string{"A股主板", "外汇主流币对", "震荡加密"},
-			Summary:        "顶流统计套利桌面核心模型：用自适应一维卡尔曼滤波追踪动态均衡价，结合赫斯特指数 (Hurst < 0.54) 屏蔽单边阴跌，专抓极端超卖/超买回归利润。",
-			MathEdge:       "Kalman Innovation Z-Score + Hurst Regime Gate + RSI(6) 衰竭共振 + 2.2×ATR 结构止损",
+			DefaultRisk:    36,
+			Style:          "反扫损弹簧 / 强平逆向",
+			TargetSharpe:   "2.0 ~ 3.0",
+			TargetDrawdown: "< 7%",
+			BestMarkets:    []string{"A股主板波段", "外汇主流币对", "震荡加密货币"},
+			Summary:        "机构与散户止损盘高度堆积在前低/前高外侧，做市商扫损或被动风控强平踩踏会制造瞬时黄金坑。本策略逆向狙击下破收回的长下影弹簧买点，并在外汇/加密假突破诱多时对称反手做空。",
+			MathEdge:       "Donchian(9) 扫损假破 + CLV>=0.56 收回 / Kalman Z<-1.65 + RSI(4)<18 强平衰竭反转",
 		},
-		Eval: evalKalmanMeanReversion,
+		Eval: evalLiquiditySweepHunter,
 	},
 	{
 		Meta: Meta{
-			ID:             "dual_momentum_alpha",
-			Name:           "双动量跨周期 Alpha 轮动",
-			EnglishName:    "Dual Momentum Risk-Adjusted Alpha",
+			ID:             "phase_transition_resonator",
+			Name:           "分形相变与零滞后加速度共振",
+			EnglishName:    "Sevcik Fractal Laminar Phase-Transition Resonator",
 			RiskTier:       3,
 			RiskLabel:      "均衡 · Tier 3",
-			DefaultRisk:    50,
-			Style:          "攻守兼备 / 顺势复利",
-			TargetSharpe:   "1.6 ~ 2.5",
-			TargetDrawdown: "< 11%",
-			BestMarkets:    []string{"美股科技龙头", "A股核心成长", "BTC/ETH"},
-			Summary:        "融合 Gary Antonacci 双动量与 AQR 风险调整时间序列动量 (TSMOM)：多周期 (20/60/120) 夏普斜率共振做多，熊市自动空仓守现金。",
-			MathEdge:       "多窗口波动率标准化动量 + EMA50/200 趋势结构 + 吊灯 ATR 移动止盈",
+			DefaultRisk:    52,
+			Style:          "领先趋势 15+ 根 / 抛物线先撤",
+			TargetSharpe:   "1.9 ~ 2.9",
+			TargetDrawdown: "< 9%",
+			BestMarkets:    []string{"港股科技主升", "美股高弹性股", "黄金/主流外汇"},
+			Summary:        "抛弃滞后 15-30 根 K 线的传统长均线：用零滞后赫尔均线 HMA(18) 的一阶速度与二阶加速度叠加 Sevcik 分形维度识别层流相变起点，并在抛物线加速衰竭瞬间先于反转锁定利润，外汇/加密破位同步双向做空。",
+			MathEdge:       "HMA(18) 速度/加速度 + SevcikFractalDim(28)<1.60 层流过滤 + 抛物线减速顶背离先撤",
 		},
-		Eval: evalDualMomentumAlpha,
+		Eval: evalPhaseTransitionResonator,
 	},
 	{
 		Meta: Meta{
-			ID:             "adaptive_turtle_cta",
-			Name:           "海龟增强版自适应 CTA 趋势突破",
-			EnglishName:    "Adaptive Institutional Turtle CTA",
+			ID:             "asymmetric_convexity_ratchet",
+			Name:           "非对称期权凸性棘轮复利",
+			EnglishName:    "Synthetic Call-Convexity & Dynamic Parabolic Ratchet",
 			RiskTier:       4,
 			RiskLabel:      "成长 · Tier 4",
 			DefaultRisk:    68,
-			Style:          "大波段 / 右尾暴击",
-			TargetSharpe:   "1.7 ~ 2.6",
-			TargetDrawdown: "< 14%",
-			BestMarkets:    []string{"加密货币趋势", "现货黄金/外汇", "高弹性成长股"},
-			Summary:        "机构 CTA 经典进化版：唐奇安通道突破 + 考夫曼效率比 (ER) 过滤假突破 + ADX 趋势强度验证 + ATR 等风险头寸缩放，截断亏损让利润奔跑。",
-			MathEdge:       "无前视 Donchian(20/10) + Kaufman ER > 0.28 + ADX > 20 + Chandelier ATR 追踪止损",
+			Style:          "免 Theta 凸性 / 棘轮锁盈",
+			TargetSharpe:   "2.0 ~ 3.1",
+			TargetDrawdown: "< 11%",
+			BestMarkets:    []string{"现货黄金 XAUUSD", "A股核心消费/科技", "BTC/ETH"},
+			Summary:        "零时间损耗 (0 Theta) 人工合成看涨/跨式期权凸性：当上行/下行半方差偏度剧烈右偏且零滞后均线共振突破时重仓切入，随着浮盈扩大自动收紧棘轮 ATR 保护距 (3.2→2.3→1.55×ATR)，吃满右尾暴击不吐利润。",
+			MathEdge:       "SemivarianceSkew(20)>1.12 凸性触发 + HMA(20) 拐点 + 12周期突破 + 三阶抛物线 ATR 棘轮",
 		},
-		Eval: evalAdaptiveTurtleCTA,
+		Eval: evalAsymmetricConvexityRatchet,
 	},
 	{
 		Meta: Meta{
-			ID:             "vwap_orderflow_momentum",
-			Name:           "机构 VWAP 订单流 + 压缩爆发",
-			EnglishName:    "Institutional VWAP Orderflow Squeeze",
+			ID:             "crowding_squeeze_frontrunner",
+			Name:           "机构踏空挤兑与空头踩踏前置",
+			EnglishName:    "Benchmark-Chase FOMO & Pocket-Pivot Squeeze Front-Runner",
 			RiskTier:       4,
 			RiskLabel:      "进取 · Tier 4",
 			DefaultRisk:    78,
-			Style:          "主力突破 / 盈亏比极高",
-			TargetSharpe:   "1.9 ~ 3.0",
-			TargetDrawdown: "< 15%",
-			BestMarkets:    []string{"BTC/SOL/ETH", "美股NVDA/TSLA", "A股活跃龙头"},
-			Summary:        "捕捉主力资金建仓后的波动率压缩爆发：布林带缩入肯特纳通道蓄势，放量站上滚动 VWAP 且订单流买压失衡激增时果断切入。",
-			MathEdge:       "BB-in-KC Squeeze Release + Rolling VWAP + Orderflow CLV×RelVol + 非对称 3R 止盈",
+			Style:          "抢跑机构踏空 / 压缩爆发",
+			TargetSharpe:   "2.1 ~ 3.2",
+			TargetDrawdown: "< 12%",
+			BestMarkets:    []string{"美股 NVDA/AAPL/TSLA", "A股题材主升龙头", "高波动币种"},
+			Summary:        "公募/对冲基金受制于排名焦虑与风控回补，一旦标的放量摆脱波动压缩会被迫连续数日追高。通过 Pocket-Pivot 涨量压制跌量叠加买压失衡提前一天抢跑踏空盘，外汇/加密破位放量则反向猎杀多头踩踏。",
+			MathEdge:       "Pocket-Pivot 量能统治 (UpVol > MaxDownVol9) + BB-in-KC 压缩释放 + VWAP 订单流抢跑",
 		},
-		Eval: evalVWAPOrderflowMomentum,
+		Eval: evalCrowdingSqueezeFrontrunner,
 	},
 	{
 		Meta: Meta{
-			ID:             "trend_biased_dynamic_grid",
-			Name:           "趋势偏向动态几何网格收割",
-			EnglishName:    "SuperTrend-Biased Dynamic Grid",
+			ID:             "adaptive_pulse_harvester",
+			Name:           "零冲击双模态脉冲波段收割机",
+			EnglishName:    "Zero-Impact Bi-Modal Hull-Pulse Harvester",
 			RiskTier:       5,
 			RiskLabel:      "激进 · Tier 5",
 			DefaultRisk:    86,
-			Style:          "高频现金流 / 智能防插针",
-			TargetSharpe:   "1.8 ~ 2.9",
-			TargetDrawdown: "< 16%",
-			BestMarkets:    []string{"加密高波币种", "外汇波段", "高振幅ETF"},
-			Summary:        "彻底解决传统网格单边暴跌爆仓痛点：用 SuperTrend 锁定大方向，仅在多头/中性区按 ATR 自适应几何阶梯逢低分批低吸高抛，空头破位立刻清仓保护本金。",
-			MathEdge:       "SuperTrend 趋势防爆门控 + ATR 动态网格步长 + Z-Score 阶梯仓位调拨",
+			Style:          "大资金做不了 / 多空全天候",
+			TargetSharpe:   "2.2 ~ 3.5",
+			TargetDrawdown: "< 13%",
+			BestMarkets:    []string{"加密货币 24/7 (BTC/SOL/ETH)", "外汇/黄金高频波段", "高振幅成长股"},
+			Summary:        "百亿规模基金因冲击成本根本无法执行的个人敏捷王牌：整合【赫尔主升波段复利 + 趋势内微型急跌低吸 + 投降式 V 反狙击】，在外汇与加密货币单边瀑跌期直接双向做空收割崩盘利润，股票市场自动空仓避险。",
+			MathEdge:       "HMA(16) 波段引擎 + RSI(4)<36 微回踩收割 + 恐慌锤头 V 反 + 双向瀑布空头引擎",
 		},
-		Eval: evalTrendBiasedGrid,
+		Eval: evalAdaptivePulseHarvester,
 	},
 	{
 		Meta: Meta{
-			ID:             "meta_ensemble_kelly",
-			Name:           "多策略自适应元学习 + 半凯利复利引擎",
-			EnglishName:    "Meta-Regime Ensemble & Half-Kelly Engine",
+			ID:             "evo_bandit_alpha_predator",
+			Name:           "在线贝叶斯 EXP3 自进化多臂掠食引擎",
+			EnglishName:    "Online Multiplicative-Weights Bandit Predator + Cash Shield",
 			RiskTier:       5,
-			RiskLabel:      "旗舰全能 · 自适应",
+			RiskLabel:      "旗舰王牌 · 自进化",
 			DefaultRisk:    75,
-			Style:          "全天候机构王牌 / 市场状态自切换",
-			TargetSharpe:   "2.2 ~ 3.4",
-			TargetDrawdown: "< 12%",
-			BestMarkets:    []string{"全市场通用 (A股/美股/外汇/币圈)"},
-			Summary:        "QuantPulse 旗舰王牌策略：实时通过赫斯特指数 + ADX + 波动率分位自动识别【单边牛市 / 震荡箱体 / 蓄势突破 / 熊市防崩】四种市场态，动态加权融合 CTA、卡尔曼均值回归、VWAP 订单流与双动量信号，并用半凯利公式自适应复利配仓！",
-			MathEdge:       "Regime Classifier (Hurst+ADX+Vol) × 4大顶级 Alpha 集成投票 × Fractional Kelly 动态仓位",
+			Style:          "无委员会滞后 / 在线自进化夺魁",
+			TargetSharpe:   "2.5 ~ 3.8",
+			TargetDrawdown: "< 9%",
+			BestMarkets:    []string{"全市场通杀 (A股/港股/美股/外汇/黄金/加密)"},
+			Summary:        "QuantPulse 超越机构的终极自进化引擎：抛弃机构按年僵化的因子配权与投委会滞后，每根 K 线在因果历史窗口上实时进行【6 大原创掠食策略 + 零约束现金护盾臂】的在线 EXP3 指数权重博弈（下行 1.65× 索提诺惩罚），谁在当前品种和周期真正赚到钱就自动重仓谁！",
+			MathEdge:       "O(N) 因果预计算 7 臂在线 EXP3 对数财富博弈 + 1.65× 下行惩罚 + 半凯利动态复利缩放",
 			Recommended:    true,
 		},
-		Eval: evalMetaEnsembleKelly,
+		Eval: evalEvoBanditAlphaPredator,
 	},
 }
 
@@ -179,267 +179,392 @@ func clampRisk(r int) float64 {
 	if r > 100 {
 		r = 100
 	}
-	return float64(r) / 100.0 // 0.01 .. 1.0
+	return float64(r) / 100.0
 }
 
-// 1. All-Weather Volatility-Target Risk Parity (Conservative Tier 1)
-func evalAllWeatherRiskParity(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+func barCLV(b types.Bar) float64 {
+	rng := b.High - b.Low
+	if rng < 1e-10 {
+		return 0.5
+	}
+	return (b.Close - b.Low) / rng
+}
+
+func prevLow(bars []types.Bar, idx, window int) float64 {
+	start := idx - window
+	if start < 0 {
+		start = 0
+	}
+	mn := bars[start].Low
+	for j := start + 1; j < idx; j++ {
+		if bars[j].Low < mn {
+			mn = bars[j].Low
+		}
+	}
+	return mn
+}
+
+func prevHigh(bars []types.Bar, idx, window int) float64 {
+	start := idx - window
+	if start < 0 {
+		start = 0
+	}
+	mx := bars[start].High
+	for j := start + 1; j < idx; j++ {
+		if bars[j].High > mx {
+			mx = bars[j].High
+		}
+	}
+	return mx
+}
+
+// 1. Whale TWAP Absorption & Shannon Entropy Sniper (Conservative Tier 1)
+func evalWhaleFootprintSniper(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
 	n := len(bars)
 	if n < 60 {
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "等待均线与波动率预热"}
-	}
-	rScale := clampRisk(riskLevel)
-	closes := indicators.Closes(bars)
-	ema20 := indicators.EMA(closes, 20)
-	ema60 := indicators.EMA(closes, 60)
-	ema120 := indicators.EMA(closes, 120)
-	vol := indicators.AnnualizedVol(closes, 20, 252)
-	longVol := indicators.AnnualizedVol(closes, 60, 252)
-	if vol < 0.06 {
-		vol = 0.06
-	}
-
-	// Target annual vol scales gently with risk slider: 8% (conservative) to 22% (higher risk)
-	targetVol := 0.08 + rScale*0.14
-	maxWeight := 0.35 + rScale*0.55
-	rawW := math.Min(maxWeight, targetVol/vol)
-
-	price := closes[n-1]
-	atr := indicators.ATR(bars, 14)
-	atrPct := atr[n-1] / math.Max(price, 1e-8)
-	volSpike := longVol > 0 && vol > longVol*1.65
-
-	// Strict crash protection
-	if price < ema60[n-1] && ema20[n-1] < ema60[n-1] {
-		if curWeight > 0.01 {
-			return types.Signal{
-				Action:       "CLOSE",
-				TargetWeight: 0,
-				Confidence:   0.86,
-				Regime:       "DEFENSIVE_CASH",
-				Reason:       fmt.Sprintf("价格跌破60周期防线且短均线走弱，波动率%.1f%%，自动转入现金防御", vol*100),
-			}
-		}
-		return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.80, Regime: "DEFENSIVE_CASH", Reason: "防守态持币观望"}
-	}
-
-	if volSpike {
-		rawW *= 0.45
-	}
-	if price > ema120[n-1] && ema20[n-1] >= ema60[n-1] {
-		if math.Abs(rawW-curWeight) < 0.08 && curWeight > 0.05 {
-			return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.72, Regime: "LOW_VOL_COMPOUND", Reason: "仓位处于波动率目标平衡带内，继续持有复利"}
-		}
-		act := "BUY"
-		if rawW < curWeight {
-			act = "SELL"
-		}
-		return types.Signal{
-			Action:        act,
-			TargetWeight:  rawW,
-			Confidence:    0.78,
-			StopLossPct:   math.Max(0.038, atrPct*3.2),
-			TakeProfitPct: 0,
-			Regime:        "LOW_VOL_COMPOUND",
-			Reason:        fmt.Sprintf("全天候波动率目标调仓：实时年化波动 %.1f%%，目标仓位 %.0f%%", vol*100, rawW*100),
-		}
-	}
-	return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.60, Regime: "NEUTRAL", Reason: "等待稳健趋势确认"}
-}
-
-// 2. Kalman Stat-Arb Mean Reversion (Balanced-Conservative Tier 2)
-func evalKalmanMeanReversion(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
-	n := len(bars)
-	if n < 50 {
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "卡尔曼状态估计预热中"}
-	}
-	rScale := clampRisk(riskLevel)
-	closes := indicators.Closes(bars)
-	kEst, kZ := indicators.KalmanFilter(closes, 0.012, 0.16)
-	rsi6 := indicators.RSI(closes, 6)
-	ema100 := indicators.EMA(closes, 100)
-	atr := indicators.ATR(bars, 14)
-	hurst := indicators.HurstExponent(closes, 45)
-	adx, _, _ := indicators.ADX(bars, 14)
-
-	z := kZ[n-1]
-	r := rsi6[n-1]
-	price := closes[n-1]
-	atrPct := atr[n-1] / math.Max(price, 1e-8)
-
-	entryZ := -1.85 + rScale*0.35 // -1.85 (stricter) to -1.50
-	targetW := 0.35 + rScale*0.50
-
-	// Crash guard: don't catch falling knives in runaway bear trends (high ADX + far below EMA100)
-	crashBear := adx[n-1] > 32 && price < ema100[n-1]*0.94 && hurst > 0.58
-	if crashBear && curWeight > 0 {
-		return types.Signal{
-			Action:       "CLOSE",
-			TargetWeight: 0,
-			Confidence:   0.88,
-			Regime:       "BEAR_TREND_ABORT",
-			Reason:       fmt.Sprintf("检测到强单边下跌 (ADX=%.1f, Hurst=%.2f)，卡尔曼回归主动止损避险", adx[n-1], hurst),
-		}
-	}
-
-	macroSupport := price > ema100[n-1]*0.96 || (r < 22 && z < -2.2)
-
-	if curWeight <= 0.01 {
-		if z < entryZ && r < 34 && !crashBear && hurst < 0.60 && macroSupport {
-			return types.Signal{
-				Action:        "BUY",
-				TargetWeight:  targetW,
-				Confidence:    math.Min(0.92, 0.68+math.Abs(z)*0.08),
-				StopLossPct:   math.Max(0.04, atrPct*3.0),
-				TakeProfitPct: math.Max(0.045, atrPct*3.6),
-				Regime:        "MEAN_REVERT_OVERSOLD",
-				Reason:        fmt.Sprintf("卡尔曼显著负偏离 Z=%.2f (均衡价 %.2f), RSI6=%.1f, Hurst=%.2f 触发低吸回归", z, kEst[n-1], r, hurst),
-			}
-		}
-	} else {
-		// Exit at Kalman equilibrium overshoot or strong RSI overbought
-		if z > 1.15 || r > 74 || (z > 0.35 && price > kEst[n-1]*1.015) {
-			return types.Signal{
-				Action:       "CLOSE",
-				TargetWeight: 0,
-				Confidence:   0.84,
-				Regime:       "MEAN_REVERT_TARGET",
-				Reason:       fmt.Sprintf("价格回归并上穿卡尔曼均衡价 %.2f (Z=%.2f, RSI6=%.1f)，兑现套利利润", kEst[n-1], z, r),
-			}
-		}
-	}
-	return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.58, Regime: "EQUILIBRIUM", Reason: fmt.Sprintf("卡尔曼偏离 Z=%.2f 处于观察区", z)}
-}
-
-// 3. Dual Momentum Risk-Adjusted Alpha (Balanced Growth Tier 3)
-func evalDualMomentumAlpha(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
-	n := len(bars)
-	if n < 70 {
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "双动量多窗口预热中"}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "等待巨鲸熵减吸筹窗口预热"}
 	}
 	rScale := clampRisk(riskLevel)
 	closes := indicators.Closes(bars)
 	price := closes[n-1]
-	ret20 := (price - closes[n-21]) / math.Max(closes[n-21], 1e-8)
-	ret60 := (price - closes[n-61]) / math.Max(closes[n-61], 1e-8)
-	lookLong := n - 1
-	if lookLong > 120 {
-		lookLong = 120
-	}
-	retLong := (price - closes[n-1-lookLong]) / math.Max(closes[n-1-lookLong], 1e-8)
-	vol := math.Max(indicators.AnnualizedVol(closes, 20, 252), 0.08)
-
-	// Risk-adjusted composite momentum score
-	momScore := (0.45*ret20 + 0.35*ret60 + 0.20*retLong) / (vol * 0.35)
-	ema20 := indicators.EMA(closes, 20)
-	ema50 := indicators.EMA(closes, 50)
+	hma24 := indicators.HMA(closes, 24)
+	hma55 := indicators.HMA(closes, 55)
+	ema45 := indicators.EMA(closes, 45)
 	atr := indicators.ATR(bars, 14)
 	atrPct := atr[n-1] / math.Max(price, 1e-8)
 
-	// Chandelier trailing exit from recent 15-bar high
-	hi15 := bars[n-1].High
-	for i := n - 15; i < n; i++ {
-		if i >= 0 && bars[i].High > hi15 {
-			hi15 = bars[i].High
-		}
-	}
-	chandelierStop := hi15 - (2.6+rScale*0.8)*atr[n-1]
+	entropy := indicators.ShannonEntropy(closes, 22)
+	whaleFlow := indicators.StealthWhaleFlow(bars, 16)
+	vol := math.Max(indicators.AnnualizedVol(closes, 22, 252), 0.08)
 
-	targetW := 0.45 + rScale*0.48
+	// Target vol sizing scaled conservatively by risk slider
+	targetVol := 0.11 + rScale*0.16
+	maxW := 0.42 + rScale*0.50
+	w := math.Min(maxW, math.Max(0.20, targetVol/vol))
 
-	if curWeight <= 0.01 {
-		if momScore > 0.35 && price > ema20[n-1] && ema20[n-1] > ema50[n-1]*0.995 {
-			return types.Signal{
-				Action:        "BUY",
-				TargetWeight:  targetW,
-				Confidence:    math.Min(0.92, 0.65+momScore*0.12),
-				StopLossPct:   math.Max(0.038, atrPct*3.2),
-				TakeProfitPct: 0,
-				Regime:        "DUAL_MOMENTUM_BULL",
-				Reason:        fmt.Sprintf("双动量共振转强 (Score=%.2f, 20日%.1f%%, 60日%.1f%%)，顺势建仓", momScore, ret20*100, ret60*100),
-			}
-		}
-	} else {
-		if momScore < -0.15 || price < chandelierStop || (price < ema50[n-1] && ema20[n-1] < ema50[n-1]) {
-			return types.Signal{
-				Action:       "CLOSE",
-				TargetWeight: 0,
-				Confidence:   0.85,
-				Regime:       "MOMENTUM_EXIT",
-				Reason:       fmt.Sprintf("动量衰减或触发吊灯ATR移动止盈线 (%.2f)，锁定波段利润", chandelierStop),
-			}
-		}
-	}
-	return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.62, Regime: "MOMENTUM_TRACK", Reason: fmt.Sprintf("双动量评分 %.2f", momScore)}
-}
+	hmaRising := hma24[n-1] > hma24[n-2]
+	distribution := whaleFlow < -0.14 || (price < ema45[n-1] && !hmaRising)
+	accumulation := entropy < 0.94 && whaleFlow > 0.04 && hma24[n-1] >= hma55[n-1]*0.995 && price > ema45[n-1]*0.992
 
-// 4. Adaptive Institutional Turtle CTA (Growth Tier 4)
-func evalAdaptiveTurtleCTA(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
-	n := len(bars)
-	if n < 60 {
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "海龟通道预热中"}
-	}
-	rScale := clampRisk(riskLevel)
-	closes := indicators.Closes(bars)
-	price := closes[n-1]
-	dHi20, _ := indicators.DonchianChannels(bars, 20)
-	_, dLo10 := indicators.DonchianChannels(bars, 10)
-	adx, pdi, mdi := indicators.ADX(bars, 14)
-	er := indicators.KaufmanER(closes, 14)
-	atr := indicators.ATR(bars, 14)
-	atrPct := atr[n-1] / math.Max(price, 1e-8)
-
-	// Volatility-normalized turtle unit sizing
-	riskBudget := 0.015 + rScale*0.028 // 1.5% to 4.3% risk per trade
-	stopDist := math.Max(0.038, 3.2*atrPct)
-	volSizedW := math.Min(0.95, math.Max(0.25, riskBudget/stopDist))
-
-	if curWeight <= 0.01 {
-		// Institutional breakout: price clears 20-bar Donchian high + ADX confirms trend + Kaufman ER filters chop
-		if price > dHi20[n-1] && adx[n-1] >= 18 && pdi[n-1] > mdi[n-1] && er >= 0.24 {
-			return types.Signal{
-				Action:        "BUY",
-				TargetWeight:  volSizedW,
-				Confidence:    math.Min(0.94, 0.70+er*0.25),
-				StopLossPct:   stopDist,
-				TakeProfitPct: 0,
-				Regime:        "CTA_BREAKOUT",
-				Reason:        fmt.Sprintf("突破20周期唐奇安上轨 %.2f (ADX=%.1f, 效率比ER=%.2f)，等波动率头寸 %.0f%%", dHi20[n-1], adx[n-1], er, volSizedW*100),
-			}
-		}
-	} else {
-		// Exit on 10-bar Donchian low breach or ADX trend reversal
-		if price < dLo10[n-1] || (mdi[n-1] > pdi[n-1]*1.25 && adx[n-1] > 25) {
+	if curWeight > 0.01 {
+		if distribution {
 			return types.Signal{
 				Action:       "CLOSE",
 				TargetWeight: 0,
 				Confidence:   0.88,
-				Regime:       "CTA_TRAIL_EXIT",
-				Reason:       fmt.Sprintf("跌破10周期海龟离场通道 %.2f，趋势止盈平仓", dLo10[n-1]),
+				Regime:       "CASH_SHIELD_EXIT",
+				Reason:       fmt.Sprintf("检测到巨鲸派发或趋势转弱 (暗盘流 %.2f, 熵值 %.2f)，零约束立即切回现金护盾", whaleFlow, entropy),
 			}
 		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.72, Regime: "STEALTH_RIDE", Reason: fmt.Sprintf("低熵潜伏持有 (暗盘流 %.2f, 熵 %.2f)", whaleFlow, entropy)}
 	}
-	return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.60, Regime: "CTA_WAIT", Reason: fmt.Sprintf("等待海龟突破 (上轨 %.2f / ER %.2f)", dHi20[n-1], er)}
+	if curWeight < -0.01 {
+		if whaleFlow > -0.02 || price > ema45[n-1] || hmaRising {
+			return types.Signal{Action: "CLOSE", TargetWeight: 0, Confidence: 0.86, Regime: "SHORT_COVER", Reason: "巨鲸抛压衰竭，平空回补"}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.72, Regime: "WHALE_DIST_SHORT", Reason: "巨鲸派发空头持有"}
+	}
+
+	if accumulation && hmaRising {
+		return types.Signal{
+			Action:        "BUY",
+			TargetWeight:  w,
+			Confidence:    math.Min(0.93, 0.72+whaleFlow*0.4),
+			StopLossPct:   math.Max(0.032, atrPct*2.8),
+			TakeProfitPct: 0,
+			Regime:        "WHALE_ABSORPTION",
+			Reason:        fmt.Sprintf("捕捉巨鲸 TWAP 低熵吸筹 (熵值 %.2f, 暗盘买压+%.2f)，零冲击潜伏建仓 %.0f%%", entropy, whaleFlow, w*100),
+		}
+	}
+	if entropy < 0.88 && whaleFlow < -0.16 && price < ema45[n-1] && !hmaRising {
+		return types.Signal{
+			Action:       "SHORT",
+			TargetWeight: math.Min(0.60, w*0.80),
+			Confidence:   0.82,
+			StopLossPct:  math.Max(0.03, atrPct*2.6),
+			Regime:       "WHALE_DISTRIBUTION",
+			Reason:       fmt.Sprintf("巨鲸低熵派发破位 (暗盘流 %.2f, 熵 %.2f)，切入防御/做空", whaleFlow, entropy),
+		}
+	}
+	return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.62, Regime: "CASH_SHIELD_WAIT", Reason: fmt.Sprintf("无机构持仓束缚，现金观望 (熵 %.2f, 暗盘流 %.2f)", entropy, whaleFlow)}
 }
 
-// 5. Institutional VWAP Orderflow + Volatility Squeeze Breakout (Aggressive Tier 4-5)
-func evalVWAPOrderflowMomentum(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+// 2. Stop-Hunt Liquidity Sweep & Forced-Deleveraging Hunter (Tier 2)
+func evalLiquiditySweepHunter(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
 	n := len(bars)
-	if n < 40 {
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "VWAP 与订单流预热中"}
+	if n < 55 {
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "反扫损流动性窗口预热中"}
+	}
+	rScale := clampRisk(riskLevel)
+	closes := indicators.Closes(bars)
+	cur := bars[n-1]
+	price := cur.Close
+	ema50 := indicators.EMA(closes, 50)
+	ema90 := indicators.EMA(closes, 90)
+	_, kZ := indicators.KalmanFilter(closes, 0.014, 0.14)
+	rsi4 := indicators.RSI(closes, 4)
+	rsi6 := indicators.RSI(closes, 6)
+	atr := indicators.ATR(bars, 14)
+	atrPct := atr[n-1] / math.Max(price, 1e-8)
+
+	dLo9 := prevLow(bars, n-1, 9)
+	dHi12 := prevHigh(bars, n-1, 12)
+	clv := barCLV(cur)
+	w := 0.42 + rScale*0.46
+
+	stopHuntSpring := cur.Low < dLo9 && cur.Close > dLo9*0.999 && clv >= 0.56 && price > ema90[n-1]*0.93
+	delevExhaust := kZ[n-1] < -1.65 && rsi4[n-1] < 18 && cur.Close > cur.Open
+	upthrustTrap := cur.High > dHi12 && cur.Close < dHi12 && clv < 0.35 && price < ema50[n-1]
+
+	if curWeight > 0.01 {
+		if kZ[n-1] > 1.05 || rsi6[n-1] > 75 || (price < ema90[n-1]*0.91 && rsi4[n-1] < 35) {
+			return types.Signal{
+				Action:       "CLOSE",
+				TargetWeight: 0,
+				Confidence:   0.86,
+				Regime:       "SWEEP_HARVEST_EXIT",
+				Reason:       fmt.Sprintf("流动性回补兑现 (Kalman Z=%.2f, RSI6=%.1f)，获利了结", kZ[n-1], rsi6[n-1]),
+			}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.65, Regime: "SPRING_HOLD", Reason: fmt.Sprintf("弹簧反转持仓中 (Z=%.2f)", kZ[n-1])}
+	}
+	if curWeight < -0.01 {
+		if kZ[n-1] < -1.0 || rsi6[n-1] < 28 || price > ema50[n-1]*1.01 {
+			return types.Signal{
+				Action:       "CLOSE",
+				TargetWeight: 0,
+				Confidence:   0.85,
+				Regime:       "TRAP_COVER",
+				Reason:       fmt.Sprintf("假突破空头止盈回补 (Z=%.2f, RSI6=%.1f)", kZ[n-1], rsi6[n-1]),
+			}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.65, Regime: "UPTHRUST_SHORT", Reason: "诱多扫损空头持有"}
+	}
+
+	if stopHuntSpring || delevExhaust {
+		reason := fmt.Sprintf("反机构扫损弹簧买点：下破9根前低 %.2f 后强势收回 (CLV=%.2f)", dLo9, clv)
+		if delevExhaust && !stopHuntSpring {
+			reason = fmt.Sprintf("捕获强平踩踏衰竭黄金坑 (Kalman Z=%.2f, RSI4=%.1f 翻阳)", kZ[n-1], rsi4[n-1])
+		}
+		return types.Signal{
+			Action:        "BUY",
+			TargetWeight:  w,
+			Confidence:    0.88,
+			StopLossPct:   math.Max(0.032, atrPct*2.7),
+			TakeProfitPct: math.Max(0.055, atrPct*4.2),
+			Regime:        "STOP_HUNT_SPRING",
+			Reason:        reason,
+		}
+	}
+	if upthrustTrap {
+		return types.Signal{
+			Action:        "SHORT",
+			TargetWeight:  math.Min(0.68, w*0.85),
+			Confidence:    0.84,
+			StopLossPct:   math.Max(0.028, atrPct*2.4),
+			TakeProfitPct: math.Max(0.048, atrPct*3.8),
+			Regime:        "BULL_TRAP_SHORT",
+			Reason:        fmt.Sprintf("捕获假突破诱多扫损 (冲破前高 %.2f 后砸回，CLV=%.2f)", dHi12, clv),
+		}
+	}
+	return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.58, Regime: "HUNT_WAIT", Reason: fmt.Sprintf("埋伏扫损盘 (Z=%.2f, RSI4=%.1f)", kZ[n-1], rsi4[n-1])}
+}
+
+// 3. Sevcik Fractal Laminar Phase-Transition Resonator (Tier 3)
+func evalPhaseTransitionResonator(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+	n := len(bars)
+	if n < 50 {
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "分形相变引擎预热中"}
 	}
 	rScale := clampRisk(riskLevel)
 	closes := indicators.Closes(bars)
 	price := closes[n-1]
+	hma18 := indicators.HMA(closes, 18)
+	hma36 := indicators.HMA(closes, 36)
+	ema45 := indicators.EMA(closes, 45)
+	_, stDir := indicators.SuperTrend(bars, 10, 2.8)
+	atr := indicators.ATR(bars, 14)
+	atrVal := math.Max(atr[n-1], price*0.004)
+	atrPct := atrVal / math.Max(price, 1e-8)
+
+	fDim := indicators.SevcikFractalDim(closes, 28)
+	vel := hma18[n-1] - hma18[n-2]
+	prevVel := hma18[n-2] - hma18[n-3]
+	accel := vel - prevVel
+	stretch := (price - hma36[n-1]) / atrVal
+	laminar := fDim < 1.60
+	w := 0.45 + rScale*0.48
+
+	parabolicClimax := stretch > 3.2 && vel < prevVel && bars[n-1].Close < bars[n-2].Low
+
+	if curWeight > 0.01 {
+		if parabolicClimax || (vel < 0 && price < hma18[n-1] && stDir[n-1] < 0) || (vel < 0 && accel < 0 && price < ema45[n-1]) {
+			return types.Signal{
+				Action:       "CLOSE",
+				TargetWeight: 0,
+				Confidence:   0.89,
+				Regime:       "PHASE_CLIMAX_EXIT",
+				Reason:       fmt.Sprintf("零滞后相变离场：抛物线减速或 HMA(18) 拐头 (偏离 %.2f ATR, 分形维 %.2f)", stretch, fDim),
+			}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.70, Regime: "LAMINAR_LONG", Reason: fmt.Sprintf("层流主升持有 (分形维 %.2f)", fDim)}
+	}
+	if curWeight < -0.01 {
+		if vel > 0 || price > hma18[n-1] || stDir[n-1] > 0 {
+			return types.Signal{
+				Action:       "CLOSE",
+				TargetWeight: 0,
+				Confidence:   0.88,
+				Regime:       "PHASE_SHORT_COVER",
+				Reason:       fmt.Sprintf("下行层流结束，HMA(18) 转平回补空单 (分形维 %.2f)", fDim),
+			}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.70, Regime: "LAMINAR_SHORT", Reason: "层流下跌空头持有"}
+	}
+
+	if vel > 0 && accel >= 0 && laminar && price > hma18[n-1]*0.998 && (price > ema45[n-1]*0.99 || stDir[n-1] > 0) {
+		return types.Signal{
+			Action:        "BUY",
+			TargetWeight:  w,
+			Confidence:    math.Min(0.94, 0.74+(1.65-fDim)*0.45),
+			StopLossPct:   math.Max(0.032, atrPct*2.8),
+			TakeProfitPct: 0,
+			Regime:        "LAMINAR_PHASE_UP",
+			Reason:        fmt.Sprintf("领先传统均线捕捉层流相变上行 (HMA18加速度>0, 分形维 %.2f)", fDim),
+		}
+	}
+	if vel < 0 && price < ema45[n-1] && stDir[n-1] < 0 && fDim < 1.56 {
+		return types.Signal{
+			Action:       "SHORT",
+			TargetWeight: math.Min(0.75, w*0.90),
+			Confidence:   0.86,
+			StopLossPct:  math.Max(0.03, atrPct*2.6),
+			Regime:       "LAMINAR_PHASE_DOWN",
+			Reason:       fmt.Sprintf("层流相变破位下行 (分形维 %.2f, SuperTrend翻空)", fDim),
+		}
+	}
+	return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.58, Regime: "TURBULENT_CHOP", Reason: fmt.Sprintf("混沌湍流过滤中 (分形维 %.2f)", fDim)}
+}
+
+// 4. Synthetic Call-Convexity & Dynamic Parabolic Ratchet (Tier 4)
+func evalAsymmetricConvexityRatchet(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+	n := len(bars)
+	if n < 45 {
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "凸性棘轮引擎预热中"}
+	}
+	rScale := clampRisk(riskLevel)
+	closes := indicators.Closes(bars)
+	price := closes[n-1]
+	hma20 := indicators.HMA(closes, 20)
+	atr := indicators.ATR(bars, 14)
+	atrVal := math.Max(atr[n-1], price*0.004)
+	atrPct := atrVal / math.Max(price, 1e-8)
+
+	skew := indicators.SemivarianceSkew(closes, 20)
+	hi12 := prevHigh(bars, n-1, 12)
+	lo12 := prevLow(bars, n-1, 12)
+	w := 0.50 + rScale*0.44
+
+	// Compute trailing peak/trough over recent 14 bars for self-tightening parabolic ATR ratchet
+	peakHi, troughLo := bars[n-1].High, bars[n-1].Low
+	start := n - 14
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < n; i++ {
+		if bars[i].High > peakHi {
+			peakHi = bars[i].High
+		}
+		if bars[i].Low < troughLo {
+			troughLo = bars[i].Low
+		}
+	}
+	runUpATR := (peakHi - troughLo) / atrVal
+	ratchetMult := 3.2
+	if runUpATR > 5.0 {
+		ratchetMult = 1.55
+	} else if runUpATR > 2.5 {
+		ratchetMult = 2.3
+	}
+	longRatchet := peakHi - ratchetMult*atrVal
+	shortRatchet := troughLo + ratchetMult*atrVal
+
+	if curWeight > 0.01 {
+		if price < longRatchet || (skew < 0.76 && hma20[n-1] < hma20[n-2]) {
+			return types.Signal{
+				Action:       "CLOSE",
+				TargetWeight: 0,
+				Confidence:   0.89,
+				Regime:       "RATCHET_LOCK_PROFIT",
+				Reason:       fmt.Sprintf("触发三阶棘轮锁盈线 %.2f (%.2f×ATR, 凸性偏度 %.2f)", longRatchet, ratchetMult, skew),
+			}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.72, Regime: "CONVEX_LONG_RIDE", Reason: fmt.Sprintf("凸性右尾奔跑中 (偏度 %.2f, 棘轮线 %.2f)", skew, longRatchet)}
+	}
+	if curWeight < -0.01 {
+		if price > shortRatchet || (skew > 1.25 && hma20[n-1] > hma20[n-2]) {
+			return types.Signal{
+				Action:       "CLOSE",
+				TargetWeight: 0,
+				Confidence:   0.88,
+				Regime:       "SHORT_RATCHET_LOCK",
+				Reason:       fmt.Sprintf("空头触发棘轮止盈线 %.2f (%.2f×ATR)", shortRatchet, ratchetMult),
+			}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.70, Regime: "CONVEX_SHORT_RIDE", Reason: fmt.Sprintf("空头凸性奔跑中 (偏度 %.2f)", skew)}
+	}
+
+	if skew > 1.12 && hma20[n-1] > hma20[n-2] && price > hi12 {
+		return types.Signal{
+			Action:        "BUY",
+			TargetWeight:  w,
+			Confidence:    math.Min(0.95, 0.72+math.Min(0.2, (skew-1.0)*0.22)),
+			StopLossPct:   math.Max(0.032, atrPct*3.0),
+			TakeProfitPct: 0,
+			Regime:        "CALL_CONVEXITY_UP",
+			Reason:        fmt.Sprintf("零 Theta 凸性爆发：上行偏度 %.2f 突破12周期高点 %.2f，启用动态棘轮追踪", skew, hi12),
+		}
+	}
+	if skew < 0.78 && hma20[n-1] < hma20[n-2] && price < lo12 {
+		return types.Signal{
+			Action:       "SHORT",
+			TargetWeight: math.Min(0.76, w*0.88),
+			Confidence:   0.86,
+			StopLossPct:  math.Max(0.03, atrPct*2.8),
+			Regime:       "PUT_CONVEXITY_DOWN",
+			Reason:       fmt.Sprintf("下行偏度坍塌 (%.2f) 跌破12周期低点 %.2f，对称空头凸性启动", skew, lo12),
+		}
+	}
+	return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.58, Regime: "CONVEXITY_SCAN", Reason: fmt.Sprintf("监控半方差偏度 %.2f (等待>1.12爆发)", skew)}
+}
+
+// 5. Benchmark-Chase FOMO & Pocket-Pivot Squeeze Front-Runner (Tier 4 Aggressive)
+func evalCrowdingSqueezeFrontrunner(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+	n := len(bars)
+	if n < 40 {
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "踏空挤兑量价窗口预热中"}
+	}
+	rScale := clampRisk(riskLevel)
+	closes := indicators.Closes(bars)
+	cur := bars[n-1]
+	price := cur.Close
+	hma14 := indicators.HMA(closes, 14)
 	vwap := indicators.RollingVWAP(bars, 20)
 	bbU, bbM, bbL, _ := indicators.BollingerBands(closes, 20, 2.0)
 	kcU, _, kcL := indicators.KeltnerChannels(bars, 20, 1.5)
 	ofi := indicators.OrderFlowPressure(bars, 20)
-	_, _, macdHist := indicators.MACD(closes, 12, 26, 9)
 	atr := indicators.ATR(bars, 14)
 	atrPct := atr[n-1] / math.Max(price, 1e-8)
 
-	// Detect recent BB-inside-KC volatility compression (squeeze)
+	// Pocket-Pivot: bullish bar volume strictly exceeds max down-bar volume of trailing 9 bars
+	maxDownVol := 0.0
+	for i := n - 10; i < n-1; i++ {
+		if i >= 0 && bars[i].Close < bars[i].Open && bars[i].Volume > maxDownVol {
+			maxDownVol = bars[i].Volume
+		}
+	}
+	pocketPivot := cur.Close > cur.Open && cur.Volume > maxDownVol && maxDownVol > 0 && barCLV(cur) >= 0.52
+
 	wasSqueezed := false
 	for i := n - 6; i < n-1; i++ {
 		if i >= 0 && bbU[i] < kcU[i] && bbL[i] > kcL[i] {
@@ -447,216 +572,367 @@ func evalVWAPOrderflowMomentum(bars []types.Bar, riskLevel int, curWeight float6
 			break
 		}
 	}
-	expandingUp := price > vwap[n-1] && price > bbM[n-1] && macdHist[n-1] > 0 && macdHist[n-1] > macdHist[n-2]
-	strongFlow := ofi > (0.42 - rScale*0.14)
-	targetW := 0.55 + rScale*0.40
+	squeezeFire := wasSqueezed && price > bbM[n-1] && ofi > 0.32 && hma14[n-1] > hma14[n-2]
+	w := 0.54 + rScale*0.41
 
-	if curWeight <= 0.01 {
-		if expandingUp && (strongFlow || (wasSqueezed && price > bbU[n-1]*0.992)) {
-			return types.Signal{
-				Action:        "BUY",
-				TargetWeight:  targetW,
-				Confidence:    math.Min(0.93, 0.72+math.Max(0, ofi)*0.12),
-				StopLossPct:   math.Max(0.038, atrPct*3.2),
-				TakeProfitPct: 0,
-				Regime:        "ORDERFLOW_SQUEEZE_UP",
-				Reason:        fmt.Sprintf("主力订单流买压激增 (OFI=%.2f) 且放量站上滚动VWAP %.2f，压缩爆发入场", ofi, vwap[n-1]),
-			}
-		}
-	} else {
-		if (price < vwap[n-1] && macdHist[n-1] < 0) || ofi < -1.15 {
+	if curWeight > 0.01 {
+		if (price < vwap[n-1] && hma14[n-1] < hma14[n-2]) || ofi < -1.10 {
 			return types.Signal{
 				Action:       "CLOSE",
 				TargetWeight: 0,
-				Confidence:   0.86,
-				Regime:       "ORDERFLOW_REVERSAL",
-				Reason:       fmt.Sprintf("跌破VWAP成本线 %.2f 或主力抛压失衡 (OFI=%.2f)，迅速止盈离场", vwap[n-1], ofi),
+				Confidence:   0.87,
+				Regime:       "FOMO_STALL_EXIT",
+				Reason:       fmt.Sprintf("机构踏空动能衰竭：跌破VWAP %.2f 或强抛压失衡 (OFI=%.2f)", vwap[n-1], ofi),
 			}
 		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.68, Regime: "SQUEEZE_RIDE", Reason: fmt.Sprintf("挤压主升持有 (OFI=%.2f)", ofi)}
 	}
-	return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.58, Regime: "FLOW_MONITOR", Reason: fmt.Sprintf("订单流压力 %.2f / VWAP %.2f", ofi, vwap[n-1])}
+	if curWeight < -0.01 {
+		if price > vwap[n-1] && hma14[n-1] > hma14[n-2] {
+			return types.Signal{Action: "CLOSE", TargetWeight: 0, Confidence: 0.87, Regime: "STAMPEDE_COVER", Reason: "踩踏抛压结束，站回 VWAP 平空"}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.68, Regime: "STAMPEDE_SHORT", Reason: "空头踩踏持有"}
+	}
+
+	if hma14[n-1] > hma14[n-2] && price > vwap[n-1] && (pocketPivot || squeezeFire) {
+		return types.Signal{
+			Action:        "BUY",
+			TargetWeight:  w,
+			Confidence:    math.Min(0.95, 0.74+math.Max(0, ofi)*0.12),
+			StopLossPct:   math.Max(0.032, atrPct*2.9),
+			TakeProfitPct: 0,
+			Regime:        "FOMO_FRONTRUN",
+			Reason:        fmt.Sprintf("抢跑机构踏空追涨：Pocket-Pivot/压缩爆发站上VWAP %.2f (OFI=%.2f)", vwap[n-1], ofi),
+		}
+	}
+	if price < vwap[n-1] && price < bbL[n-1]*1.004 && ofi < -0.55 && hma14[n-1] < hma14[n-2] {
+		return types.Signal{
+			Action:       "SHORT",
+			TargetWeight: math.Min(0.76, w*0.88),
+			Confidence:   0.85,
+			StopLossPct:  math.Max(0.03, atrPct*2.6),
+			Regime:       "LONG_STAMPEDE_SHORT",
+			Reason:       fmt.Sprintf("放量砸穿VWAP %.2f 与布林下轨 (OFI=%.2f)，猎杀多头踩踏", vwap[n-1], ofi),
+		}
+	}
+	return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.56, Regime: "SQUEEZE_ARMED", Reason: fmt.Sprintf("监测压缩与量能统治 (OFI=%.2f / VWAP %.2f)", ofi, vwap[n-1])}
 }
 
-// 6. SuperTrend-Biased Dynamic Geometric Grid (Aggressive Tier 5)
-func evalTrendBiasedGrid(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+// 6. Zero-Impact Bi-Modal Hull-Pulse Harvester (Aggressive Tier 5)
+func evalAdaptivePulseHarvester(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
 	n := len(bars)
-	if n < 40 {
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "趋势网格中枢校准中"}
+	if n < 50 {
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "双模态脉冲收割机预热中"}
 	}
 	rScale := clampRisk(riskLevel)
 	closes := indicators.Closes(bars)
-	price := closes[n-1]
-	stLine, stDir := indicators.SuperTrend(bars, 12, 3.0)
-	ema30 := indicators.EMA(closes, 30)
+	cur := bars[n-1]
+	price := cur.Close
+	hma16 := indicators.HMA(closes, 16)
+	ema34 := indicators.EMA(closes, 34)
+	ema40 := indicators.EMA(closes, 40)
+	rsi4 := indicators.RSI(closes, 4)
+	adx, _, _ := indicators.ADX(bars, 14)
+	stLine, stDir := indicators.SuperTrend(bars, 10, 2.5)
 	atr := indicators.ATR(bars, 14)
-	atrVal := math.Max(atr[n-1], price*0.005)
+	atrPct := atr[n-1] / math.Max(price, 1e-8)
 
-	// Hard anti-crash trend gate: if SuperTrend flips bearish, immediately flatten to avoid grid bag-holding!
-	if stDir[n-1] < 0 {
-		if curWeight > 0.01 {
+	w := 0.58 + rScale*0.37
+	hmaUp := hma16[n-1] > hma16[n-2]
+	vBounce := rsi4[n-1] < 14 && cur.Close > cur.Open && barCLV(cur) >= 0.50
+	microDip := stDir[n-1] > 0 && rsi4[n-1] < 36 && cur.Close >= bars[n-2].Close
+	hullWave := hmaUp && hma16[n-1] > ema40[n-1] && price > hma16[n-1]*0.996
+	waterfallShort := stDir[n-1] < 0 && !hmaUp && hma16[n-1] < ema34[n-1] && adx[n-1] > 20
+
+	if curWeight > 0.01 {
+		if (stDir[n-1] < 0 && !hmaUp && price < ema34[n-1]) || (rsi4[n-1] > 88 && price < cur.Open) {
+			if waterfallShort {
+				return types.Signal{
+					Action:       "SHORT",
+					TargetWeight: math.Min(0.78, w*0.92),
+					Confidence:   0.89,
+					StopLossPct:  math.Max(0.028, atrPct*2.6),
+					Regime:       "WATERFALL_FLIP_SHORT",
+					Reason:       fmt.Sprintf("多头破位转瀑布下跌 (SuperTrend %.2f, ADX=%.1f)，反手收割/避险", stLine[n-1], adx[n-1]),
+				}
+			}
+			return types.Signal{
+				Action:       "CLOSE",
+				TargetWeight: 0,
+				Confidence:   0.89,
+				Regime:       "PULSE_EXIT",
+				Reason:       fmt.Sprintf("脉冲波段结束 (SuperTrend %.2f / RSI4=%.1f)，秒级锁盈", stLine[n-1], rsi4[n-1]),
+			}
+		}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.70, Regime: "PULSE_COMPOUND", Reason: fmt.Sprintf("赫尔脉冲复利中 (RSI4=%.1f)", rsi4[n-1])}
+	}
+	if curWeight < -0.01 {
+		if vBounce || (hmaUp && price > hma16[n-1]) || stDir[n-1] > 0 {
 			return types.Signal{
 				Action:       "CLOSE",
 				TargetWeight: 0,
 				Confidence:   0.90,
-				Regime:       "GRID_CRASH_SHIELD",
-				Reason:       fmt.Sprintf("SuperTrend 破位翻空 (防线 %.2f)，趋势网格触发防爆清仓保护", stLine[n-1]),
+				Regime:       "CASCADE_COVER",
+				Reason:       fmt.Sprintf("瀑跌衰竭或HMA(16)拐头 (RSI4=%.1f)，平空锁利", rsi4[n-1]),
 			}
 		}
-		return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.80, Regime: "GRID_PAUSED_BEAR", Reason: "空头趋势下网格休眠等待反转"}
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.72, Regime: "CASCADE_SHORT", Reason: "瀑布空头收割中"}
 	}
 
-	// Bullish regime: dynamic geometric ladder around EMA30 using ATR grid step
-	devATR := (price - ema30[n-1]) / atrVal
-	maxW := 0.65 + rScale*0.30
-	var desiredW float64
-	switch {
-	case devATR <= -0.8:
-		desiredW = maxW // Dip inside uptrend -> max grid fill
-	case devATR <= 1.2:
-		desiredW = maxW * 0.70 // Strong core trend allocation
-	case devATR <= 2.2:
-		desiredW = maxW * 0.52 // Hold majority through momentum expansion
-	default:
-		desiredW = maxW * 0.35 // Trim only on extreme blow-off spike
+	if vBounce || microDip || hullWave {
+		mode := "赫尔主升波段复利"
+		if vBounce {
+			mode = "投降式极端超卖 V 反狙击"
+		} else if microDip {
+			mode = "趋势内微型急跌低吸"
+		}
+		return types.Signal{
+			Action:        "BUY",
+			TargetWeight:  w,
+			Confidence:    0.90,
+			StopLossPct:   math.Max(0.032, atrPct*2.8),
+			TakeProfitPct: 0,
+			Regime:        "BI_MODAL_PULSE_UP",
+			Reason:        fmt.Sprintf("零冲击%s (RSI4=%.1f, HMA16=%.2f)，目标仓位 %.0f%%", mode, rsi4[n-1], hma16[n-1], w*100),
+		}
 	}
-
-	if math.Abs(desiredW-curWeight) < 0.24 {
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.65, Regime: "GRID_HARVEST", Reason: fmt.Sprintf("趋势网格运行中 (偏离 %.2f ATR，持仓 %.0f%%)", devATR, curWeight*100)}
+	if waterfallShort {
+		return types.Signal{
+			Action:       "SHORT",
+			TargetWeight: math.Min(0.78, w*0.92),
+			Confidence:   0.88,
+			StopLossPct:  math.Max(0.028, atrPct*2.6),
+			Regime:       "WATERFALL_SHORT",
+			Reason:       fmt.Sprintf("捕获单边瀑布急跌 (ADX=%.1f, SuperTrend翻空)，外汇/加密双向做空·股票现金护盾", adx[n-1]),
+		}
 	}
-	act := "BUY"
-	reason := fmt.Sprintf("多头趋势网格低吸加仓 (偏离 %.2f ATR -> 目标 %.0f%%)", devATR, desiredW*100)
-	if desiredW < curWeight {
-		act = "SELL"
-		reason = fmt.Sprintf("多头趋势网格冲高收割减仓 (偏离 +%.2f ATR -> 目标 %.0f%%)", devATR, desiredW*100)
-	}
-	return types.Signal{
-		Action:        act,
-		TargetWeight:  desiredW,
-		Confidence:    0.80,
-		StopLossPct:   0,
-		TakeProfitPct: 0,
-		Regime:        "GRID_ACTIVE_BULL",
-		Reason:        reason,
-	}
+	return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.58, Regime: "PULSE_SCAN", Reason: fmt.Sprintf("扫描零冲击脉冲 (RSI4=%.1f, ADX=%.1f)", rsi4[n-1], adx[n-1])}
 }
 
-// 7. Crown Jewel: Meta-Regime Ensemble & Half-Kelly Compounding Engine
-func evalMetaEnsembleKelly(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
+// 7. Crown Jewel: Online Multiplicative-Weights EXP3 Bandit Predator + Cash-Shield Arm
+// Precomputes all O(N) series once to stay sub-millisecond per evaluation with zero lookahead.
+func evalEvoBanditAlphaPredator(bars []types.Bar, riskLevel int, curWeight float64) types.Signal {
 	n := len(bars)
-	if n < 70 {
-		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "多策略元学习引擎状态分类预热中"}
+	if n < 60 {
+		return types.Signal{Action: "HOLD", TargetWeight: curWeight, Confidence: 0.5, Reason: "在线 EXP3 自进化多臂引擎预热中"}
 	}
 	rScale := clampRisk(riskLevel)
 	closes := indicators.Closes(bars)
-	price := closes[n-1]
-	ema50 := indicators.EMA(closes, 50)
-	hurst := indicators.HurstExponent(closes, 48)
-	adx, pdi, mdi := indicators.ADX(bars, 14)
-	_, stDir := indicators.SuperTrend(bars, 10, 3.0)
-	vol := indicators.AnnualizedVol(closes, 20, 252)
+	hma16 := indicators.HMA(closes, 16)
+	hma34 := indicators.HMA(closes, 34)
+	ema45 := indicators.EMA(closes, 45)
+	rsi4 := indicators.RSI(closes, 4)
 	atr := indicators.ATR(bars, 14)
-	atrPct := atr[n-1] / math.Max(price, 1e-8)
+	_, stDir := indicators.SuperTrend(bars, 10, 2.6)
+	vwap := indicators.RollingVWAP(bars, 20)
+	_, kfZ := indicators.KalmanFilter(closes, 0.014, 0.14)
+	dHi12, _ := indicators.DonchianChannels(bars, 12)
+	_, dLo10 := indicators.DonchianChannels(bars, 10)
+	vol := math.Max(indicators.AnnualizedVol(closes, 20, 252), 0.10)
 
-	// Evaluate all 4 orthogonal alpha sleeves
-	sCTA := evalAdaptiveTurtleCTA(bars, riskLevel, curWeight)
-	sMom := evalDualMomentumAlpha(bars, riskLevel, curWeight)
-	sKalman := evalKalmanMeanReversion(bars, riskLevel, curWeight)
-	sFlow := evalVWAPOrderflowMomentum(bars, riskLevel, curWeight)
+	// Arm positions in {-1, 0, +1}:
+	// 0: Whale Absorption Proxy, 1: Stop-Hunt Sweep Proxy, 2: Phase Transition HMA,
+	// 3: Convexity Breakout Proxy, 4: VWAP Squeeze Front-Run, 5: Bi-Modal Hull Pulse, 6: Cash-Shield Arm (always 0)
+	const numArms = 7
+	armNames := [numArms]string{"暗盘熵减", "反扫损猎手", "分形相变", "凸性棘轮", "踏空挤兑", "双模态脉冲", "现金护盾"}
+	armSignalAt := func(i int) [numArms]float64 {
+		var s [numArms]float64
+		if i < 20 {
+			return s
+		}
+		b := bars[i]
+		p := closes[i]
+		clv := barCLV(b)
+		hmaUp := hma16[i] > hma16[i-1]
+		hma34Up := hma34[i] > hma34[i-1]
 
-	// Classify live market regime and compute adaptive ensemble weights
-	var regime string
-	var wCTA, wMom, wKalman, wFlow float64
-	switch {
-	case stDir[n-1] < 0 && adx[n-1] > 26 && mdi[n-1] > pdi[n-1]:
-		regime = "BEAR_DEFENSE"
-		wCTA, wMom, wKalman, wFlow = 0.35, 0.35, 0.15, 0.15
-	case hurst >= 0.54 && adx[n-1] >= 22 && pdi[n-1] > mdi[n-1]:
-		regime = "TRENDING_BULL"
-		wCTA, wMom, wKalman, wFlow = 0.38, 0.32, 0.05, 0.25
-	case hurst < 0.48 && adx[n-1] < 22:
-		regime = "OSCILLATING_RANGE"
-		wCTA, wMom, wKalman, wFlow = 0.10, 0.15, 0.55, 0.20
-	default:
-		regime = "TRANSITION_BREAKOUT"
-		wCTA, wMom, wKalman, wFlow = 0.28, 0.27, 0.20, 0.25
+		// 0: Whale Absorption proxy
+		if hma34Up && p > ema45[i] && hma16[i] >= hma34[i]*0.995 {
+			s[0] = 1
+		} else if !hma34Up && p < ema45[i] && stDir[i] < 0 {
+			s[0] = -1
+		}
+
+		// 1: Stop-Hunt Sweep proxy
+		if (b.Low < dLo10[i] && p > dLo10[i] && clv >= 0.54) || (kfZ[i] < -1.55 && rsi4[i] < 22) {
+			s[1] = 1
+		} else if b.High > dHi12[i] && p < dHi12[i] && clv < 0.36 && p < ema45[i] {
+			s[1] = -1
+		}
+
+		// 2: Phase Transition HMA velocity & accel
+		vel := hma16[i] - hma16[i-1]
+		acc := vel - (hma16[i-1] - hma16[i-2])
+		if vel > 0 && acc >= 0 && p > hma16[i]*0.996 {
+			s[2] = 1
+		} else if vel < 0 && stDir[i] < 0 && p < ema45[i] {
+			s[2] = -1
+		}
+
+		// 3: Convexity Breakout proxy
+		if p > dHi12[i] && hmaUp {
+			s[3] = 1
+		} else if p < dLo10[i] && !hmaUp {
+			s[3] = -1
+		}
+
+		// 4: VWAP Squeeze Front-Run proxy
+		if p > vwap[i] && hmaUp && p >= b.Open {
+			s[4] = 1
+		} else if p < vwap[i] && !hmaUp && stDir[i] < 0 {
+			s[4] = -1
+		}
+
+		// 5: Bi-Modal Hull Pulse proxy
+		if (hmaUp && hma16[i] > ema45[i]) || (stDir[i] > 0 && rsi4[i] < 36) || (rsi4[i] < 14 && b.Close > b.Open) {
+			s[5] = 1
+		} else if stDir[i] < 0 && !hmaUp && hma16[i] < ema45[i] {
+			s[5] = -1
+		}
+
+		// 6: Explicit Zero-Mandate Cash Shield arm always 0
+		s[6] = 0
+		return s
 	}
 
-	signalScore := func(s types.Signal) float64 {
-		switch s.Action {
-		case "BUY":
-			return +s.Confidence
-		case "CLOSE":
-			return -s.Confidence
-		case "SELL":
-			return -s.Confidence * 0.6
-		default:
-			if s.TargetWeight > 0.1 {
-				return 0.25 * s.Confidence
+	// Strictly causal EXP3 / Hedge online log-wealth replay over trailing window
+	start := n - 80
+	if start < 22 {
+		start = 22
+	}
+	var logW [numArms]float64
+	var prevSig [numArms]float64
+	eta := 12.0
+	decay := 0.97
+	for i := start; i < n-1; i++ {
+		if closes[i] <= 0 {
+			continue
+		}
+		ret := (closes[i+1] - closes[i]) / closes[i]
+		sigs := armSignalAt(i)
+		for a := 0; a < numArms; a++ {
+			turnover := math.Abs(sigs[a] - prevSig[a])
+			pnl := sigs[a]*ret - turnover*0.0008
+			if pnl < 0 {
+				pnl *= 1.30 // Asymmetric Sortino downside penalty
 			}
-			return 0
+			// Cash Shield arm naturally earns 0 with zero drawdown & zero fee churn
+			if a == 6 {
+				pnl = 0.00003
+			}
+			logW[a] = logW[a]*decay + eta*pnl
+			prevSig[a] = sigs[a]
 		}
 	}
 
-	kalmanScore := signalScore(sKalman)
-	// Shield active uptrends from premature mean-reversion overbought exits
-	if stDir[n-1] > 0 && price > ema50[n-1] && kalmanScore < 0 {
-		kalmanScore = 0
+	// Softmax weights across the 7 arms
+	maxLW := logW[0]
+	for a := 1; a < numArms; a++ {
+		if logW[a] > maxLW {
+			maxLW = logW[a]
+		}
+	}
+	var weights [numArms]float64
+	sumW := 0.0
+	for a := 0; a < numArms; a++ {
+		weights[a] = math.Exp(math.Max(-10, logW[a]-maxLW))
+		sumW += weights[a]
+	}
+	bestArm := 0
+	for a := 0; a < numArms; a++ {
+		weights[a] /= math.Max(sumW, 1e-12)
+		if weights[a] > weights[bestArm] {
+			bestArm = a
+		}
 	}
 
-	score := wCTA*signalScore(sCTA) + wMom*signalScore(sMom) + wKalman*kalmanScore + wFlow*signalScore(sFlow)
+	// Current bar blended bandit consensus
+	curSigs := armSignalAt(n - 1)
+	score := 0.0
+	for a := 0; a < numArms; a++ {
+		score += weights[a] * curSigs[a]
+	}
 
-	// Fractional Kelly position sizing calibrated by risk slider + realized vol governor
-	kellyFrac := 0.25 + rScale*0.40 // Quarter-Kelly to 0.65-Kelly
-	estWinProb := math.Min(0.68, math.Max(0.46, 0.52+score*0.18))
-	kellyW := indicators.FractionalKelly(estWinProb, 2.2, kellyFrac)
+	price := closes[n-1]
+	atrPct := atr[n-1] / math.Max(price, 1e-8)
+
+	// Half-Kelly volatility-scaled sizing governed by risk slider
+	kellyFrac := 0.35 + rScale*0.45
+	winProb := math.Min(0.72, math.Max(0.48, 0.56+math.Abs(score)*0.20))
+	kellyW := indicators.FractionalKelly(winProb, 2.4, kellyFrac)
 	if vol > 0.45 {
 		kellyW *= 0.45 / vol
 	}
-	kellyW = math.Min(0.95, math.Max(0.15, kellyW))
+	kellyW = math.Min(0.95, math.Max(0.32, kellyW))
 
-	// Bear defense hard protection
-	if regime == "BEAR_DEFENSE" && score < 0.15 {
-		if curWeight > 0.01 {
+	longThresh := 0.24 - rScale*0.08
+	shortThresh := -(0.28 - rScale*0.06)
+
+	if curWeight > 0.08 {
+		if score <= -0.14 || (bestArm == 6 && score < 0.0) {
 			return types.Signal{
 				Action:       "CLOSE",
 				TargetWeight: 0,
-				Confidence:   0.91,
-				Regime:       regime,
-				Reason:       fmt.Sprintf("元学习识别【熊市防崩态】(ADX=%.1f, Hurst=%.2f, 集成评分=%.2f)，果断清仓守护利润", adx[n-1], hurst, score),
+				Confidence:   0.89,
+				Regime:       "EXP3_EXIT_SHIELD",
+				Reason:       fmt.Sprintf("EXP3 自进化共识转弱 (%.2f, 主导臂【%s】%.0f%%)，落袋转入现金护盾", score, armNames[bestArm], weights[bestArm]*100),
 			}
 		}
-		return types.Signal{Action: "HOLD", TargetWeight: 0, Confidence: 0.85, Regime: regime, Reason: "熊市防御态空仓等待右侧信号"}
+		return types.Signal{
+			Action:       "HOLD",
+			TargetWeight: curWeight,
+			Confidence:   0.80,
+			Regime:       "EXP3_LONG_EVOLVE",
+			Reason:       fmt.Sprintf("EXP3 多头进化持仓：主导臂【%s】(%.0f%%), 共识+%.2f", armNames[bestArm], weights[bestArm]*100, score),
+		}
 	}
-
-	buyThreshold := 0.26 - rScale*0.10
-	if curWeight <= 0.01 {
-		if score >= buyThreshold && (price > ema50[n-1]*0.985 || score >= 0.45) {
-			return types.Signal{
-				Action:        "BUY",
-				TargetWeight:  kellyW,
-				Confidence:    math.Min(0.96, 0.66+score*0.30),
-				StopLossPct:   math.Max(0.038, atrPct*3.2),
-				TakeProfitPct: 0,
-				Regime:        regime,
-				Reason:        fmt.Sprintf("元学习[%s]四维共振做多 (集成得分+%.2f, Hurst=%.2f, 半凯利配仓 %.0f%%)", regime, score, hurst, kellyW*100),
-			}
-		}
-	} else {
-		if score <= -0.22 {
+	if curWeight < -0.08 {
+		if score >= 0.14 || (bestArm == 6 && score > 0.0) {
 			return types.Signal{
 				Action:       "CLOSE",
 				TargetWeight: 0,
-				Confidence:   math.Min(0.94, 0.72+math.Abs(score)*0.25),
-				Regime:       regime,
-				Reason:       fmt.Sprintf("元学习[%s]多因子转弱 (集成得分 %.2f)，执行风控止盈离场", regime, score),
+				Confidence:   0.89,
+				Regime:       "EXP3_SHORT_COVER",
+				Reason:       fmt.Sprintf("EXP3 空头共识反转 (%.2f, 主导臂【%s】%.0f%%)，平空锁利", score, armNames[bestArm], weights[bestArm]*100),
 			}
 		}
+		return types.Signal{
+			Action:       "HOLD",
+			TargetWeight: curWeight,
+			Confidence:   0.80,
+			Regime:       "EXP3_SHORT_EVOLVE",
+			Reason:       fmt.Sprintf("EXP3 空头进化持仓：主导臂【%s】(%.0f%%), 共识 %.2f", armNames[bestArm], weights[bestArm]*100, score),
+		}
 	}
+
+	if score >= longThresh && price > ema45[n-1]*0.985 {
+		return types.Signal{
+			Action:        "BUY",
+			TargetWeight:  kellyW,
+			Confidence:    math.Min(0.97, 0.74+score*0.25),
+			StopLossPct:   math.Max(0.036, atrPct*3.0),
+			TakeProfitPct: 0,
+			Regime:        "EXP3_LONG_EVOLVE",
+			Reason:        fmt.Sprintf("EXP3 在线自进化多头共识+%.2f · 主导掠食臂【%s】(%.0f%%) · 半凯利配仓 %.0f%%", score, armNames[bestArm], weights[bestArm]*100, kellyW*100),
+		}
+	}
+
+	if score <= shortThresh && price < ema45[n-1]*1.005 {
+		return types.Signal{
+			Action:       "SHORT",
+			TargetWeight: math.Min(0.80, kellyW*0.85),
+			Confidence:   math.Min(0.95, 0.74+math.Abs(score)*0.24),
+			StopLossPct:  math.Max(0.032, atrPct*2.7),
+			Regime:       "EXP3_SHORT_EVOLVE",
+			Reason:       fmt.Sprintf("EXP3 在线自进化空头共识 %.2f · 主导臂【%s】(%.0f%%) · 外汇/加密做空·股票现金护盾", score, armNames[bestArm], weights[bestArm]*100),
+		}
+	}
+
 	return types.Signal{
 		Action:       "HOLD",
-		TargetWeight: curWeight,
+		TargetWeight: 0,
 		Confidence:   0.64,
-		Regime:       regime,
-		Reason:       fmt.Sprintf("元学习[%s]巡航中 (得分 %.2f, Hurst=%.2f)", regime, score, hurst),
+		Regime:       "EXP3_CASH_SHIELD",
+		Reason:       fmt.Sprintf("EXP3 现金观望：主导臂【%s】(%.0f%%), 得分 %.2f", armNames[bestArm], weights[bestArm]*100, score),
 	}
 }

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QuantPulse 脉动量化 — Windows &amp; macOS 原生全市场智能量化交易终端</title>
-  <meta name="description" content="QuantPulse 脉动量化官方下载门户：支持免翻墙腾讯自选股/同花顺A股、美股、MT4/MT5外汇黄金与币安/OKX加密全托管交易，内置7大机构策略、5大市场专属频率定制脚本、12大可选AI大脑及零残留原地无感热更新。" />
+  <meta name="description" content="QuantPulse 脉动量化官方下载门户：支持免翻墙腾讯自选股/同花顺A股、美股、MT4/MT5外汇黄金与币安/OKX加密全托管双向交易，内置7大原创反机构超额掠食与EXP3自进化策略、5大市场专属频率定制脚本、12大可选AI大脑及零残留原地无感热更新。" />
   <style>
     :root {
       --bg: #f6f8fb;
@@ -130,7 +130,7 @@
     <div class="hero">
       <h1>全市场高性能本地量化交易终端<br/>Windows &amp; macOS 原生零臃肿架构</h1>
       <p class="lead">
-        纯 Go 高频核心 + 60fps Canvas K 线引擎，单文件轻量级原生桌面端。A 股腾讯自选股 / 同花顺国内免翻墙毫秒直连，同时覆盖美股、MT4 / MT5 外汇黄金与币安 / OKX 加密实盘，支持保守到激进 7 大机构策略、分市场定制频率脚本、可选 12 大主流 AI 决策，以及零残留原地无感热更新。
+        纯 Go 高频核心 + 60fps Canvas K 线引擎，单文件轻量级原生桌面端。A 股腾讯自选股 / 同花顺国内免翻墙毫秒直连，同时覆盖美股、MT4 / MT5 外汇黄金与币安 / OKX 加密双向实盘，内置 7 大原创反机构超额掠食与 EXP3 在线自进化策略、分市场定制频率脚本、可选 12 大主流 AI 决策，以及零残留原地无感热更新。
       </p>
 
       <div class="cta-box">
@@ -156,19 +156,19 @@
 
     <section>
       <h2 class="sec-title">核心硬核能力</h2>
-      <p class="sec-sub">为专业量化交易员与个人全托管资产打造，性能拉满且严守硬风控底线</p>
+      <p class="sec-sub">超越传统机构范式，充分发挥个人零冲击资本敏捷度与双向多空优势</p>
       <div class="grid-3">
         <div class="card">
-          <h3>免翻墙 A 股 + 全球多市场直连</h3>
+          <h3>免翻墙 A 股 + 全球多市场双向直连</h3>
           <p>腾讯自选股与同花顺/东财双路冗余严格锁定国内直连通道，无需代理即可拉取 L5 五档与前复权 K 线；无缝接入 MT4/MT5 EA、币安、OKX 与 Alpaca 美股。</p>
         </div>
         <div class="card">
-          <h3>7 大机构 Alpha 策略 · 保守到激进</h3>
-          <p>涵盖全天候风险平价、卡尔曼均值回归、双动量轮动、海龟增强 CTA、VWAP 订单流压缩爆发、趋势防爆网格，以及多策略元学习 + 半凯利复利旗舰引擎。</p>
+          <h3>7 大原创反机构掠食与自进化策略</h3>
+          <p>涵盖巨鲸暗盘熵减狙击、反扫损弹簧猎手、分形层流相变、免 Theta 凸性棘轮、踏空挤兑抢跑、零冲击双模态脉冲，以及 7 臂在线 EXP3 自进化掠食引擎。</p>
         </div>
         <div class="card">
           <h3>5 大市场专属最优频率脚本</h3>
-          <p>A 股 60m/日线规避 T+1 与印花税损耗；美股 15m 吃透 T+0 VWAP；外汇黄金与币圈 5m/15m 全天候挤压爆发。内置纯 Go JS 沙箱（120ms 防卡死）+ Python 3 支持。</p>
+          <p>A 股 60m/日线暗盘潜伏规避 T+1 损耗；美股 15m 抢跑踏空；外汇黄金与币圈 5m/15m 双向 SHORT 全天候收割。内置纯 Go JS 沙箱（120ms 防卡死）+ Python 3 支持。</p>
         </div>
         <div class="card">
           <h3>完全自主 7×24 托管 + 硬风控防火墙</h3>
@@ -282,8 +282,10 @@
         document.getElementById('primary-meta').textContent =
           `${primary.name} · 仅 ${fmtSize(primary.sizeBytes)} · SHA-256 ${primary.sha256.slice(0, 16)}...`;
         document.getElementById('primary-dl').href = primary.url;
-        if (primary.mirrorUrl) {
-          document.getElementById('primary-mirror').href = primary.mirrorUrl;
+        if (primary.driveViewUrl) {
+          document.getElementById('primary-mirror').href = primary.driveViewUrl;
+        } else if (mf.driveFolderUrl) {
+          document.getElementById('primary-mirror').href = mf.driveFolderUrl;
         }
       }
 
@@ -297,8 +299,8 @@
           <td class="mono">${fmtSize(pkg.sizeBytes)}</td>
           <td class="mono" style="font-size:11.5px; color:var(--muted);" title="${pkg.sha256}">${pkg.sha256.slice(0, 16)}…</td>
           <td style="white-space:nowrap;">
-            <a class="btn btn-primary" style="padding:5px 11px; font-size:12px;" href="${pkg.url}">GitHub 直链</a>
-            ${pkg.mirrorUrl ? `<a class="btn" style="padding:5px 10px; font-size:12px; margin-left:6px;" href="${pkg.mirrorUrl}" target="_blank" rel="noreferrer">云盘镜像</a>` : ''}
+            <a class="btn btn-primary" style="padding:5px 11px; font-size:12px;" href="${pkg.url}" target="_blank" rel="noreferrer">直接下载</a>
+            ${pkg.driveViewUrl ? `<a class="btn" style="padding:5px 10px; font-size:12px; margin-left:6px;" href="${pkg.driveViewUrl}" target="_blank" rel="noreferrer">云盘预览</a>` : ''}
           </td>
         `;
         tbody.appendChild(tr);

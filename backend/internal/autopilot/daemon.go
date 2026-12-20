@@ -349,8 +349,29 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	}
 
 	executed := false
+	allowShort := (bot.Market == types.MarketForex || bot.Market == types.MarketCrypto) && d.guardian.Config().AllowShortSelling
 	switch sig.Action {
 	case "BUY":
+		if curQty < -1e-8 {
+			coverQty := -curQty
+			if _, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+				ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
+				BrokerID:      bot.BrokerID,
+				Symbol:        bot.Symbol,
+				Market:        bot.Market,
+				Side:          types.SideBuy,
+				Type:          types.OrderMarket,
+				Quantity:      coverQty,
+				Price:         lastPrice,
+				StrategyID:    bot.StrategyID,
+				BotID:         bot.ID,
+				Reason:        "平空翻多: " + sig.Reason,
+				ReduceOnly:    true,
+			}); oerr == nil {
+				executed = true
+				curQty = 0
+			}
+		}
 		targetVal := budget * math.Min(0.95, math.Max(0.05, sig.TargetWeight))
 		deltaVal := targetVal - curQty*lastPrice
 		if deltaVal > budget*0.03 {
@@ -426,6 +447,86 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				})
 				if oerr == nil {
 					executed = true
+				}
+			}
+		} else if curQty < -1e-8 && sig.Action == "CLOSE" {
+			coverQty := -curQty
+			_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+				ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
+				BrokerID:      bot.BrokerID,
+				Symbol:        bot.Symbol,
+				Market:        bot.Market,
+				Side:          types.SideBuy,
+				Type:          types.OrderMarket,
+				Quantity:      coverQty,
+				Price:         lastPrice,
+				StrategyID:    bot.StrategyID,
+				BotID:         bot.ID,
+				Reason:        "平空回补: " + sig.Reason,
+				ReduceOnly:    true,
+			})
+			if oerr == nil {
+				executed = true
+			}
+		}
+	case "SHORT":
+		if curQty > 1e-8 {
+			_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+				ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
+				BrokerID:      bot.BrokerID,
+				Symbol:        bot.Symbol,
+				Market:        bot.Market,
+				Side:          types.SideSell,
+				Type:          types.OrderMarket,
+				Quantity:      curQty,
+				Price:         lastPrice,
+				StrategyID:    bot.StrategyID,
+				BotID:         bot.ID,
+				Reason:        "避险平多: " + sig.Reason,
+				ReduceOnly:    true,
+			})
+			if oerr == nil {
+				executed = true
+				curQty = 0
+			}
+		}
+		if allowShort {
+			targetW := math.Min(0.82, math.Max(0.05, math.Abs(sig.TargetWeight)))
+			curShortVal := math.Max(0, -curQty*lastPrice)
+			deltaVal := budget*targetW - curShortVal
+			if deltaVal > budget*0.03 && curShortVal+deltaVal <= budget*0.88 {
+				shortQty := math.Round((deltaVal/lastPrice)*10000) / 10000
+				if shortQty > 0 {
+					var sl, tp float64
+					if sig.StopLossPct > 0 {
+						sl = lastPrice * (1.0 + sig.StopLossPct)
+					}
+					if sig.TakeProfitPct > 0 {
+						tp = lastPrice * (1.0 - sig.TakeProfitPct)
+					}
+					aiSummary := ""
+					if aiDec != nil {
+						aiSummary = aiDec.Reasoning
+					}
+					_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+						ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
+						BrokerID:      bot.BrokerID,
+						Symbol:        bot.Symbol,
+						Market:        bot.Market,
+						Side:          types.SideSell,
+						Type:          types.OrderMarket,
+						Quantity:      shortQty,
+						Price:         lastPrice,
+						StopLoss:      sl,
+						TakeProfit:    tp,
+						StrategyID:    bot.StrategyID,
+						BotID:         bot.ID,
+						Reason:        "[双向做空] " + sig.Reason,
+						AISummary:     aiSummary,
+					})
+					if oerr == nil {
+						executed = true
+					}
 				}
 			}
 		}

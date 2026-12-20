@@ -21,11 +21,11 @@ interface Props {
 }
 
 const RISK_PRESETS = [
-  { label: '极度保守', val: 18, desc: '低波风平 · 回撤优先' },
-  { label: '稳健套利', val: 36, desc: '高胜率卡尔曼回归' },
-  { label: '均衡成长', val: 54, desc: '双动量攻守兼备' },
-  { label: '进取突破', val: 74, desc: 'CTA + VWAP 订单流' },
-  { label: '极速复利', val: 92, desc: '元学习 + 半凯利高弹' },
+  { label: '低熵潜伏', val: 20, desc: '巨鲸暗盘吸筹 · 零冲击低撤' },
+  { label: '反扫损猎手', val: 36, desc: '假破收回弹簧 · 强平逆向' },
+  { label: '分形相变', val: 52, desc: '零滞后 HMA · 抛物线先撤' },
+  { label: '凸性棘轮', val: 72, desc: '免 Theta 期权凸性 + 踏空抢跑' },
+  { label: 'EXP3 自进化', val: 90, desc: '零冲击双模态 + 7臂在线夺魁' },
 ];
 
 export const StrategyMatrix: React.FC<Props> = ({
@@ -41,7 +41,7 @@ export const StrategyMatrix: React.FC<Props> = ({
   const [symbol, setSymbol] = useState(activeSymbol || 'sh600519');
   const [interval, setInterval] = useState('1d');
   const [riskLevel, setRiskLevel] = useState(72);
-  const [selectedStrat, setSelectedStrat] = useState('meta_ensemble_kelly');
+  const [selectedStrat, setSelectedStrat] = useState('evo_bandit_alpha_predator');
   const [leaderboard, setLeaderboard] = useState<BacktestResult[]>([]);
   const [detail, setDetail] = useState<BacktestResult | null>(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
@@ -111,9 +111,9 @@ export const StrategyMatrix: React.FC<Props> = ({
       <div className="qp-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
           <div>
-            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>机构级 Alpha 策略矩阵 · 保守到激进自由调校</h2>
+            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>反机构超额掠食与在线自进化策略矩阵 · 零冲击成本超越传统机构</h2>
             <div className="qp-card-sub">
-              严格零前视偏差回测（次根开盘成交 + 真实滑点/印花税/A股T+1整手校验），实时对比全部 7 套顶级策略盈利能力
+              严格零前视偏差回测（次根开盘成交 + 滑点/印花税/A股T+1/外汇与加密双向做空），实时对比全部 7 套原创掠食引擎盈利能力
             </div>
           </div>
 
@@ -201,12 +201,12 @@ export const StrategyMatrix: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* All-7 Institutional Strategies Live Leaderboard */}
+      {/* All-7 Beyond-Institutional Predator Strategies Live Leaderboard */}
       <div className="qp-card">
         <div className="qp-card-header">
           <div>
-            <h3 className="qp-card-title">7 大内置顶级策略实战排行榜（按夏普比率降序 · {symbol} / {interval}）</h3>
-            <div className="qp-card-sub">点击任意策略查看精确买卖点 K 线图、水下回撤与样本外 Walk-Forward 稳健度</div>
+            <h3 className="qp-card-title">7 大原创反机构掠食策略实战排行榜（按夏普比率降序 · {symbol} / {interval}）</h3>
+            <div className="qp-card-sub">点击任意策略查看精确多空买卖点 K 线图、水下回撤与样本外 Walk-Forward 稳健度</div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>部署目标接口：</span>

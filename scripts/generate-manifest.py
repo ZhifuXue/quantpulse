@@ -47,16 +47,25 @@ for key, fname in pkg_specs.items():
     if not os.path.exists(fpath):
         continue
     gh_url = f"https://github.com/ZhifuXue/quantpulse/releases/download/v{VERSION}/{fname}"
-    entry = {
-        "name": fname,
-        "url": gh_url,
-        "sizeBytes": os.path.getsize(fpath),
-        "sha256": sha256_file(fpath),
-    }
     fid = drive_ids.get(fname)
     if fid:
-        entry["mirrorUrl"] = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
-        entry["driveViewUrl"] = f"https://drive.google.com/file/d/{fid}/view"
+        drive_dl = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+        entry = {
+            "name": fname,
+            "fileId": fid,
+            "url": drive_dl,
+            "driveViewUrl": f"https://drive.google.com/file/d/{fid}/view",
+            "mirrorUrl": gh_url,
+            "sizeBytes": os.path.getsize(fpath),
+            "sha256": sha256_file(fpath),
+        }
+    else:
+        entry = {
+            "name": fname,
+            "url": gh_url,
+            "sizeBytes": os.path.getsize(fpath),
+            "sha256": sha256_file(fpath),
+        }
     packages[key] = entry
 
 manifest = {
@@ -69,7 +78,7 @@ manifest = {
     "githubUrl": "https://github.com/ZhifuXue/quantpulse",
     "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
     "preserveUserData": True,
-    "notes": "QuantPulse 脉动量化正式版：内置腾讯自选股/同花顺免翻墙直连、MT4/MT5/币安/OKX/Alpaca接口、7大机构策略（保守到激进自由调节）、5大市场专属频率定制脚本、12大可选AI大脑，以及零残留原地无感热更新。",
+    "notes": "QuantPulse 脉动量化正式版：内置腾讯自选股/同花顺免翻墙直连、MT4/MT5/币安/OKX/Alpaca双向交易接口、7大原创反机构超额掠食与EXP3在线自进化策略、5大市场专属频率定制脚本（暴露hma/entropy/fractalDim/whaleFlow/skew）、12大可选AI大脑，以及零残留原地无感热更新。",
     "packages": packages,
 }
 

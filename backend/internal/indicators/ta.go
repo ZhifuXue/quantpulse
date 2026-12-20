@@ -576,3 +576,247 @@ func FractionalKelly(winProb, rewardRiskRatio, fraction float64) float64 {
 	}
 	return safeNum(sized)
 }
+
+// WMA computes the linearly weighted moving average with weights 1..period.
+func WMA(vals []float64, period int) []float64 {
+	n := len(vals)
+	out := make([]float64, n)
+	if n == 0 || period <= 0 {
+		return out
+	}
+	for i := 0; i < n; i++ {
+		start := i - period + 1
+		if start < 0 {
+			start = 0
+		}
+		var weightedSum, weightTotal float64
+		w := 1.0
+		for j := start; j <= i; j++ {
+			weightedSum += vals[j] * w
+			weightTotal += w
+			w += 1.0
+		}
+		if weightTotal > 0 {
+			out[i] = safeNum(weightedSum / weightTotal)
+		}
+	}
+	return out
+}
+
+// HMA computes the Zero-Lag Hull Moving Average.
+func HMA(vals []float64, period int) []float64 {
+	n := len(vals)
+	out := make([]float64, n)
+	if n == 0 || period <= 0 {
+		return out
+	}
+	halfP := period / 2
+	if halfP < 1 {
+		halfP = 1
+	}
+	sqrtP := int(math.Round(math.Sqrt(float64(period))))
+	if sqrtP < 1 {
+		sqrtP = 1
+	}
+	half := WMA(vals, halfP)
+	full := WMA(vals, period)
+	diff := make([]float64, n)
+	for i := 0; i < n; i++ {
+		diff[i] = 2.0*half[i] - full[i]
+	}
+	return WMA(diff, sqrtP)
+}
+
+// ShannonEntropy computes normalized 5-bin return Shannon entropy in [0, 1] over trailing window.
+func ShannonEntropy(vals []float64, window int) float64 {
+	if window < 8 {
+		window = 24
+	}
+	n := len(vals)
+	if n < 6 {
+		return 0.5
+	}
+	start := n - window
+	if start < 1 {
+		start = 1
+	}
+	rets := make([]float64, 0, n-start)
+	var sum float64
+	for i := start; i < n; i++ {
+		if vals[i-1] > 0 && vals[i] > 0 {
+			r := math.Log(vals[i] / vals[i-1])
+			rets = append(rets, r)
+			sum += r
+		}
+	}
+	m := len(rets)
+	if m < 4 {
+		return 0.5
+	}
+	mean := sum / float64(m)
+	var sq float64
+	for _, r := range rets {
+		d := r - mean
+		sq += d * d
+	}
+	sd := math.Sqrt(sq / float64(m))
+	if sd < 1e-10 {
+		return 0.2
+	}
+	var bins [5]int
+	for _, r := range rets {
+		z := (r - mean) / sd
+		switch {
+		case z < -1.0:
+			bins[0]++
+		case z < -0.35:
+			bins[1]++
+		case z <= 0.35:
+			bins[2]++
+		case z <= 1.0:
+			bins[3]++
+		default:
+			bins[4]++
+		}
+	}
+	var h float64
+	invM := 1.0 / float64(m)
+	for _, c := range bins {
+		if c > 0 {
+			p := float64(c) * invM
+			h -= p * math.Log(p)
+		}
+	}
+	norm := h / math.Log(5.0)
+	if norm < 0 {
+		norm = 0
+	}
+	if norm > 1 {
+		norm = 1
+	}
+	return safeNum(norm)
+}
+
+// SevcikFractalDim estimates path fractal dimension in [1.0, 2.0] over trailing window.
+// Values closer to 1.0 indicate laminar trending flow; closer to 2.0 indicate noisy chop.
+func SevcikFractalDim(vals []float64, window int) float64 {
+	if window < 8 {
+		window = 30
+	}
+	n := len(vals)
+	if n < 4 {
+		return 1.5
+	}
+	start := n - window
+	if start < 0 {
+		start = 0
+	}
+	seg := vals[start:]
+	m := len(seg)
+	if m < 3 {
+		return 1.5
+	}
+	vMin, vMax := seg[0], seg[0]
+	for _, v := range seg[1:] {
+		if v < vMin {
+			vMin = v
+		}
+		if v > vMax {
+			vMax = v
+		}
+	}
+	vRange := math.Max(vMax-vMin, 1e-10)
+	invM := 1.0 / float64(m-1)
+	var L float64
+	prevY := (seg[0] - vMin) / vRange
+	for j := 1; j < m; j++ {
+		curY := (seg[j] - vMin) / vRange
+		dy := curY - prevY
+		L += math.Sqrt(invM*invM + dy*dy)
+		prevY = curY
+	}
+	if L < 1.0 {
+		L = 1.0
+	}
+	d := 1.0 + math.Log(L)/math.Log(2.0*float64(m-1))
+	if d < 1.0 {
+		return 1.0
+	}
+	if d > 2.0 {
+		return 2.0
+	}
+	return safeNum(d)
+}
+
+// StealthWhaleFlow computes volume-weighted Close-Location-Value accumulation/distribution index in [-1, +1].
+func StealthWhaleFlow(bars []types.Bar, window int) float64 {
+	n := len(bars)
+	if n == 0 {
+		return 0
+	}
+	if window <= 0 {
+		window = 16
+	}
+	start := n - window
+	if start < 0 {
+		start = 0
+	}
+	var num, den float64
+	for j := start; j < n; j++ {
+		b := bars[j]
+		rng := math.Max(b.High-b.Low, 1e-9)
+		clv := ((b.Close - b.Low) - (b.High - b.Close)) / rng
+		v := b.Volume
+		if v <= 0 {
+			v = 1.0
+		}
+		num += clv * v
+		den += v
+	}
+	if den <= 0 {
+		return 0
+	}
+	res := num / den
+	if res < -1.0 {
+		return -1.0
+	}
+	if res > 1.0 {
+		return 1.0
+	}
+	return safeNum(res)
+}
+
+// SemivarianceSkew computes upside-to-downside root-semivariance convexity ratio clamped to [0.1, 5.0].
+func SemivarianceSkew(vals []float64, window int) float64 {
+	if window < 5 {
+		window = 20
+	}
+	n := len(vals)
+	if n < 3 {
+		return 1.0
+	}
+	start := n - window
+	if start < 1 {
+		start = 1
+	}
+	var upSq, dnSq float64
+	for i := start; i < n; i++ {
+		if vals[i-1] > 0 && vals[i] > 0 {
+			r := math.Log(vals[i] / vals[i-1])
+			if r > 0 {
+				upSq += r * r
+			} else if r < 0 {
+				dnSq += r * r
+			}
+		}
+	}
+	ratio := math.Sqrt((upSq + 1e-9) / (dnSq + 1e-9))
+	if ratio < 0.1 {
+		return 0.1
+	}
+	if ratio > 5.0 {
+		return 5.0
+	}
+	return safeNum(ratio)
+}
+

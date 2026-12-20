@@ -45,7 +45,7 @@ export const CommandCenter: React.FC<Props> = ({
   onJumpTab,
 }) => {
   const [quickSym, setQuickSym] = useState('sh600519');
-  const [quickStrat, setQuickStrat] = useState('meta_ensemble_kelly');
+  const [quickStrat, setQuickStrat] = useState('evo_bandit_alpha_predator');
   const [quickBroker, setQuickBroker] = useState('paper');
   const [quickCash, setQuickCash] = useState(200000);
   const [creating, setCreating] = useState(false);

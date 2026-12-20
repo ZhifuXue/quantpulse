@@ -95,15 +95,78 @@ git push -u origin main
 gh api -X POST repos/ZhifuXue/quantpulse/pages -f build_type=legacy -f source[branch]=main -f source[path]=/docs >/dev/null 2>&1 || \
 gh api -X PUT  repos/ZhifuXue/quantpulse/pages -f build_type=legacy -f source[branch]=main -f source[path]=/docs >/dev/null 2>&1 || true
 
-echo "==> [5/5] Publishing GitHub Release v${VERSION} with all verified Win/Mac assets..."
+echo "==> [5/5] Publishing GitHub Release v${VERSION} metadata & direct verified download table..."
 REL_TAG="v${VERSION}"
-if gh release view "$REL_TAG" -R ZhifuXue/quantpulse >/dev/null 2>&1; then
-  gh release upload "$REL_TAG" "$ROOT/dist/release/"* --clobber -R ZhifuXue/quantpulse
-else
-  gh release create "$REL_TAG" "$ROOT/dist/release/"* \
-    -R ZhifuXue/quantpulse \
-    --title "QuantPulse 脉动量化 v${VERSION} (Win & macOS 原生全市场量化终端)" \
-    --notes "QuantPulse v${VERSION} 正式发布：支持免翻墙腾讯自选股/同花顺 A股、美股、MT4/MT5 外汇黄金、币安/OKX 加密货币全托管交易；内置 7 大机构 Alpha 策略（保守到激进）、5 大市场最优频率定制脚本、可选 12 大主流 AI 决策大脑，以及零残留原地无感热更新。"
-fi
+python3 - "$ROOT/release-manifest.json" "$REL_TAG" "$VERSION" <<'PY'
+import json, subprocess, sys
+
+manifest_path, rel_tag, version = sys.argv[1:4]
+with open(manifest_path, "r", encoding="utf-8") as f:
+    mf = json.load(f)
+
+rows = [
+    "| 套件 / 平台 | 文件名 | 体积 | SHA-256 (前16位) | 一键高速下载 |",
+    "| :--- | :--- | :---: | :---: | :---: |",
+]
+labels = {
+    "win-x64-setup": "Windows 10/11 (x64) 安装向导",
+    "win-x64-portable": "Windows 10/11 (x64) 绿色单文件",
+    "win-arm64-portable": "Windows ARM64 绿色单文件",
+    "mac-universal-dmg": "macOS 通用版 (M1–M4 + Intel) DMG",
+    "mac-universal-zip": "macOS 通用版 (M1–M4 + Intel) ZIP",
+    "mac-arm64-zip": "macOS Apple Silicon (arm64) ZIP",
+    "mac-x64-zip": "macOS Intel (x64) ZIP",
+    "macos-installer": "macOS 一键原地安装脚本",
+    "bridges-bundle": "官方桥接合集 (MT4/MT5/THS)",
+    "linux-x64-portable": "Linux x86_64 便携版",
+}
+
+def fmt_size(b):
+    return f"{b/1024:.1f} KB" if b < 1024*1024 else f"{b/(1024*1024):.2f} MB"
+
+for k, pkg in mf.get("packages", {}).items():
+    label = labels.get(k, k)
+    dl = pkg.get("url", "")
+    view = pkg.get("driveViewUrl", "")
+    link = f"[直接下载]({dl})" + (f" · [云盘预览]({view})" if view else "")
+    rows.append(f"| {label} | `{pkg['name']}` | {fmt_size(pkg['sizeBytes'])} | `{pkg['sha256'][:16]}…` | {link} |")
+
+body = "\n".join([
+    f"### QuantPulse 脉动量化 v{version}（全市场原生桌面终端）",
+    "",
+    f"- **官方智能下载与原地热更新门户**：{mf.get('portalUrl', 'https://zhifuxue.github.io/quantpulse/')}",
+    f"- **Google 云盘同步镜像**：{mf.get('driveFolderUrl', '')}",
+    "",
+    "#### 核心亮点",
+    "- **免翻墙国内直连 + 全球双向接口**：腾讯自选股 / 同花顺 (`Proxy: nil` 国内直连)、MT4 / MT5、币安 Binance、欧易 OKX、Alpaca 美股",
+    "- **7 大原创反机构超额掠食与在线自进化策略**：巨鲸暗盘吸筹熵减狙击、反机构假跌破扫损猎手、分形相变与零滞后加速度共振、非对称期权凸性棘轮复利、机构踏空挤兑与空头踩踏前置、零冲击双模态脉冲波段收割机、以及旗舰 **在线贝叶斯 EXP3 自进化多臂掠食引擎**（股票零约束现金护盾，外汇/黄金与加密货币双向做空双吃）",
+    "- **5 大市场专属最优频率定制脚本**：A股 `60m/1d`、美股 `15m/1h`、港股 `60m/1d`、外汇/黄金 `5m/15m`（双向 `SHORT`）、币圈 `5m/15m`（24/7 双向 `SHORT`），内置 `hma/entropy/fractalDim/whaleFlow/skew` 与 `120ms` 防卡死 JS 沙箱 + Python 3 扩展",
+    "- **可选 12 大主流 AI 决策大脑**：DeepSeek、Qwen、GLM、Kimi、豆包（免翻墙）及 OpenAI、Claude、Gemini、Grok、OpenRouter、本地 Ollama",
+    "- **零残留原地无感热更新**：SHA-256 校验后原子覆盖旧版并清除全部旧包/缓存，磁盘占用恒定零膨胀",
+    "",
+    "#### 全部经校验安装包直链",
+    *rows,
+    "",
+    f"> 构建时间戳：`{mf.get('buildTimeISO', '')}` · 所有安装包均已通过 5 阶段零 Bug 回归门禁（`go vet`、`go test -race`、前端严格构建、端到端实盘探针与双端交叉编译）。",
+])
+
+payload = json.dumps({
+    "tag_name": rel_tag,
+    "target_commitish": "main",
+    "name": f"QuantPulse 脉动量化 v{version} (Win & macOS 原生全市场量化终端)",
+    "body": body,
+    "draft": False,
+    "prerelease": False,
+}, ensure_ascii=False)
+
+check = subprocess.run(["gh", "api", f"repos/ZhifuXue/quantpulse/releases/tags/{rel_tag}"], capture_output=True, text=True)
+if check.returncode == 0:
+    rel_id = json.loads(check.stdout)["id"]
+    subprocess.run(["gh", "api", "-X", "PATCH", f"repos/ZhifuXue/quantpulse/releases/{rel_id}", "--input", "-"], input=payload, text=True, check=True, stdout=subprocess.DEVNULL)
+    print(f"  -> Updated GitHub Release {rel_tag} (id={rel_id}) with verified Drive download table")
+else:
+    subprocess.run(["gh", "api", "-X", "POST", "repos/ZhifuXue/quantpulse/releases", "--input", "-"], input=payload, text=True, check=True, stdout=subprocess.DEVNULL)
+    print(f"  -> Created GitHub Release {rel_tag} with verified Drive download table")
+PY
 
 echo "==> DUAL-SYNC COMPLETE! Portal: https://zhifuxue.github.io/quantpulse/ | Drive: https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}"

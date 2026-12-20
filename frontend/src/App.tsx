@@ -37,8 +37,8 @@ const NAV_ITEMS: { key: TabKey; label: string; title: string; icon: React.ReactN
   },
   {
     key: 'strategies',
-    label: '顶级策略矩阵',
-    title: '机构 Alpha 策略矩阵 · 保守到激进',
+    label: '反机构策略矩阵',
+    title: '反机构超额掠食策略矩阵 · 保守到激进',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <polygon points="12 2 2 7 12 12 22 7 12 2" />

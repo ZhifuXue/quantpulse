@@ -133,6 +133,22 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 			idx := len(est) - 1
 			return map[string]any{"estimate": est[idx], "zscore": z[idx]}
 		})
+		_ = taObj.Set("hma", func(p int) float64 {
+			v := indicators.HMA(closes, p)
+			return v[len(v)-1]
+		})
+		_ = taObj.Set("entropy", func(p int) float64 {
+			return indicators.ShannonEntropy(closes, p)
+		})
+		_ = taObj.Set("fractalDim", func(p int) float64 {
+			return indicators.SevcikFractalDim(closes, p)
+		})
+		_ = taObj.Set("whaleFlow", func(p int) float64 {
+			return indicators.StealthWhaleFlow(window, p)
+		})
+		_ = taObj.Set("skew", func(p int) float64 {
+			return indicators.SemivarianceSkew(closes, p)
+		})
 		_ = ctxObj.Set("ta", taObj)
 
 		resVal, err := fn(goja.Undefined(), ctxObj)
@@ -146,7 +162,7 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 
 		obj := resVal.ToObject(vm)
 		action := strings.ToUpper(strings.TrimSpace(getStr(obj, "action", "HOLD")))
-		if action != "BUY" && action != "SELL" && action != "CLOSE" {
+		if action != "BUY" && action != "SELL" && action != "CLOSE" && action != "SHORT" {
 			action = "HOLD"
 		}
 		weight := getFloat(obj, "weight", 0.5)

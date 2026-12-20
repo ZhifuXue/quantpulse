@@ -114,6 +114,7 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 	// Split point for out-of-sample (last 35% of history) walk-forward consistency metric
 	oosSplitIdx := int(float64(n) * 0.65)
 	oosStartEquity := initCap
+	allowShort := req.Market == types.MarketForex || req.Market == types.MarketCrypto
 
 	for i := 0; i < n; i++ {
 		b := bars[i]
@@ -155,6 +156,52 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 					Side:      "SELL",
 					Price:     round4(fillPx),
 					Quantity:  round4(qty),
+					Fee:       round4(fee),
+					PnL:       round4(pnl),
+					ReturnPct: round4(retPct),
+					Reason:    reason,
+				})
+				qty = 0
+				avgCost = 0
+				stopLossPrice = 0
+				takeProfitPrice = 0
+			}
+		} else if qty < -1e-6 {
+			shortQty := -qty
+			hitSL := stopLossPrice > 0 && b.High >= stopLossPrice
+			hitTP := takeProfitPrice > 0 && b.Low <= takeProfitPrice
+			if hitSL || hitTP {
+				exitPx := stopLossPrice
+				reason := "空头触发保护性止损"
+				if !hitSL && hitTP {
+					exitPx = takeProfitPrice
+					reason = "空头触发目标止盈"
+				}
+				fillPx := exitPx * (1.0 + slipBps/10000.0)
+				notional := shortQty * fillPx
+				fee := risk.EstimateFee(req.Market, types.SideBuy, notional)
+				pnl := (avgCost-fillPx)*shortQty - fee
+				retPct := 0.0
+				if avgCost > 0 {
+					retPct = (avgCost - fillPx) / avgCost * 100.0
+				}
+				cash -= notional + fee
+				if pnl >= 0 {
+					grossProfit += pnl
+					winCount++
+					sumWinPct += retPct
+				} else {
+					grossLoss += -pnl
+					lossCount++
+					sumLossPct += retPct
+				}
+				trades = append(trades, TradeMarker{
+					Index:     i,
+					Timestamp: b.Timestamp,
+					TimeStr:   b.TimeStr,
+					Side:      "BUY",
+					Price:     round4(fillPx),
+					Quantity:  round4(shortQty),
 					Fee:       round4(fee),
 					PnL:       round4(pnl),
 					ReturnPct: round4(retPct),
@@ -214,6 +261,44 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 
 			switch sig.Action {
 			case "BUY":
+				if qty < -1e-6 {
+					shortQty := -qty
+					fillPx := nextOpen * (1.0 + slipBps/10000.0)
+					notional := shortQty * fillPx
+					fee := risk.EstimateFee(req.Market, types.SideBuy, notional)
+					pnl := (avgCost-fillPx)*shortQty - fee
+					retPct := 0.0
+					if avgCost > 0 {
+						retPct = (avgCost - fillPx) / avgCost * 100.0
+					}
+					cash -= notional + fee
+					if pnl >= 0 {
+						grossProfit += pnl
+						winCount++
+						sumWinPct += retPct
+					} else {
+						grossLoss += -pnl
+						lossCount++
+						sumLossPct += retPct
+					}
+					trades = append(trades, TradeMarker{
+						Index:     i + 1,
+						Timestamp: nextBar.Timestamp,
+						TimeStr:   nextBar.TimeStr,
+						Side:      "BUY",
+						Price:     round4(fillPx),
+						Quantity:  round4(shortQty),
+						Fee:       round4(fee),
+						PnL:       round4(pnl),
+						ReturnPct: round4(retPct),
+						Reason:    "平空翻多: " + sig.Reason,
+					})
+					qty = 0
+					avgCost = 0
+					stopLossPrice = 0
+					takeProfitPrice = 0
+					equity = cash
+				}
 				targetW := math.Min(0.96, math.Max(0.05, sig.TargetWeight))
 				targetVal := equity * targetW
 				deltaVal := targetVal - qty*nextOpen
@@ -306,6 +391,152 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 							ReturnPct: round4(retPct),
 							Reason:    sig.Reason,
 						})
+					}
+				} else if qty < -1e-6 && sig.Action == "CLOSE" {
+					shortQty := -qty
+					fillPx := nextOpen * (1.0 + slipBps/10000.0)
+					notional := shortQty * fillPx
+					fee := risk.EstimateFee(req.Market, types.SideBuy, notional)
+					pnl := (avgCost-fillPx)*shortQty - fee
+					retPct := 0.0
+					if avgCost > 0 {
+						retPct = (avgCost - fillPx) / avgCost * 100.0
+					}
+					cash -= notional + fee
+					if pnl >= 0 {
+						grossProfit += pnl
+						winCount++
+						sumWinPct += retPct
+					} else {
+						grossLoss += -pnl
+						lossCount++
+						sumLossPct += retPct
+					}
+					trades = append(trades, TradeMarker{
+						Index:     i + 1,
+						Timestamp: nextBar.Timestamp,
+						TimeStr:   nextBar.TimeStr,
+						Side:      "BUY",
+						Price:     round4(fillPx),
+						Quantity:  round4(shortQty),
+						Fee:       round4(fee),
+						PnL:       round4(pnl),
+						ReturnPct: round4(retPct),
+						Reason:    "平空回补: " + sig.Reason,
+					})
+					qty = 0
+					avgCost = 0
+					stopLossPrice = 0
+					takeProfitPrice = 0
+				}
+
+			case "SHORT":
+				canSellNext := req.Market != types.MarketCNStock || (i+1) > lastBuyBar
+				if !allowShort {
+					if qty > 1e-6 && canSellNext {
+						fillPx := nextOpen * (1.0 - slipBps/10000.0)
+						notional := qty * fillPx
+						fee := risk.EstimateFee(req.Market, types.SideSell, notional)
+						pnl := (fillPx-avgCost)*qty - fee
+						retPct := 0.0
+						if avgCost > 0 {
+							retPct = (fillPx - avgCost) / avgCost * 100.0
+						}
+						cash += notional - fee
+						if pnl >= 0 {
+							grossProfit += pnl
+							winCount++
+							sumWinPct += retPct
+						} else {
+							grossLoss += -pnl
+							lossCount++
+							sumLossPct += retPct
+						}
+						trades = append(trades, TradeMarker{
+							Index:     i + 1,
+							Timestamp: nextBar.Timestamp,
+							TimeStr:   nextBar.TimeStr,
+							Side:      "SELL",
+							Price:     round4(fillPx),
+							Quantity:  round4(qty),
+							Fee:       round4(fee),
+							PnL:       round4(pnl),
+							ReturnPct: round4(retPct),
+							Reason:    "零约束现金护盾避险: " + sig.Reason,
+						})
+						qty = 0
+						avgCost = 0
+						stopLossPrice = 0
+						takeProfitPrice = 0
+					}
+				} else {
+					if qty > 1e-6 {
+						fillPx := nextOpen * (1.0 - slipBps/10000.0)
+						notional := qty * fillPx
+						fee := risk.EstimateFee(req.Market, types.SideSell, notional)
+						pnl := (fillPx-avgCost)*qty - fee
+						retPct := 0.0
+						if avgCost > 0 {
+							retPct = (fillPx - avgCost) / avgCost * 100.0
+						}
+						cash += notional - fee
+						if pnl >= 0 {
+							grossProfit += pnl
+							winCount++
+							sumWinPct += retPct
+						} else {
+							grossLoss += -pnl
+							lossCount++
+							sumLossPct += retPct
+						}
+						trades = append(trades, TradeMarker{
+							Index:     i + 1,
+							Timestamp: nextBar.Timestamp,
+							TimeStr:   nextBar.TimeStr,
+							Side:      "SELL",
+							Price:     round4(fillPx),
+							Quantity:  round4(qty),
+							Fee:       round4(fee),
+							PnL:       round4(pnl),
+							ReturnPct: round4(retPct),
+							Reason:    "平多反空: " + sig.Reason,
+						})
+						qty = 0
+						avgCost = 0
+						stopLossPrice = 0
+						takeProfitPrice = 0
+						equity = cash
+					}
+					targetW := math.Min(0.82, math.Max(0.05, math.Abs(sig.TargetWeight)))
+					curShortVal := math.Max(0, -qty*nextOpen)
+					deltaVal := equity*targetW - curShortVal
+					if deltaVal > equity*0.04 && curShortVal+deltaVal <= equity*0.88 && equity > 100 {
+						fillPx := nextOpen * (1.0 - slipBps/10000.0)
+						shortQty := deltaVal / fillPx
+						if shortQty > 1e-6 {
+							notional := shortQty * fillPx
+							fee := risk.EstimateFee(req.Market, types.SideSell, notional)
+							prevShort := -qty
+							avgCost = (prevShort*avgCost + notional) / (prevShort + shortQty)
+							qty -= shortQty
+							cash += notional - fee
+							if sig.StopLossPct > 0 {
+								stopLossPrice = fillPx * (1.0 + sig.StopLossPct)
+							}
+							if sig.TakeProfitPct > 0 {
+								takeProfitPrice = fillPx * (1.0 - sig.TakeProfitPct)
+							}
+							trades = append(trades, TradeMarker{
+								Index:     i + 1,
+								Timestamp: nextBar.Timestamp,
+								TimeStr:   nextBar.TimeStr,
+								Side:      "SELL",
+								Price:     round4(fillPx),
+								Quantity:  round4(shortQty),
+								Fee:       round4(fee),
+								Reason:    "[双向做空] " + sig.Reason,
+							})
+						}
 					}
 				}
 			}

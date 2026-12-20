@@ -240,14 +240,17 @@ export const ScriptStudio: React.FC<Props> = ({
           </div>
 
           <div style={{ marginTop: 14, padding: 10, borderRadius: 8, background: 'var(--bg-subtle)', fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            <div style={{ fontWeight: 650, marginBottom: 6 }}>内置零延迟 TA 函数 (`ctx.ta.*`)</div>
+            <div style={{ fontWeight: 650, marginBottom: 6 }}>内置反机构 TA 函数 (`ctx.ta.*`)</div>
             <div className="mono" style={{ lineHeight: 1.7, fontSize: 11 }}>
-              ema(p) · sma(p) · rsi(p)<br />
-              atr(p) · vwap(p) · adx(p)<br />
-              zscore(p) · hurst(p) · er(p)<br />
+              hma(p) · entropy(p) · fractalDim(p)<br />
+              whaleFlow(p) · skew(p)<br />
+              ema(p) · sma(p) · rsi(p) · atr(p)<br />
+              vwap(p) · adx(p) · zscore(p)<br />
+              hurst(p) · er(p)<br />
               kalman() → {'{estimate, zscore}'}<br />
               supertrend(p,m) → {'{line, dir}'}<br />
-              bollinger(p,m) → {'{upper,mid,lower}'}
+              bollinger(p,m) → {'{upper,mid,lower}'}<br />
+              action: BUY | SELL | CLOSE | SHORT
             </div>
           </div>
         </div>

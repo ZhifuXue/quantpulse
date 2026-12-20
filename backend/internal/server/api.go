@@ -1006,8 +1006,17 @@ func (s *Server) handleAITest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	bars, _, _ := s.Router.GetKlines(ctx, req.Symbol, "1d", 80, "")
 	q, _ := s.Router.GetQuote(ctx, req.Symbol, "")
-	builtin, _ := strategy.FindBuiltin("meta_ensemble_kelly")
-	qSig := builtin.Eval(bars, 70, 0)
+	builtin, ok := strategy.FindBuiltin("evo_bandit_alpha_predator")
+	if !ok {
+		metas := strategy.ListBuiltinMeta()
+		if len(metas) > 0 {
+			builtin, _ = strategy.FindBuiltin(metas[0].ID)
+		}
+	}
+	var qSig types.Signal
+	if builtin != nil {
+		qSig = builtin.Eval(bars, 70, 0)
+	}
 	acct, _ := s.Brokers.Paper.GetAccount(ctx)
 
 	dec, err := s.Brain.Evaluate(ctx, ai.DecisionInput{

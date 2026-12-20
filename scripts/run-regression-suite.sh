@@ -92,7 +92,7 @@ assert st == 422 and sell_t1["risk"]["rejectCode"] == "RISK_T_PLUS_1", f"expecte
 print("  [PASS] Paper order execution + A-share T+1 Guardian enforcement verified!")
 
 # Test Bot Lifecycle + Emergency Kill-Switch
-st, bot = req("/api/bots", "POST", {"symbol": "BTCUSDT", "brokerId": "paper", "strategyId": "meta_ensemble_kelly", "autoStart": False})
+st, bot = req("/api/bots", "POST", {"symbol": "BTCUSDT", "brokerId": "paper", "strategyId": "evo_bandit_alpha_predator", "autoStart": False})
 assert st == 200 and bot["ok"] and bot["bot"]["interval"] == "5m" and bot["bot"]["pollIntervalSec"] == 5, f"Crypto cadence mismatch: {bot}"
 st, ks = req("/api/risk/kill-switch", "POST", {"active": True})
 assert st == 200 and ks["risk"]["killSwitchActive"] is True
