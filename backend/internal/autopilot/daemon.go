@@ -276,7 +276,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	if bot.BrokerID == "tencent" || bot.BrokerID == "ths" || bot.BrokerID == "binance" || bot.BrokerID == "okx" {
 		preferredSrc = bot.BrokerID
 	}
-	bars, _, err := d.router.GetKlines(ctx, bot.Symbol, bot.Interval, 200, preferredSrc)
+	bars, _, err := d.router.GetKlines(ctx, bot.Symbol, bot.Interval, 240, preferredSrc)
 	if err != nil || len(bars) < 25 {
 		d.recordBotErr(botID, fmt.Sprintf("行情拉取不足: %v", err))
 		return bot, err
@@ -303,11 +303,102 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		return bot, err
 	}
 	var curQty float64
+	var availQty float64
 	if positions, perr := ad.GetPositions(ctx); perr == nil {
 		for _, p := range positions {
 			if strings.EqualFold(p.Symbol, bot.Symbol) {
 				curQty = p.Quantity
+				availQty = p.AvailableQty
+				if availQty <= 0 && bot.Market != types.MarketCNStock {
+					availQty = math.Abs(p.Quantity)
+				}
 				break
+			}
+		}
+	}
+
+	// Enforce live intra-poll TrailingStopPrice ratchet protection BEFORE strategy evaluation
+	nextTrailingStop := bot.TrailingStopPrice
+	if math.Abs(curQty) <= 1e-8 {
+		nextTrailingStop = 0
+	} else if nextTrailingStop > 0 {
+		if curQty > 1e-8 && lastPrice <= nextTrailingStop {
+			sellQty := curQty
+			if bot.Market == types.MarketCNStock {
+				sellQty = math.Min(curQty, availQty)
+			}
+			if sellQty > 1e-8 {
+				_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+					ClientOrderID: fmt.Sprintf("qp_ts_%d", time.Now().UnixNano()),
+					BrokerID:      bot.BrokerID,
+					Symbol:        bot.Symbol,
+					Market:        bot.Market,
+					Side:          types.SideSell,
+					Type:          types.OrderMarket,
+					Quantity:      sellQty,
+					Price:         lastPrice,
+					StrategyID:    bot.StrategyID,
+					BotID:         bot.ID,
+					Reason:        fmt.Sprintf("动态棘轮移动止损触发 (现价 %.4f <= 保护线 %.4f)", lastPrice, nextTrailingStop),
+					ReduceOnly:    true,
+				})
+				if oerr == nil {
+					now := time.Now().UTC().Unix()
+					d.mu.Lock()
+					if cur, exists := d.bots[botID]; exists {
+						cur.CyclesRun++
+						cur.TradesExecuted++
+						cur.LastRunAt = now
+						cur.LastPrice = lastPrice
+						cur.TrailingStopPrice = 0
+						cur.LastSignal = "CLOSE"
+						cur.LastReason = fmt.Sprintf("动态棘轮保护线触发平仓 (%.4f <= %.4f)", lastPrice, nextTrailingStop)
+						cur.LastError = ""
+						bot = *cur
+					}
+					d.mu.Unlock()
+					d.persistBots()
+					if d.onEvent != nil {
+						d.onEvent("bots", d.ListBots())
+					}
+					return bot, nil
+				}
+			}
+		} else if curQty < -1e-8 && lastPrice >= nextTrailingStop {
+			_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+				ClientOrderID: fmt.Sprintf("qp_ts_%d", time.Now().UnixNano()),
+				BrokerID:      bot.BrokerID,
+				Symbol:        bot.Symbol,
+				Market:        bot.Market,
+				Side:          types.SideBuy,
+				Type:          types.OrderMarket,
+				Quantity:      -curQty,
+				Price:         lastPrice,
+				StrategyID:    bot.StrategyID,
+				BotID:         bot.ID,
+				Reason:        fmt.Sprintf("空头动态棘轮止损触发 (现价 %.4f >= 保护线 %.4f)", lastPrice, nextTrailingStop),
+				ReduceOnly:    true,
+			})
+			if oerr == nil {
+				now := time.Now().UTC().Unix()
+				d.mu.Lock()
+				if cur, exists := d.bots[botID]; exists {
+					cur.CyclesRun++
+					cur.TradesExecuted++
+					cur.LastRunAt = now
+					cur.LastPrice = lastPrice
+					cur.TrailingStopPrice = 0
+					cur.LastSignal = "CLOSE"
+					cur.LastReason = fmt.Sprintf("空头动态棘轮保护线触发平空 (%.4f >= %.4f)", lastPrice, nextTrailingStop)
+					cur.LastError = ""
+					bot = *cur
+				}
+				d.mu.Unlock()
+				d.persistBots()
+				if d.onEvent != nil {
+					d.onEvent("bots", d.ListBots())
+				}
+				return bot, nil
 			}
 		}
 	}
@@ -347,6 +438,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		aiDec = &dec
 		sig = d.brain.FuseSignal(sig, dec)
 	}
+	sig = strategy.ApplyExtremeRiskGovernor(sig, bot.RiskLevel, curWeight, acct.DrawdownPct)
 
 	executed := false
 	allowShort := (bot.Market == types.MarketForex || bot.Market == types.MarketCrypto) && d.guardian.Config().AllowShortSelling
@@ -370,6 +462,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			}); oerr == nil {
 				executed = true
 				curQty = 0
+				nextTrailingStop = 0
 			}
 		}
 		targetVal := budget * math.Min(0.95, math.Max(0.05, sig.TargetWeight))
@@ -413,7 +506,15 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				})
 				if oerr == nil {
 					executed = true
+					if sl > nextTrailingStop {
+						nextTrailingStop = sl
+					}
 				}
+			}
+		} else if curQty > 1e-8 && sig.StopLossPct > 0 {
+			candSL := lastPrice * (1.0 - sig.StopLossPct)
+			if candSL > nextTrailingStop {
+				nextTrailingStop = candSL
 			}
 		}
 	case "CLOSE", "SELL":
@@ -447,6 +548,9 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				})
 				if oerr == nil {
 					executed = true
+					if sig.Action == "CLOSE" || sellQty >= curQty-1e-6 {
+						nextTrailingStop = 0
+					}
 				}
 			}
 		} else if curQty < -1e-8 && sig.Action == "CLOSE" {
@@ -467,6 +571,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			})
 			if oerr == nil {
 				executed = true
+				nextTrailingStop = 0
 			}
 		}
 	case "SHORT":
@@ -488,6 +593,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			if oerr == nil {
 				executed = true
 				curQty = 0
+				nextTrailingStop = 0
 			}
 		}
 		if allowShort {
@@ -526,7 +632,29 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					})
 					if oerr == nil {
 						executed = true
+						if sl > 0 && (nextTrailingStop == 0 || sl < nextTrailingStop) {
+							nextTrailingStop = sl
+						}
 					}
+				}
+			} else if curQty < -1e-8 && sig.StopLossPct > 0 {
+				candSL := lastPrice * (1.0 + sig.StopLossPct)
+				if nextTrailingStop == 0 || candSL < nextTrailingStop {
+					nextTrailingStop = candSL
+				}
+			}
+		}
+	case "HOLD":
+		if sig.StopLossPct > 0 {
+			if curQty > 1e-8 {
+				candSL := lastPrice * (1.0 - sig.StopLossPct)
+				if candSL > nextTrailingStop {
+					nextTrailingStop = candSL
+				}
+			} else if curQty < -1e-8 {
+				candSL := lastPrice * (1.0 + sig.StopLossPct)
+				if nextTrailingStop == 0 || candSL < nextTrailingStop {
+					nextTrailingStop = candSL
 				}
 			}
 		}
@@ -538,6 +666,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		cur.CyclesRun++
 		cur.LastRunAt = now
 		cur.LastPrice = lastPrice
+		cur.TrailingStopPrice = nextTrailingStop
 		cur.LastSignal = sig.Action
 		cur.LastReason = sig.Reason
 		cur.LastAIDecision = aiDec

@@ -59,7 +59,8 @@ assert st == 200 and health["ok"], f"health failed: {health}"
 st, boot = req("/api/bootstrap")
 assert st == 200 and len(boot["strategies"]) == 7, "expected 7 strategies"
 assert len(boot["marketPresets"]) == 5, "expected 5 market frequency presets"
-assert len(boot["scripts"]) >= 7, "expected 7+ tailored scripts (6 JS + 1 Python)"
+assert len(boot["scripts"]) >= 8, "expected 8+ tailored scripts (7 JS + 1 Python)"
+assert any(s["id"] == "tpl_aggressive_extreme_alpha" for s in boot["scripts"]), "missing tpl_aggressive_extreme_alpha"
 assert len(boot["brokers"]) >= 8, "expected 8 brokers"
 assert boot["updater"]["updateCacheBytes"] == 0, "update cache must start at 0 B"
 
@@ -84,13 +85,25 @@ st, bt = req("/api/backtest", "POST", {"symbol": "sh600519", "interval": "60m", 
 assert st == 200 and bt["ok"] and bt["result"]["barsAnalyzed"] >= 30, f"custom script backtest failed: {bt}"
 print(f"  [PASS] Market-tailored CN T+1 60m script backtest OK ({bt['result']['barsAnalyzed']} bars)")
 
-# Test Multi-Batch Real-Data Backtest (sh601318 1d, 3 chronological batches)
-st, mb = req("/api/backtest/multi-batch", "POST", {"symbol": "sh601318", "interval": "1d", "strategyId": "custom:tpl_cn_ashare_t1_60m", "limit": 640, "riskLevel": 55})
+# Test 10-Batch + 5-Extreme-Regime Deep Real-Data Backtest (sh601318 1d, limit=2400)
+st, mb = req("/api/backtest/multi-batch", "POST", {"symbol": "sh601318", "interval": "1d", "strategyId": "custom:tpl_cn_ashare_t1_60m", "limit": 2400, "riskLevel": 55})
 assert st == 200 and mb["ok"], f"multi-batch backtest failed: {mb}"
 mrep = mb["report"]
-assert len(mrep["batches"]) == 3, f"expected 3 batches, got {len(mrep['batches'])}"
+assert mrep["totalBars"] >= 1500, f"expected >= 1500 deep daily bars for sh601318, got {mrep['totalBars']}"
+assert len(mrep["batches"]) == 10, f"expected 10 disjoint batches, got {len(mrep['batches'])}"
+assert len(mrep["stressRegimes"]) == 5, f"expected 5 extreme stress regimes, got {len(mrep['stressRegimes'])}"
 assert mrep["dataSource"] != "offline_sim", f"expected live real data for sh601318, got {mrep['dataSource']}"
-print(f"  [PASS] 3-batch live backtest on sh601318 ({mrep['dataSource']}, {mrep['totalBars']} bars): ret={mrep['full']['totalReturnPct']:+.2f}% dd=-{mrep['full']['maxDrawdownPct']:.2f}% grade={mrep['safetyGrade']}")
+print(f"  [PASS] 10-batch + 5-extreme live backtest on sh601318 ({mrep['dataSource']}, {mrep['totalBars']} bars): ret={mrep['full']['totalReturnPct']:+.2f}% dd=-{mrep['full']['maxDrawdownPct']:.2f}% alpha={mrep['crisisAlphaPct']:+.2f}% surv={mrep['extremeSurvivalPct']:.0f}%")
+
+# Test Aggressive Smart-Plan on BTCUSDT (10 batches + 5 extreme regimes + positive Crisis Alpha)
+st, bsp = req("/api/autopilot/smart-plan", "POST", {"symbol": "BTCUSDT", "riskProfile": "aggressive", "capital": 100000})
+assert st == 200 and bsp["ok"], f"BTCUSDT aggressive smart-plan failed: {bsp}"
+brep = bsp["best"]
+assert brep["dataSource"] != "offline_sim", f"expected live data for BTCUSDT, got {brep['dataSource']}"
+assert len(brep["batches"]) == 10, f"expected 10 batches for BTCUSDT, got {len(brep['batches'])}"
+assert len(brep["stressRegimes"]) == 5, f"expected 5 stress regimes for BTCUSDT, got {len(brep['stressRegimes'])}"
+assert brep["crisisAlphaPct"] > 0, f"expected positive crisisAlphaPct on BTCUSDT aggressive, got {brep['crisisAlphaPct']}"
+print(f"  [PASS] BTCUSDT aggressive smart-plan verified: {brep['strategyId']} ({brep['interval']}, {brep['totalBars']} bars) ret={brep['full']['totalReturnPct']:+.2f}% dd=-{brep['full']['maxDrawdownPct']:.2f}% crisisAlpha={brep['crisisAlphaPct']:+.2f}%")
 
 # Test Smart-Plan Novice Affordability Guard (sh600519 with 50k CNY budget)
 st, sp = req("/api/autopilot/smart-plan", "POST", {"symbol": "sh600519", "riskProfile": "balanced", "capital": 50000})

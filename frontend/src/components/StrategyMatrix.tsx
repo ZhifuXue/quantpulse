@@ -50,7 +50,8 @@ export const StrategyMatrix: React.FC<Props> = ({
   const [deployBroker, setDeployBroker] = useState('paper');
   const [matrixReports, setMatrixReports] = useState<MultiBatchReport[]>([]);
   const [matrixLoading, setMatrixLoading] = useState(false);
-  const [matrixProfile, setMatrixProfile] = useState<'conservative' | 'balanced' | 'aggressive'>('balanced');
+  const [matrixProfile, setMatrixProfile] = useState<'conservative' | 'balanced' | 'aggressive'>('aggressive');
+  const [expandedMatrixSym, setExpandedMatrixSym] = useState('');
 
   const runFullMatrix = async (prof = matrixProfile) => {
     setMatrixLoading(true);
@@ -58,10 +59,10 @@ export const StrategyMatrix: React.FC<Props> = ({
       const res = await api.runSymbolMatrix(
         watchlist.map((w) => w.symbol),
         prof,
-        900
+        2400
       );
       setMatrixReports(res.reports || []);
-      onNotify(`已完成全部 ${res.count} 个品种的 3 批次独立真数据盲测寻优`);
+      onNotify(`已完成全部 ${res.count} 个品种的 10 批次长周期 + 5 大极端行情压测寻优`);
     } catch (e: unknown) {
       onNotify(`多品种体检失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -223,30 +224,30 @@ export const StrategyMatrix: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Per-Symbol Multi-Batch Live Real-Data Matrix */}
+      {/* Per-Symbol 10-Batch + 5-Extreme-Regime Live Real-Data Matrix */}
       <div className="qp-card" style={{ borderColor: 'var(--accent-border)' }}>
         <div className="qp-card-header">
           <div>
-            <h3 className="qp-card-title">全品种逐一多批次真数据寻优总表（每个品种单独 3 批次盲测）</h3>
-            <div className="qp-card-sub">自动拉取自选列表全部标的深层真实 K 线（最高 900~1023 根），逐个匹配收益最高且回撤最低的脚本与周期</div>
+            <h3 className="qp-card-title">全品种逐一 10 批次长周期 + 5 大极端行情抗压寻优总表</h3>
+            <div className="qp-card-sub">自动拉取自选列表全部标的多年真实 K 线（最高 2,400 根），逐个完成 10 批次零重叠盲测与 5 大极端窗口压测</div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <select
               className="qp-select"
-              style={{ width: 132, height: 30 }}
+              style={{ width: 175, height: 30 }}
               value={matrixProfile}
               onChange={(e) => setMatrixProfile(e.target.value as 'conservative' | 'balanced' | 'aggressive')}
             >
               <option value="conservative">稳健保本优先</option>
               <option value="balanced">均衡稳赢推荐</option>
-              <option value="aggressive">进取高收益</option>
+              <option value="aggressive">进取高收益 · 极端抗压</option>
             </select>
             <button
               className="qp-btn qp-btn-sm qp-btn-primary"
               disabled={matrixLoading}
               onClick={() => runFullMatrix(matrixProfile)}
             >
-              {matrixLoading ? '逐品种多批次盲测中...' : '一键全品种多批次体检'}
+              {matrixLoading ? '10批次+极端压测中...' : '一键全品种全量体检'}
             </button>
           </div>
         </div>
@@ -258,80 +259,149 @@ export const StrategyMatrix: React.FC<Props> = ({
                 <tr>
                   <th>交易品种 / 数据源</th>
                   <th>最优入选脚本 / 周期</th>
-                  <th className="qp-right">第1批</th>
-                  <th className="qp-right">第2批</th>
-                  <th className="qp-right">第3批(OOS)</th>
+                  <th>10 批次热力条</th>
+                  <th>5 大极端行情存活</th>
                   <th className="qp-right">全周期收益 / 基准</th>
                   <th className="qp-right">最大回撤</th>
-                  <th className="qp-right">胜率</th>
                   <th>评级</th>
                   <th className="qp-right">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {matrixReports.map((r) => (
-                  <tr key={r.symbol}>
-                    <td>
-                      <div style={{ fontWeight: 650 }}>{r.displayName || r.symbol}</div>
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {r.symbol} · {r.dataSource} · {r.totalBars}根
-                      </div>
-                    </td>
-                    <td style={{ maxWidth: 250 }}>
-                      <div style={{ fontWeight: 600, fontSize: 12 }}>{r.strategyName}</div>
-                      <span className="qp-tag blue mono">{r.interval} · 风险{r.riskLevel}</span>
-                    </td>
-                    {[0, 1, 2].map((bi) => {
-                      const bm = r.batches[bi];
-                      if (!bm) return <td key={bi} className="qp-right mono">--</td>;
-                      return (
-                        <td key={bi} className={`qp-right mono ${bm.returnPct >= 0 ? 'pos' : 'neg'}`}>
-                          {bm.returnPct >= 0 ? '+' : ''}{bm.returnPct.toFixed(2)}%
+                {matrixReports.map((r) => {
+                  const isOpen = expandedMatrixSym === r.symbol;
+                  const stress = r.stressRegimes || [];
+                  const regShort: Record<string, string> = { crash: '崩盘', vol_shock: '闪崩', whipsaw: '绞肉', v_reversal: 'V反', bull_impulse: '主升' };
+                  return (
+                    <React.Fragment key={r.symbol}>
+                      <tr>
+                        <td>
+                          <div style={{ fontWeight: 650 }}>{r.displayName || r.symbol}</div>
+                          <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {r.symbol} · {r.dataSource} · {r.totalBars}根
+                          </div>
                         </td>
-                      );
-                    })}
-                    <td className="qp-right mono">
-                      <strong className={r.full.totalReturnPct >= 0 ? 'pos' : 'neg'}>
-                        {r.full.totalReturnPct >= 0 ? '+' : ''}{r.full.totalReturnPct.toFixed(2)}%
-                      </strong>
-                      <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                        基准 {r.full.benchmarkPct >= 0 ? '+' : ''}{r.full.benchmarkPct.toFixed(2)}%
-                      </div>
-                    </td>
-                    <td className="qp-right mono neg">-{r.full.maxDrawdownPct.toFixed(2)}%</td>
-                    <td className="qp-right mono">{r.full.winRatePct.toFixed(0)}%</td>
-                    <td>
-                      <span className={`qp-tag ${r.safetyGrade.startsWith('S') ? 'green' : r.safetyGrade.startsWith('A') ? 'blue' : 'amber'}`}>
-                        {r.safetyGrade}
-                      </span>
-                    </td>
-                    <td className="qp-right">
-                      <button
-                        className="qp-btn qp-btn-sm qp-btn-primary"
-                        onClick={() =>
-                          onDeployBot({
-                            name: `智驾 ${r.displayName || r.symbol} · ${r.strategyName}`,
-                            brokerId: deployBroker,
-                            symbol: r.symbol,
-                            interval: r.interval,
-                            strategyId: r.strategyId,
-                            riskLevel: r.riskLevel,
-                            allocatedCash: 200000,
-                            autoStart: true,
-                          })
-                        }
-                      >
-                        一键托管
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                        <td style={{ maxWidth: 230 }}>
+                          <div style={{ fontWeight: 600, fontSize: 12 }}>{r.strategyName}</div>
+                          <span className="qp-tag blue mono">{r.interval} · 风险{r.riskLevel}</span>
+                        </td>
+                        <td style={{ minWidth: 155 }}>
+                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                            盈利 {r.positiveBatches}/{r.batches.length} · 不亏 {r.nonNegativeBatches}/{r.batches.length}
+                          </div>
+                          <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
+                            {r.batches.map((bm) => {
+                              const bg = bm.returnPct > 0.05 ? 'var(--emerald)' : bm.returnPct >= -0.05 ? 'var(--text-muted)' : 'var(--danger)';
+                              return (
+                                <span
+                                  key={bm.batchIndex}
+                                  title={`${bm.label} (${bm.startTime}~${bm.endTime}): ${bm.returnPct >= 0 ? '+' : ''}${bm.returnPct.toFixed(2)}% (基准 ${bm.benchmarkPct >= 0 ? '+' : ''}${bm.benchmarkPct.toFixed(1)}%, DD -${bm.maxDrawdownPct.toFixed(1)}%)`}
+                                  style={{ display: 'inline-block', width: 11, height: 11, borderRadius: 3, background: bg, opacity: bm.returnPct > 0.05 || bm.returnPct < -0.05 ? 0.9 : 0.45 }}
+                                />
+                              );
+                            })}
+                          </div>
+                        </td>
+                        <td style={{ minWidth: 165 }}>
+                          <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap', marginBottom: 3 }}>
+                            {stress.map((sr) => (
+                              <span
+                                key={sr.regimeId}
+                                className={`qp-tag ${sr.survived ? 'green' : 'red'}`}
+                                style={{ fontSize: 10, padding: '1px 5px' }}
+                                title={`${sr.label}: ${sr.returnPct >= 0 ? '+' : ''}${sr.returnPct.toFixed(2)}% vs 基准 ${sr.benchmarkPct >= 0 ? '+' : ''}${sr.benchmarkPct.toFixed(1)}% (DD -${sr.maxDrawdownPct.toFixed(1)}%)`}
+                              >
+                                {regShort[sr.regimeId] || sr.regimeId}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                            Alpha <strong className={r.crisisAlphaPct >= 0 ? 'pos' : 'neg'}>{r.crisisAlphaPct >= 0 ? '+' : ''}{r.crisisAlphaPct.toFixed(1)}%</strong> · 极端DD -{r.worstExtremeDdPct.toFixed(1)}%
+                          </div>
+                        </td>
+                        <td className="qp-right mono">
+                          <strong className={r.full.totalReturnPct >= 0 ? 'pos' : 'neg'}>
+                            {r.full.totalReturnPct >= 0 ? '+' : ''}{r.full.totalReturnPct.toFixed(2)}%
+                          </strong>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                            基准 {r.full.benchmarkPct >= 0 ? '+' : ''}{r.full.benchmarkPct.toFixed(2)}%
+                          </div>
+                        </td>
+                        <td className="qp-right mono neg">-{r.full.maxDrawdownPct.toFixed(2)}%</td>
+                        <td>
+                          <span className={`qp-tag ${r.safetyGrade.startsWith('S') ? 'green' : r.safetyGrade.startsWith('A') ? 'blue' : 'amber'}`}>
+                            {r.safetyGrade}
+                          </span>
+                        </td>
+                        <td className="qp-right">
+                          <div style={{ display: 'flex', gap: 5, justifyContent: 'flex-end' }}>
+                            <button
+                              className="qp-btn qp-btn-sm"
+                              onClick={() => setExpandedMatrixSym(isOpen ? '' : r.symbol)}
+                            >
+                              {isOpen ? '收起' : '明细'}
+                            </button>
+                            <button
+                              className="qp-btn qp-btn-sm qp-btn-primary"
+                              onClick={() =>
+                                onDeployBot({
+                                  name: `智驾 ${r.displayName || r.symbol} · ${r.strategyName}`,
+                                  brokerId: deployBroker,
+                                  symbol: r.symbol,
+                                  interval: r.interval,
+                                  strategyId: r.strategyId,
+                                  riskLevel: r.riskLevel,
+                                  allocatedCash: 200000,
+                                  autoStart: true,
+                                })
+                              }
+                            >
+                              一键托管
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr>
+                          <td colSpan={8} style={{ background: 'var(--bg-canvas)', padding: '12px 14px' }}>
+                            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>{r.plainExplanation}</div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, marginBottom: 10 }}>
+                              {stress.map((sr) => (
+                                <div key={sr.regimeId} style={{ padding: '7px 9px', borderRadius: 8, border: `1px solid ${sr.survived ? 'var(--border-hairline)' : 'var(--danger)'}`, background: 'var(--bg-surface)' }}>
+                                  <div style={{ fontSize: 11, fontWeight: 650, display: 'flex', justifyContent: 'space-between' }}>
+                                    <span>{sr.label}</span>
+                                    <span className={sr.survived ? 'pos' : 'neg'}>{sr.survived ? '通过' : '警戒'}</span>
+                                  </div>
+                                  <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>{sr.startTime.slice(0, 10)} ~ {sr.endTime.slice(0, 10)}</div>
+                                  <div className={`mono ${sr.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 700, fontSize: 13.5, marginTop: 3 }}>
+                                    {sr.returnPct >= 0 ? '+' : ''}{sr.returnPct.toFixed(2)}%
+                                  </div>
+                                  <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>基准 {sr.benchmarkPct >= 0 ? '+' : ''}{sr.benchmarkPct.toFixed(1)}% · DD -{sr.maxDrawdownPct.toFixed(1)}%</div>
+                                </div>
+                              ))}
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 6 }}>
+                              {r.batches.map((bm) => (
+                                <div key={bm.batchIndex} style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border-hairline)', background: 'var(--bg-surface)', fontSize: 11 }}>
+                                  <div style={{ color: 'var(--text-muted)' }}>{bm.label}</div>
+                                  <div className={`mono ${bm.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 700 }}>
+                                    {bm.returnPct >= 0 ? '+' : ''}{bm.returnPct.toFixed(2)}% <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>/ {bm.benchmarkPct >= 0 ? '+' : ''}{bm.benchmarkPct.toFixed(1)}%</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         ) : (
           <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '8px 0' }}>
-            点击右上角「一键全品种多批次体检」，软件将自动对自选池中每一个标的执行 3 批次独立真实历史盲测，挑出收益最高、回撤最低的专属脚本与 K 线周期。
+            点击右上角「一键全品种全量体检」，软件将自动对自选池中每一个标的执行 10 批次零重叠真数据盲测 + 5 大极端行情压测，挑出收益最高且最抗极端暴跌/绞肉的专属策略与周期。
           </div>
         )}
       </div>

@@ -820,3 +820,70 @@ func SemivarianceSkew(vals []float64, window int) float64 {
 	return safeNum(ratio)
 }
 
+// DownsideVol computes annualized root-mean-square negative log-return semivolatility over the trailing window.
+// Safely floored at 0.06 so sizing never explodes during calm regimes.
+func DownsideVol(vals []float64, window int, periodsPerYear float64) float64 {
+	n := len(vals)
+	if n < 3 {
+		return 0.18
+	}
+	if window <= 1 || window >= n {
+		window = n - 1
+	}
+	if periodsPerYear <= 0 {
+		periodsPerYear = 252
+	}
+	var sumSq float64
+	cnt := 0
+	for i := n - window; i < n; i++ {
+		if vals[i-1] > 0 && vals[i] > 0 {
+			r := math.Log(vals[i] / vals[i-1])
+			cnt++
+			if r < 0 {
+				sumSq += r * r
+			}
+		}
+	}
+	if cnt < 2 {
+		return 0.18
+	}
+	dVol := math.Sqrt(sumSq/float64(cnt)) * math.Sqrt(periodsPerYear)
+	if dVol < 0.06 {
+		return 0.06
+	}
+	return safeNum(dVol)
+}
+
+// UpsideVol computes annualized root-mean-square positive log-return semivolatility over the trailing window.
+// Safely floored at 0.06.
+func UpsideVol(vals []float64, window int, periodsPerYear float64) float64 {
+	n := len(vals)
+	if n < 3 {
+		return 0.18
+	}
+	if window <= 1 || window >= n {
+		window = n - 1
+	}
+	if periodsPerYear <= 0 {
+		periodsPerYear = 252
+	}
+	var sumSq float64
+	cnt := 0
+	for i := n - window; i < n; i++ {
+		if vals[i-1] > 0 && vals[i] > 0 {
+			r := math.Log(vals[i] / vals[i-1])
+			cnt++
+			if r > 0 {
+				sumSq += r * r
+			}
+		}
+	}
+	if cnt < 2 {
+		return 0.18
+	}
+	uVol := math.Sqrt(sumSq/float64(cnt)) * math.Sqrt(periodsPerYear)
+	if uVol < 0.06 {
+		return 0.06
+	}
+	return safeNum(uVol)
+}

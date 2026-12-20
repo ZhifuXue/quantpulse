@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
@@ -15,6 +16,15 @@ import (
 	"quantpulse/internal/indicators"
 	"quantpulse/internal/types"
 )
+
+type pooledJSVM struct {
+	vm     *goja.Runtime
+	fn     goja.Callable
+	ctxObj *goja.Object
+	window []types.Bar
+	closes []float64
+	last   types.Bar
+}
 
 // ValidateAndCompileJS checks a user-written JavaScript strategy for syntax errors and verifies
 // that an `onBar(ctx)` entrypoint function exists and runs safely within timeout.
@@ -38,8 +48,8 @@ func ValidateAndCompileJS(code string) error {
 	return nil
 }
 
-// BuildJSEvaluator compiles a user JS strategy into a safe, sandboxed Evaluator with hard per-bar timeout
-// and full access to native Go quantitative indicators (`ctx.ta.*`).
+// BuildJSEvaluator compiles a user JS strategy into a safe, sandboxed Evaluator with hard per-bar timeout,
+// pooled VM reuse (race-free; interrupted/errored VMs are discarded), and native Go TA helpers (`ctx.ta.*`).
 func BuildJSEvaluator(code string) (Evaluator, error) {
 	if err := ValidateAndCompileJS(code); err != nil {
 		return nil, err
@@ -48,220 +58,268 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 	if err != nil {
 		return nil, err
 	}
+	needsBars := strings.Contains(code, ".bars") || strings.Contains(code, `["bars"]`) || strings.Contains(code, `['bars']`)
+	needsCloses := strings.Contains(code, ".closes") || strings.Contains(code, `["closes"]`) || strings.Contains(code, `['closes']`)
+
+	pool := &sync.Pool{
+		New: func() any {
+			vm := goja.New()
+			if _, err := vm.RunProgram(prog); err != nil {
+				return nil
+			}
+			fn, ok := goja.AssertFunction(vm.Get("onBar"))
+			if !ok || fn == nil {
+				return nil
+			}
+			p := &pooledJSVM{
+				vm:     vm,
+				fn:     fn,
+				ctxObj: vm.NewObject(),
+			}
+			taObj := vm.NewObject()
+			_ = taObj.Set("sma", func(period int) float64 {
+				v := indicators.SMA(p.closes, period)
+				return v[len(v)-1]
+			})
+			_ = taObj.Set("ema", func(period int) float64 {
+				v := indicators.EMA(p.closes, period)
+				return v[len(v)-1]
+			})
+			_ = taObj.Set("emaAt", func(period, lag int) float64 {
+				v := indicators.EMA(p.closes, period)
+				if lag < 0 {
+					lag = 0
+				}
+				idx := len(v) - 1 - lag
+				if idx < 0 {
+					idx = 0
+				}
+				return v[idx]
+			})
+			_ = taObj.Set("rsi", func(period int) float64 {
+				v := indicators.RSI(p.closes, period)
+				return v[len(v)-1]
+			})
+			_ = taObj.Set("atr", func(period int) float64 {
+				v := indicators.ATR(p.window, period)
+				return v[len(v)-1]
+			})
+			_ = taObj.Set("vwap", func(period int) float64 {
+				v := indicators.RollingVWAP(p.window, period)
+				return v[len(v)-1]
+			})
+			_ = taObj.Set("zscore", func(period int) float64 {
+				return indicators.ZScore(p.closes, period)
+			})
+			_ = taObj.Set("hurst", func(period int) float64 {
+				return indicators.HurstExponent(p.closes, period)
+			})
+			_ = taObj.Set("er", func(period int) float64 {
+				return indicators.KaufmanER(p.closes, period)
+			})
+			_ = taObj.Set("adx", func(period int) float64 {
+				v, _, _ := indicators.ADX(p.window, period)
+				return v[len(v)-1]
+			})
+			_ = taObj.Set("supertrend", func(period int, mult float64) map[string]any {
+				line, dir := indicators.SuperTrend(p.window, period, mult)
+				return map[string]any{"line": line[len(line)-1], "dir": dir[len(dir)-1]}
+			})
+			_ = taObj.Set("bollinger", func(period int, mult float64) map[string]any {
+				u, m, l, bw := indicators.BollingerBands(p.closes, period, mult)
+				idx := len(u) - 1
+				return map[string]any{"upper": u[idx], "mid": m[idx], "lower": l[idx], "bandwidth": bw[idx]}
+			})
+			_ = taObj.Set("kalman", func() map[string]any {
+				est, z := indicators.KalmanFilter(p.closes, 0.012, 0.16)
+				idx := len(est) - 1
+				return map[string]any{"estimate": est[idx], "zscore": z[idx]}
+			})
+			_ = taObj.Set("hma", func(period int) float64 {
+				v := indicators.HMA(p.closes, period)
+				return v[len(v)-1]
+			})
+			_ = taObj.Set("hmaAt", func(period, lag int) float64 {
+				v := indicators.HMA(p.closes, period)
+				if lag < 0 {
+					lag = 0
+				}
+				idx := len(v) - 1 - lag
+				if idx < 0 {
+					idx = 0
+				}
+				return v[idx]
+			})
+			_ = taObj.Set("highest", func(period int) float64 {
+				if len(p.window) < 2 {
+					return p.last.High
+				}
+				end := len(p.window) - 1
+				start := end - period
+				if start < 0 {
+					start = 0
+				}
+				mx := p.window[start].High
+				for j := start + 1; j < end; j++ {
+					if p.window[j].High > mx {
+						mx = p.window[j].High
+					}
+				}
+				return mx
+			})
+			_ = taObj.Set("lowest", func(period int) float64 {
+				if len(p.window) < 2 {
+					return p.last.Low
+				}
+				end := len(p.window) - 1
+				start := end - period
+				if start < 0 {
+					start = 0
+				}
+				mn := p.window[start].Low
+				for j := start + 1; j < end; j++ {
+					if p.window[j].Low < mn {
+						mn = p.window[j].Low
+					}
+				}
+				return mn
+			})
+			_ = taObj.Set("peakHigh", func(period int) float64 {
+				start := len(p.window) - period
+				if start < 0 {
+					start = 0
+				}
+				mx := p.window[start].High
+				for j := start + 1; j < len(p.window); j++ {
+					if p.window[j].High > mx {
+						mx = p.window[j].High
+					}
+				}
+				return mx
+			})
+			_ = taObj.Set("troughLow", func(period int) float64 {
+				start := len(p.window) - period
+				if start < 0 {
+					start = 0
+				}
+				mn := p.window[start].Low
+				for j := start + 1; j < len(p.window); j++ {
+					if p.window[j].Low < mn {
+						mn = p.window[j].Low
+					}
+				}
+				return mn
+			})
+			_ = taObj.Set("entropy", func(period int) float64 {
+				return indicators.ShannonEntropy(p.closes, period)
+			})
+			_ = taObj.Set("fractalDim", func(period int) float64 {
+				return indicators.SevcikFractalDim(p.closes, period)
+			})
+			_ = taObj.Set("whaleFlow", func(period int) float64 {
+				return indicators.StealthWhaleFlow(p.window, period)
+			})
+			_ = taObj.Set("skew", func(period int) float64 {
+				return indicators.SemivarianceSkew(p.closes, period)
+			})
+			_ = taObj.Set("downsideVol", func(period int) float64 {
+				return indicators.DownsideVol(p.closes, period, 252)
+			})
+			_ = taObj.Set("upsideVol", func(period int) float64 {
+				return indicators.UpsideVol(p.closes, period, 252)
+			})
+			_ = p.ctxObj.Set("ta", taObj)
+			return p
+		},
+	}
 
 	return func(bars []types.Bar, riskLevel int, currentPosWeight float64) types.Signal {
-		vm := goja.New()
-		timer := time.AfterFunc(120*time.Millisecond, func() {
-			vm.Interrupt("onBar execution exceeded 120ms safety budget")
-		})
-		defer timer.Stop()
-
-		if _, err := vm.RunProgram(prog); err != nil {
-			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "脚本运行错误: " + err.Error()}
+		if len(bars) == 0 {
+			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "无可用K线"}
 		}
-		fn, ok := goja.AssertFunction(vm.Get("onBar"))
-		if !ok {
-			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "缺少 onBar 函数"}
+		raw := pool.Get()
+		p, ok := raw.(*pooledJSVM)
+		if !ok || p == nil {
+			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "JS 沙箱初始化失败"}
 		}
 
-		// Limit exposed bar slice to last 260 bars so macro EMA120/140 filters warm up completely
+		// Limit exposed bar slice to last 220 bars so macro EMA120/140 filters warm up completely
 		window := bars
-		if len(window) > 260 {
-			window = bars[len(bars)-260:]
+		if len(window) > 220 {
+			window = bars[len(bars)-220:]
 		}
-		closes := indicators.Closes(window)
-		last := window[len(window)-1]
+		p.window = window
+		p.closes = indicators.Closes(window)
+		p.last = window[len(window)-1]
+		prev := p.last
+		if len(window) >= 2 {
+			prev = window[len(window)-2]
+		}
 
-		ctxObj := vm.NewObject()
-		_ = ctxObj.Set("price", last.Close)
-		_ = ctxObj.Set("open", last.Open)
-		_ = ctxObj.Set("high", last.High)
-		_ = ctxObj.Set("low", last.Low)
-		_ = ctxObj.Set("volume", last.Volume)
-		_ = ctxObj.Set("barCount", len(bars))
-		_ = ctxObj.Set("closes", closes)
-		_ = ctxObj.Set("bars", window)
-		_ = ctxObj.Set("riskLevel", riskLevel)
-		_ = ctxObj.Set("positionWeight", currentPosWeight)
+		_ = p.ctxObj.Set("price", p.last.Close)
+		_ = p.ctxObj.Set("open", p.last.Open)
+		_ = p.ctxObj.Set("high", p.last.High)
+		_ = p.ctxObj.Set("low", p.last.Low)
+		_ = p.ctxObj.Set("volume", p.last.Volume)
+		_ = p.ctxObj.Set("prevOpen", prev.Open)
+		_ = p.ctxObj.Set("prevHigh", prev.High)
+		_ = p.ctxObj.Set("prevLow", prev.Low)
+		_ = p.ctxObj.Set("prevClose", prev.Close)
+		_ = p.ctxObj.Set("barCount", len(bars))
+		if needsCloses {
+			_ = p.ctxObj.Set("closes", p.closes)
+		}
+		if needsBars {
+			_ = p.ctxObj.Set("bars", p.window)
+		}
+		_ = p.ctxObj.Set("riskLevel", riskLevel)
+		_ = p.ctxObj.Set("positionWeight", currentPosWeight)
 
-		// Bind ultra-fast native Go TA functions directly into ctx.ta
-		taObj := vm.NewObject()
-		_ = taObj.Set("sma", func(p int) float64 {
-			v := indicators.SMA(closes, p)
-			return v[len(v)-1]
+		timer := time.AfterFunc(120*time.Millisecond, func() {
+			p.vm.Interrupt("onBar execution exceeded 120ms safety budget")
 		})
-		_ = taObj.Set("ema", func(p int) float64 {
-			v := indicators.EMA(closes, p)
-			return v[len(v)-1]
-		})
-		_ = taObj.Set("emaAt", func(p, lag int) float64 {
-			v := indicators.EMA(closes, p)
-			if lag < 0 {
-				lag = 0
-			}
-			idx := len(v) - 1 - lag
-			if idx < 0 {
-				idx = 0
-			}
-			return v[idx]
-		})
-		_ = taObj.Set("rsi", func(p int) float64 {
-			v := indicators.RSI(closes, p)
-			return v[len(v)-1]
-		})
-		_ = taObj.Set("atr", func(p int) float64 {
-			v := indicators.ATR(window, p)
-			return v[len(v)-1]
-		})
-		_ = taObj.Set("vwap", func(p int) float64 {
-			v := indicators.RollingVWAP(window, p)
-			return v[len(v)-1]
-		})
-		_ = taObj.Set("zscore", func(p int) float64 {
-			return indicators.ZScore(closes, p)
-		})
-		_ = taObj.Set("hurst", func(p int) float64 {
-			return indicators.HurstExponent(closes, p)
-		})
-		_ = taObj.Set("er", func(p int) float64 {
-			return indicators.KaufmanER(closes, p)
-		})
-		_ = taObj.Set("adx", func(p int) float64 {
-			v, _, _ := indicators.ADX(window, p)
-			return v[len(v)-1]
-		})
-		_ = taObj.Set("supertrend", func(p int, mult float64) map[string]any {
-			line, dir := indicators.SuperTrend(window, p, mult)
-			return map[string]any{"line": line[len(line)-1], "dir": dir[len(dir)-1]}
-		})
-		_ = taObj.Set("bollinger", func(p int, mult float64) map[string]any {
-			u, m, l, bw := indicators.BollingerBands(closes, p, mult)
-			idx := len(u) - 1
-			return map[string]any{"upper": u[idx], "mid": m[idx], "lower": l[idx], "bandwidth": bw[idx]}
-		})
-		_ = taObj.Set("kalman", func() map[string]any {
-			est, z := indicators.KalmanFilter(closes, 0.012, 0.16)
-			idx := len(est) - 1
-			return map[string]any{"estimate": est[idx], "zscore": z[idx]}
-		})
-		_ = taObj.Set("hma", func(p int) float64 {
-			v := indicators.HMA(closes, p)
-			return v[len(v)-1]
-		})
-		_ = taObj.Set("hmaAt", func(p, lag int) float64 {
-			v := indicators.HMA(closes, p)
-			if lag < 0 {
-				lag = 0
-			}
-			idx := len(v) - 1 - lag
-			if idx < 0 {
-				idx = 0
-			}
-			return v[idx]
-		})
-		_ = taObj.Set("highest", func(p int) float64 {
-			if len(window) < 2 {
-				return last.High
-			}
-			end := len(window) - 1
-			start := end - p
-			if start < 0 {
-				start = 0
-			}
-			mx := window[start].High
-			for j := start + 1; j < end; j++ {
-				if window[j].High > mx {
-					mx = window[j].High
-				}
-			}
-			return mx
-		})
-		_ = taObj.Set("lowest", func(p int) float64 {
-			if len(window) < 2 {
-				return last.Low
-			}
-			end := len(window) - 1
-			start := end - p
-			if start < 0 {
-				start = 0
-			}
-			mn := window[start].Low
-			for j := start + 1; j < end; j++ {
-				if window[j].Low < mn {
-					mn = window[j].Low
-				}
-			}
-			return mn
-		})
-		_ = taObj.Set("peakHigh", func(p int) float64 {
-			start := len(window) - p
-			if start < 0 {
-				start = 0
-			}
-			mx := window[start].High
-			for j := start + 1; j < len(window); j++ {
-				if window[j].High > mx {
-					mx = window[j].High
-				}
-			}
-			return mx
-		})
-		_ = taObj.Set("troughLow", func(p int) float64 {
-			start := len(window) - p
-			if start < 0 {
-				start = 0
-			}
-			mn := window[start].Low
-			for j := start + 1; j < len(window); j++ {
-				if window[j].Low < mn {
-					mn = window[j].Low
-				}
-			}
-			return mn
-		})
-		_ = taObj.Set("entropy", func(p int) float64 {
-			return indicators.ShannonEntropy(closes, p)
-		})
-		_ = taObj.Set("fractalDim", func(p int) float64 {
-			return indicators.SevcikFractalDim(closes, p)
-		})
-		_ = taObj.Set("whaleFlow", func(p int) float64 {
-			return indicators.StealthWhaleFlow(window, p)
-		})
-		_ = taObj.Set("skew", func(p int) float64 {
-			return indicators.SemivarianceSkew(closes, p)
-		})
-		_ = ctxObj.Set("ta", taObj)
+		resVal, err := p.fn(goja.Undefined(), p.ctxObj)
+		stopped := timer.Stop()
 
-		resVal, err := fn(goja.Undefined(), ctxObj)
-		if err != nil || resVal == nil || goja.IsUndefined(resVal) || goja.IsNull(resVal) {
-			reason := "HOLD"
+		// Return VM to pool ONLY when execution succeeded cleanly and timer stopped before firing.
+		if err != nil || !stopped {
+			reason := "脚本运行超时或被熔断"
 			if err != nil {
 				reason = "脚本异常: " + err.Error()
 			}
 			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: reason}
 		}
 
-		obj := resVal.ToObject(vm)
-		action := strings.ToUpper(strings.TrimSpace(getStr(obj, "action", "HOLD")))
-		if action != "BUY" && action != "SELL" && action != "CLOSE" && action != "SHORT" {
-			action = "HOLD"
+		var sig types.Signal
+		if resVal == nil || goja.IsUndefined(resVal) || goja.IsNull(resVal) {
+			sig = types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "HOLD"}
+		} else {
+			obj := resVal.ToObject(p.vm)
+			action := strings.ToUpper(strings.TrimSpace(getStr(obj, "action", "HOLD")))
+			if action != "BUY" && action != "SELL" && action != "CLOSE" && action != "SHORT" {
+				action = "HOLD"
+			}
+			weight := getFloat(obj, "weight", 0.5)
+			if weight < 0 {
+				weight = 0
+			}
+			if weight > 0.95 {
+				weight = 0.95
+			}
+			sig = types.Signal{
+				Action:        action,
+				TargetWeight:  weight,
+				Confidence:    getFloat(obj, "confidence", 0.75),
+				StopLossPct:   getFloat(obj, "stopLossPct", 0.0),
+				TakeProfitPct: getFloat(obj, "takeProfitPct", 0.0),
+				Reason:        getStr(obj, "reason", "自定义脚本信号"),
+			}
 		}
-		weight := getFloat(obj, "weight", 0.5)
-		if weight < 0 {
-			weight = 0
-		}
-		if weight > 0.95 {
-			weight = 0.95
-		}
-		return types.Signal{
-			Action:        action,
-			TargetWeight:  weight,
-			Confidence:    getFloat(obj, "confidence", 0.75),
-			StopLossPct:   getFloat(obj, "stopLossPct", 0.04),
-			TakeProfitPct: getFloat(obj, "takeProfitPct", 0.12),
-			Reason:        getStr(obj, "reason", "自定义脚本信号"),
-		}
+		// Release slice refs before returning VM to pool to avoid pinning large backtest arrays
+		p.window = nil
+		p.closes = nil
+		pool.Put(p)
+		return sig
 	}, nil
 }
 

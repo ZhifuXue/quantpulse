@@ -43,7 +43,7 @@ export const ScriptStudio: React.FC<Props> = ({
   const [code, setCode] = useState(initial?.code || '');
   const [testSymbol, setTestSymbol] = useState('sh601318');
   const [testInterval, setTestInterval] = useState('1d');
-  const [riskLevel] = useState(65);
+  const [riskLevel, setRiskLevel] = useState(82);
   const [validationMsg, setValidationMsg] = useState('');
   const [mbReport, setMbReport] = useState<MultiBatchReport | null>(null);
   const [running, setRunning] = useState(false);
@@ -104,7 +104,7 @@ export const ScriptStudio: React.FC<Props> = ({
 
   const handleBacktest = async () => {
     if (language !== 'js') {
-      onNotify('历史多批次极速回测请使用内置零依赖 JS 沙箱引擎；Python 脚本可直接保存并挂载到全托管机器人实时运行。');
+      onNotify('长周期 10 批次 + 5 大极端行情压测请使用内置零依赖池化 JS 沙箱引擎；Python 脚本可直接保存并挂载到全托管机器人实时运行。');
       return;
     }
     setRunning(true);
@@ -116,7 +116,7 @@ export const ScriptStudio: React.FC<Props> = ({
         riskLevel,
         initialCapital: 1000000,
         slippageBps: 3.0,
-        limit: 900,
+        limit: 2400,
       });
       setMbReport(res.report);
       setValidationMsg(res.report.plainExplanation);
@@ -242,6 +242,7 @@ export const ScriptStudio: React.FC<Props> = ({
           <div style={{ marginTop: 14, padding: 10, borderRadius: 8, background: 'var(--bg-subtle)', fontSize: 11.5, color: 'var(--text-secondary)' }}>
             <div style={{ fontWeight: 650, marginBottom: 6 }}>内置反机构 TA 函数 (`ctx.ta.*`)</div>
             <div className="mono" style={{ lineHeight: 1.7, fontSize: 11 }}>
+              downsideVol(p) · upsideVol(p)<br />
               hma(p) · hmaAt(p,lag) · emaAt(p,lag)<br />
               highest(p) · lowest(p) · peakHigh(p)<br />
               entropy(p) · fractalDim(p) · troughLow(p)<br />
@@ -254,10 +255,10 @@ export const ScriptStudio: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Code Editor & Instant Multi-Batch Backtest Output */}
+        {/* Code Editor & Instant 10-Batch + 5-Extreme-Regime Backtest Output */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="qp-card">
-            <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 110px 150px 90px', gap: 8, marginBottom: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 105px 145px 86px 108px', gap: 8, marginBottom: 10 }}>
               <input className="qp-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="策略名称" />
               <select className="qp-select" value={language} onChange={(e) => setLanguage(e.target.value as 'js' | 'python')}>
                 <option value="js">JS 沙箱</option>
@@ -274,6 +275,12 @@ export const ScriptStudio: React.FC<Props> = ({
                 <option value="4h">4h</option>
                 <option value="1d">1d</option>
               </select>
+              <select className="qp-select" value={riskLevel} onChange={(e) => setRiskLevel(Number(e.target.value))}>
+                <option value={32}>稳健 (32)</option>
+                <option value={58}>均衡 (58)</option>
+                <option value={82}>进取 (82)</option>
+                <option value={94}>极端激进(94)</option>
+              </select>
             </div>
 
             <textarea
@@ -286,12 +293,12 @@ export const ScriptStudio: React.FC<Props> = ({
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, flexWrap: 'wrap', gap: 8 }}>
               <div style={{ fontSize: 12, color: validationMsg.includes('错误') ? 'var(--danger)' : 'var(--emerald)', fontWeight: 550 }}>
-                {validationMsg || '提示：内置纯 Go 高速 JS 沙箱（260根滑窗，120ms 防卡死熔断保护），默认拉取 900+ 根真数据跑 3 批次独立盲测。'}
+                {validationMsg || '提示：内置池化高速 Go JS 沙箱（260根滑窗，120ms 防卡死熔断），默认拉取最高 2,400 根真数据执行 10 批次 + 5 大极端行情全量验证。'}
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button className="qp-btn" onClick={handleValidate}>语法校验</button>
                 <button className="qp-btn" disabled={running} onClick={handleBacktest}>
-                  {running ? '3批次真数据回测中...' : '3批次真数据回测'}
+                  {running ? '10批次+极端验证中...' : '10批次+极端行情全量验证'}
                 </button>
                 <button className="qp-btn" onClick={handleSave}>保存脚本</button>
                 <button className="qp-btn qp-btn-primary" onClick={handleDeployCustom}>部署全托管</button>
@@ -304,7 +311,7 @@ export const ScriptStudio: React.FC<Props> = ({
               <div className="qp-card-header">
                 <div>
                   <h3 className="qp-card-title">
-                    3 批次独立盲测成绩单 ({mbReport.symbol} · {mbReport.interval} · 数据源 {mbReport.dataSource} · {mbReport.totalBars} 根真K线)
+                    10 批次 + 5 大极端行情全量成绩单 ({mbReport.symbol} · {mbReport.interval} · 数据源 {mbReport.dataSource} · {mbReport.totalBars} 根真K线)
                   </h3>
                   <div className="qp-card-sub">{mbReport.plainExplanation}</div>
                 </div>
@@ -313,27 +320,44 @@ export const ScriptStudio: React.FC<Props> = ({
                 </span>
               </div>
 
-              <div className="qp-grid-4" style={{ marginBottom: 12 }}>
+              {(mbReport.stressRegimes || []).length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  <div style={{ fontSize: 12, fontWeight: 650, marginBottom: 6 }}>5 大真实历史极端行情窗口抗压测试</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8 }}>
+                    {(mbReport.stressRegimes || []).map((sr) => (
+                      <div key={sr.regimeId} style={{ padding: '8px 10px', borderRadius: 9, border: `1px solid ${sr.survived ? 'var(--border-hairline)' : 'var(--danger)'}`, background: 'var(--bg-canvas)' }}>
+                        <div style={{ fontSize: 11.5, fontWeight: 650, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span>{sr.label}</span>
+                          <span className={`qp-tag ${sr.survived ? 'green' : 'red'}`} style={{ fontSize: 10 }}>{sr.survived ? '通过' : '警戒'}</span>
+                        </div>
+                        <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{sr.startTime.slice(0, 10)} ~ {sr.endTime.slice(0, 10)}</div>
+                        <div className={`mono ${sr.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 15, fontWeight: 700, marginTop: 3 }}>
+                          {sr.returnPct >= 0 ? '+' : ''}{sr.returnPct.toFixed(2)}%
+                        </div>
+                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                          基准 {sr.benchmarkPct >= 0 ? '+' : ''}{sr.benchmarkPct.toFixed(1)}% · DD -{sr.maxDrawdownPct.toFixed(1)}%
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div style={{ fontSize: 12, fontWeight: 650, marginBottom: 6 }}>
+                10 批次零重叠历史分段盲测（盈利 {mbReport.positiveBatches}/{mbReport.batches.length} · 不亏 {mbReport.nonNegativeBatches}/{mbReport.batches.length} · 全周期 {mbReport.full.totalReturnPct >= 0 ? '+' : ''}{mbReport.full.totalReturnPct.toFixed(2)}% · 回撤 -{mbReport.full.maxDrawdownPct.toFixed(2)}%）
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 7, marginBottom: 12 }}>
                 {mbReport.batches.map((bm) => (
-                  <div key={bm.batchIndex} style={{ padding: '9px 11px', borderRadius: 9, border: '1px solid var(--border-hairline)', background: 'var(--bg-canvas)' }}>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{bm.label} ({bm.barsCount}根)</div>
-                    <div className={`mono ${bm.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 16, fontWeight: 700, marginTop: 2 }}>
+                  <div key={bm.batchIndex} style={{ padding: '7px 9px', borderRadius: 8, border: '1px solid var(--border-hairline)', background: 'var(--bg-canvas)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{bm.label} ({bm.barsCount}根)</div>
+                    <div className={`mono ${bm.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 14, fontWeight: 700, marginTop: 2 }}>
                       {bm.returnPct >= 0 ? '+' : ''}{bm.returnPct.toFixed(2)}%
                     </div>
-                    <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      回撤 -{bm.maxDrawdownPct.toFixed(2)}% · 胜率 {bm.winRatePct.toFixed(0)}%
+                    <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      基准 {bm.benchmarkPct >= 0 ? '+' : ''}{bm.benchmarkPct.toFixed(1)}% · DD -{bm.maxDrawdownPct.toFixed(1)}%
                     </div>
                   </div>
                 ))}
-                <div style={{ padding: '9px 11px', borderRadius: 9, border: '1px solid var(--accent-border)', background: 'var(--accent-soft)' }}>
-                  <div style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 600 }}>全周期总评</div>
-                  <div className={`mono ${mbReport.full.totalReturnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 16, fontWeight: 700, marginTop: 2 }}>
-                    {mbReport.full.totalReturnPct >= 0 ? '+' : ''}{mbReport.full.totalReturnPct.toFixed(2)}%
-                  </div>
-                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                    回撤 -{mbReport.full.maxDrawdownPct.toFixed(2)}% · 夏普 {mbReport.full.sharpeRatio.toFixed(2)}
-                  </div>
-                </div>
               </div>
 
               <EquityChart points={mbReport.full.equityCurve} height={210} theme={theme} showBenchmark />

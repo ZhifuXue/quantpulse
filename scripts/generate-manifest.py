@@ -78,7 +78,7 @@ manifest = {
     "githubUrl": "https://github.com/ZhifuXue/quantpulse",
     "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
     "preserveUserData": True,
-    "notes": "QuantPulse 脉动量化更新：新增逐品种 3 批次真数据自寻优引擎（每品种最深 900–1023 根实盘 K 线盲测、并发比选 7 大原创反机构策略与 7 套市场脚本）、新手三步极简一键智驾托管（自动配风控/补模拟金/小资金 A 股 100 股自动替换 sh510300）、实证调优全市场周期（A/美/港股日线与60m、外汇1h、加密4h）及通用极低回撤弹簧脚本 tpl_universal_low_dd_spring。",
+    "notes": "QuantPulse 脉动量化更新：升级至逐品种 10 批次零重叠长周期真数据验证（最高 2,400–3,000 根多年 K 线，腾讯 2 年分块前复权/币安翻页/Yahoo 10-15 年）+ 5 大真实历史极端行情窗口自动压测（崩盘/闪崩/绞肉/V反/主升）；全面强化进取型极端抗压架构（下行半波动率满血控仓、3.8→2.3→1.25×ATR 三阶变色龙移动棘轮、两阶段投降衰竭 V 反狙击、EXP3 黑天鹅反射、实盘 TrailingStopPrice 保护及第 8 套脚本 tpl_aggressive_extreme_alpha），同步池化 JS 沙箱提速。",
     "packages": packages,
 }
 

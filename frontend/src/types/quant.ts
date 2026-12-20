@@ -243,6 +243,21 @@ export interface BatchMetrics {
   totalTrades: number;
 }
 
+export interface ExtremeRegimeMetrics {
+  regimeId: 'crash' | 'vol_shock' | 'whipsaw' | 'v_reversal' | 'bull_impulse';
+  label: string;
+  startTime: string;
+  endTime: string;
+  barsCount: number;
+  returnPct: number;
+  benchmarkPct: number;
+  crisisAlphaPct: number;
+  maxDrawdownPct: number;
+  winRatePct: number;
+  totalTrades: number;
+  survived: boolean;
+}
+
 export interface MultiBatchReport {
   symbol: string;
   displayName: string;
@@ -254,12 +269,21 @@ export interface MultiBatchReport {
   strategyName: string;
   isCustomScript: boolean;
   riskLevel: number;
+  numBatches: number;
   full: BacktestResult;
   batches: BatchMetrics[];
   positiveBatches: number;
   nonNegativeBatches: number;
+  outperformBatches: number;
   batchConsistencyPct: number;
+  medianBatchReturnPct: number;
+  worstBatchReturnPct: number;
+  bestBatchReturnPct: number;
   worstBatchDdPct: number;
+  stressRegimes?: ExtremeRegimeMetrics[];
+  extremeSurvivalPct: number;
+  crisisAlphaPct: number;
+  worstExtremeDdPct: number;
   safetyGrade: string;
   score: number;
   plainExplanation: string;

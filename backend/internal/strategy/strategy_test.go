@@ -128,8 +128,8 @@ func TestAll7PredatorStrategiesCleanAndProfitable(t *testing.T) {
 func TestAllMarketTailoredCustomScriptsAndSandboxTimeout(t *testing.T) {
 	bars := makeTrendingBullBars(180)
 	templates := MarketTailoredScripts()
-	if len(templates) < 7 {
-		t.Fatalf("expected >= 7 market-tailored scripts (6 JS + 1 Python), got %d", len(templates))
+	if len(templates) < 8 {
+		t.Fatalf("expected >= 8 market-tailored scripts (7 JS + 1 Python), got %d", len(templates))
 	}
 
 	for _, sc := range templates {
@@ -171,8 +171,8 @@ func TestMultiBatchPerSymbolOptimizerAndZeroLookahead(t *testing.T) {
 	bullBars := makeTrendingBullBars(360)
 	altBars := makeBearCrashBars(300)
 	scripts := MarketTailoredScripts()
-	if len(scripts) != 7 {
-		t.Fatalf("expected 7 market-tailored scripts, got %d", len(scripts))
+	if len(scripts) != 8 {
+		t.Fatalf("expected 8 market-tailored scripts, got %d", len(scripts))
 	}
 
 	b, ok := FindBuiltin("adaptive_pulse_harvester")
@@ -186,8 +186,8 @@ func TestMultiBatchPerSymbolOptimizerAndZeroLookahead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMultiBatchBacktest failed: %v", err)
 	}
-	if len(rep.Batches) != 3 {
-		t.Fatalf("expected 3 chronological batches on 360 bars, got %d", len(rep.Batches))
+	if len(rep.Batches) < 6 {
+		t.Fatalf("expected >= 6 disjoint batches on 360 bars, got %d", len(rep.Batches))
 	}
 	if rep.Full.FinalEquity <= 0 || math.IsNaN(rep.Full.TotalReturnPct) || math.IsNaN(rep.BatchConsistencyPct) {
 		t.Fatalf("invalid multi-batch metrics: %+v", rep)
@@ -223,4 +223,249 @@ func TestMultiBatchPerSymbolOptimizerAndZeroLookahead(t *testing.T) {
 	}
 	t.Logf("Winner: %s (%s) Ret=%+.2f%% DD=-%.2f%% Grade=%s Score=%.2f Alts=%d",
 		winner.StrategyName, winner.Interval, winner.Full.TotalReturnPct, winner.Full.MaxDrawdownPct, winner.SafetyGrade, winner.Score, len(alts))
+}
+
+func appendSeg(bars []types.Bar, p float64, rets []float64, gapFlags map[int]bool) ([]types.Bar, float64) {
+	baseTS := int64(1700000000) + int64(len(bars))*86400
+	for k, r := range rets {
+		o := p
+		if gapFlags != nil && gapFlags[k] {
+			o = p * (1.0 + r*0.65)
+		}
+		c := math.Max(1.0, p*(1.0+r))
+		hi := math.Max(o, c) * 1.012
+		lo := math.Min(o, c) * 0.988
+		bars = append(bars, types.Bar{
+			Timestamp: baseTS + int64(k)*86400,
+			TimeStr:   "2026-01-01",
+			Open:      o,
+			High:      hi,
+			Low:       lo,
+			Close:     c,
+			Volume:    120000 + math.Abs(r)*2500000,
+		})
+		p = c
+	}
+	return bars, p
+}
+
+func makeMultiRegimeBlackSwanBars() []types.Bar {
+	var bars []types.Bar
+	p := 100.0
+	// 1. Warmup + strong bull (260 bars)
+	seg1 := make([]float64, 260)
+	for i := range seg1 {
+		seg1[i] = 0.0045 + 0.004*math.Sin(float64(i)/9.0)
+	}
+	bars, p = appendSeg(bars, p, seg1, nil)
+	// 2. Prolonged -48% bear crash (160 bars)
+	seg2 := make([]float64, 160)
+	for i := range seg2 {
+		seg2[i] = -0.0042 + 0.006*math.Sin(float64(i)/6.0)
+	}
+	bars, p = appendSeg(bars, p, seg2, nil)
+	// 3. High-vol sawtooth whipsaw chop (220 bars)
+	seg3 := make([]float64, 220)
+	for i := range seg3 {
+		if i%2 == 0 {
+			seg3[i] = 0.022
+		} else {
+			seg3[i] = -0.0215
+		}
+	}
+	bars, p = appendSeg(bars, p, seg3, nil)
+	// 4. Flash crash -28% followed by violent +38% V-squeeze (140 bars)
+	seg4 := make([]float64, 140)
+	gaps := map[int]bool{}
+	for i := range seg4 {
+		if i < 20 {
+			seg4[i] = -0.016
+			if i%5 == 0 {
+				gaps[i] = true
+			}
+		} else if i < 65 {
+			seg4[i] = 0.0075
+		} else {
+			seg4[i] = 0.002 + 0.008*math.Sin(float64(i)/5.0)
+		}
+	}
+	bars, p = appendSeg(bars, p, seg4, gaps)
+	// 5. Parabolic rally + climax reversal (220 bars)
+	seg5 := make([]float64, 220)
+	for i := range seg5 {
+		if i < 160 {
+			seg5[i] = 0.0065 + 0.003*math.Sin(float64(i)/8.0)
+		} else {
+			seg5[i] = -0.008 + 0.004*math.Sin(float64(i)/4.0)
+		}
+	}
+	bars, p = appendSeg(bars, p, seg5, nil)
+	// 6. Late recovery trend (200 bars)
+	seg6 := make([]float64, 200)
+	for i := range seg6 {
+		seg6[i] = 0.003 + 0.005*math.Sin(float64(i)/10.0)
+	}
+	bars, _ = appendSeg(bars, p, seg6, nil)
+	return bars
+}
+
+func makeGapDownFlashCrashBars() []types.Bar {
+	var bars []types.Bar
+	p := 100.0
+	pre := make([]float64, 120)
+	for i := range pre {
+		pre[i] = 0.003
+	}
+	bars, p = appendSeg(bars, p, pre, nil)
+	crash := make([]float64, 80)
+	gaps := map[int]bool{}
+	for i := range crash {
+		if i < 6 {
+			crash[i] = -0.075
+			gaps[i] = true
+		} else if i < 20 {
+			crash[i] = -0.012
+		} else {
+			crash[i] = 0.004
+		}
+	}
+	bars, _ = appendSeg(bars, p, crash, gaps)
+	return bars
+}
+
+func makeSawtoothChopBars() []types.Bar {
+	var bars []types.Bar
+	rets := make([]float64, 200)
+	for i := range rets {
+		if i%2 == 0 {
+			rets[i] = 0.025
+		} else {
+			rets[i] = -0.0245
+		}
+	}
+	bars, _ = appendSeg(bars, 100.0, rets, nil)
+	return bars
+}
+
+func makeSharpVSqueezeBars() []types.Bar {
+	var bars []types.Bar
+	p := 100.0
+	pre := make([]float64, 100)
+	for i := range pre {
+		pre[i] = -0.002
+	}
+	bars, p = appendSeg(bars, p, pre, nil)
+	v := make([]float64, 90)
+	for i := range v {
+		if i < 18 {
+			v[i] = -0.016
+		} else if i < 42 {
+			v[i] = 0.014
+		} else {
+			v[i] = 0.001
+		}
+	}
+	bars, _ = appendSeg(bars, p, v, nil)
+	return bars
+}
+
+func TestTenBatchWalkForwardAndExtremeBlackSwanTorture(t *testing.T) {
+	multiBars := makeMultiRegimeBlackSwanBars()
+	flashBars := makeGapDownFlashCrashBars()
+	chopBars := makeSawtoothChopBars()
+	vSqueezeBars := makeSharpVSqueezeBars()
+	scripts := MarketTailoredScripts()
+
+	// 1. Verify 10 disjoint batches + 5 extreme stress regimes with zero NaN/Inf
+	adaptive, ok := FindBuiltin("adaptive_pulse_harvester")
+	if !ok {
+		t.Fatal("missing adaptive_pulse_harvester")
+	}
+	rep, err := RunMultiBatchBacktest(multiBars, BacktestRequest{
+		Symbol: "BTCUSDT", Market: types.MarketCrypto, Interval: "1d",
+		StrategyID: "adaptive_pulse_harvester", RiskLevel: 85, InitialCapital: 1000000, SlippageBps: 3.0,
+	}, adaptive.Eval, adaptive.Meta.Name, "synthetic_blackswan")
+	if err != nil {
+		t.Fatalf("RunMultiBatchBacktest multi-regime failed: %v", err)
+	}
+	if len(rep.Batches) != 10 {
+		t.Fatalf("expected 10 disjoint batches on 1200 bars, got %d", len(rep.Batches))
+	}
+	if len(rep.StressRegimes) != 5 {
+		t.Fatalf("expected 5 extreme stress regimes, got %d", len(rep.StressRegimes))
+	}
+	for _, sr := range rep.StressRegimes {
+		if math.IsNaN(sr.ReturnPct) || math.IsInf(sr.ReturnPct, 0) || math.IsNaN(sr.MaxDDPct) {
+			t.Fatalf("NaN/Inf in stress regime %+v", sr)
+		}
+	}
+	t.Logf("10-Batch Multi-Regime Crypto: Full=%+.2f%% (Bench=%+.2f%%) DD=-%.2f%% CrisisAlpha=%+.2f%% Surv=%.0f%% WorstExtDD=-%.2f%%",
+		rep.Full.TotalReturnPct, rep.Full.BenchmarkPct, rep.Full.MaxDrawdownPct, rep.CrisisAlphaPct, rep.ExtremeSurvivalPct, rep.WorstExtremeDDPct)
+
+	// 2. Verify aggressive OptimizeForSymbol captures strong profit AND positive Crisis Alpha across the 1200-bar Black-Swan series
+	winner, _, err := OptimizeForSymbol(
+		map[string][]types.Bar{"1d": multiBars},
+		map[string]string{"1d": "synthetic_multi"},
+		"BTCUSDT", "比特币", types.MarketCrypto, "aggressive", scripts,
+	)
+	if err != nil {
+		t.Fatalf("OptimizeForSymbol aggressive failed: %v", err)
+	}
+	if winner.Full.TotalReturnPct <= 0 {
+		t.Fatalf("aggressive winner failed to profit on multi-regime series: %+.2f%%", winner.Full.TotalReturnPct)
+	}
+	if winner.CrisisAlphaPct <= 0 {
+		t.Fatalf("aggressive winner failed to deliver positive Crisis Alpha: %+.2f%%", winner.CrisisAlphaPct)
+	}
+	t.Logf("Aggressive Winner: %s Ret=%+.2f%% DD=-%.2f%% CrisisAlpha=%+.2f%% Surv=%.0f%%",
+		winner.StrategyName, winner.Full.TotalReturnPct, winner.Full.MaxDrawdownPct, winner.CrisisAlphaPct, winner.ExtremeSurvivalPct)
+
+	// 3. Torture scenarios: Gap-down flash crash, 200-bar sawtooth chop, sharp V-squeeze reversal
+	for _, sc := range []struct {
+		name string
+		bars []types.Bar
+		mkt  types.MarketClass
+	}{
+		{"GapDownFlashCrash", flashBars, types.MarketUSStock},
+		{"SawtoothChop200", chopBars, types.MarketCrypto},
+		{"SharpVSqueeze", vSqueezeBars, types.MarketCrypto},
+	} {
+		r, rerr := RunBacktest(sc.bars, BacktestRequest{
+			Symbol: "TEST", Market: sc.mkt, Interval: "1d",
+			StrategyID: "adaptive_pulse_harvester", RiskLevel: 88, InitialCapital: 1000000, SlippageBps: 5.0,
+		}, adaptive.Eval, adaptive.Meta.Name, "torture")
+		if rerr != nil {
+			t.Fatalf("%s backtest error: %v", sc.name, rerr)
+		}
+		if math.IsNaN(r.FinalEquity) || r.FinalEquity <= 0 || r.MaxDrawdownPct > 45.0 {
+			t.Fatalf("%s blew up: eq=%.2f ret=%+.2f%% dd=-%.2f%%", sc.name, r.FinalEquity, r.TotalReturnPct, r.MaxDrawdownPct)
+		}
+		t.Logf("Torture %-18s: Ret=%+6.2f%% (Bench=%+6.2f%%) DD=-%5.2f%% Trades=%d",
+			sc.name, r.TotalReturnPct, r.BenchmarkPct, r.MaxDrawdownPct, r.TotalTrades)
+	}
+
+	// 4. Verify new tpl_aggressive_extreme_alpha script runs cleanly under extreme regimes
+	var extScript types.CustomScript
+	for _, s := range scripts {
+		if s.ID == "tpl_aggressive_extreme_alpha" {
+			extScript = s
+			break
+		}
+	}
+	if extScript.ID == "" {
+		t.Fatal("missing tpl_aggressive_extreme_alpha template")
+	}
+	ev, err := BuildJSEvaluator(extScript.Code)
+	if err != nil {
+		t.Fatalf("tpl_aggressive_extreme_alpha compile error: %v", err)
+	}
+	extRep, err := RunMultiBatchBacktest(multiBars, BacktestRequest{
+		Symbol: "BTCUSDT", Market: types.MarketCrypto, Interval: "1d",
+		StrategyID: "custom:" + extScript.ID, RiskLevel: 85, InitialCapital: 1000000, SlippageBps: 3.0,
+	}, ev, extScript.Name, "synthetic_blackswan")
+	if err != nil || len(extRep.Batches) != 10 || len(extRep.StressRegimes) != 5 {
+		t.Fatalf("tpl_aggressive_extreme_alpha multi-batch invalid: err=%v batches=%d stress=%d", err, len(extRep.Batches), len(extRep.StressRegimes))
+	}
+	t.Logf("tpl_aggressive_extreme_alpha: Ret=%+.2f%% DD=-%.2f%% CrisisAlpha=%+.2f%% Surv=%.0f%%",
+		extRep.Full.TotalReturnPct, extRep.Full.MaxDrawdownPct, extRep.CrisisAlphaPct, extRep.ExtremeSurvivalPct)
 }

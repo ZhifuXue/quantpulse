@@ -309,8 +309,9 @@ type BotInstance struct {
 	LastSignal     string      `json:"lastSignal"`
 	LastReason     string      `json:"lastReason"`
 	LastAIDecision *AIDecision `json:"lastAiDecision,omitempty"`
-	LastPrice      float64     `json:"lastPrice"`
-	CyclesRun      int64       `json:"cyclesRun"`
+	LastPrice         float64     `json:"lastPrice"`
+	TrailingStopPrice float64     `json:"trailingStopPrice,omitempty"`
+	CyclesRun         int64       `json:"cyclesRun"`
 	TradesExecuted int64       `json:"tradesExecuted"`
 	RealizedPnL    float64     `json:"realizedPnl"`
 	LastRunAt      int64       `json:"lastRunAt"`

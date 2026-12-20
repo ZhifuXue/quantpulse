@@ -1208,7 +1208,7 @@ func (s *Server) fetchSymbolTimeframes(ctx context.Context, sym string, mkt type
 		wg.Add(1)
 		go func(interval string) {
 			defer wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			bars, src, err := s.Router.GetKlines(cctx, sym, interval, limit, "")
 			if err == nil && len(bars) >= 40 {
@@ -1243,13 +1243,13 @@ func (s *Server) handleMultiBatchBacktest(w http.ResponseWriter, r *http.Request
 		req.Interval = strategy.ProfileForMarket(req.Market).OptimalInterval
 	}
 	if req.Limit <= 0 {
-		req.Limit = 900
+		req.Limit = 2400
 	}
 	if req.RiskLevel <= 0 {
 		req.RiskLevel = 65
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	bars, src, err := s.Router.GetKlines(ctx, req.Symbol, req.Interval, req.Limit, "")
 	if err != nil {
@@ -1324,7 +1324,7 @@ func (s *Server) handleMultiSymbolMatrix(w http.ResponseWriter, r *http.Request)
 		req.RiskProfile = "balanced"
 	}
 	if req.Limit <= 0 {
-		req.Limit = 900
+		req.Limit = 2400
 	}
 	syms := req.Symbols
 	if len(syms) == 0 {
@@ -1349,7 +1349,7 @@ func (s *Server) handleMultiSymbolMatrix(w http.ResponseWriter, r *http.Request)
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			mkt := market.ClassifySymbol(sCode)
-			cctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			cctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 			defer cancel()
 			barsMap, srcMap := s.fetchSymbolTimeframes(cctx, sCode, mkt, req.Limit)
 			best, _, err := strategy.OptimizeForSymbol(barsMap, srcMap, sCode, s.lookupDisplayName(sCode), mkt, req.RiskProfile, scripts)
@@ -1427,9 +1427,9 @@ func (s *Server) handleSmartPlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mkt := market.ClassifySymbol(req.Symbol)
-	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	barsMap, srcMap := s.fetchSymbolTimeframes(ctx, req.Symbol, mkt, 900)
+	barsMap, srcMap := s.fetchSymbolTimeframes(ctx, req.Symbol, mkt, 2400)
 	best, alts, err := strategy.OptimizeForSymbol(barsMap, srcMap, req.Symbol, s.lookupDisplayName(req.Symbol), mkt, req.RiskProfile, s.Store.Snapshot().CustomScripts)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1508,7 +1508,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	createdBots := make([]types.BotInstance, 0, len(req.Symbols))
 	notes := make([]string, 0)
 
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 65*time.Second)
 	defer cancel()
 
 	for _, rawSym := range req.Symbols {
@@ -1529,7 +1529,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 			}
 		}
 
-		barsMap, srcMap := s.fetchSymbolTimeframes(ctx, sym, mkt, 900)
+		barsMap, srcMap := s.fetchSymbolTimeframes(ctx, sym, mkt, 2400)
 		best, _, err := strategy.OptimizeForSymbol(barsMap, srcMap, sym, s.lookupDisplayName(sym), mkt, req.RiskProfile, scripts)
 		if err != nil {
 			continue
@@ -1556,7 +1556,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	}
 
 	acct, _ := s.Brokers.Paper.GetAccount(r.Context())
-	summary := fmt.Sprintf("已为 %d 个交易品种完成 3 批次真实历史数据寻优并自动启动全托管机器人（已自动配置日亏熔断 -%.1f%% / 最大回撤停机 -%.1f%%）",
+	summary := fmt.Sprintf("已为 %d 个交易品种完成 10 批次长周期真数据 + 5 大极端行情抗压寻优并自动启动全托管机器人（已自动配置日亏熔断 -%.1f%% / 最大回撤停机 -%.1f%%）",
 		len(createdBots), recRisk.MaxDailyLossPct, recRisk.MaxDrawdownPct)
 	if len(notes) > 0 {
 		summary += "；" + strings.Join(notes, "；")

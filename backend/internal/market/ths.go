@@ -240,8 +240,8 @@ func (c *THSClient) FetchKlines(ctx context.Context, symbol, interval string, li
 	if limit <= 0 {
 		limit = 260
 	}
-	if limit > 1000 {
-		limit = 1000
+	if limit > 3000 {
+		limit = 3000
 	}
 	klt := "101" // daily
 	switch interval {
@@ -260,20 +260,37 @@ func (c *THSClient) FetchKlines(ctx context.Context, symbol, interval string, li
 	case "1M", "month":
 		klt = "103"
 	}
+	emCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
 	u := fmt.Sprintf("%s?secid=%s&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt=%s&fqt=1&end=20500101&lmt=%d", c.emKlineURL, secid, klt, limit)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(emCtx, http.MethodGet, u, nil)
 	if err != nil {
+		if ctx.Err() == nil {
+			if sBars, sErr := c.fetchSinaCNKlines(ctx, symbol, interval, limit); sErr == nil && len(sBars) > 0 {
+				return sBars, nil
+			}
+		}
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse-THS/1.0)")
 	req.Header.Set("Referer", "https://quote.eastmoney.com/")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		if ctx.Err() == nil {
+			if sBars, sErr := c.fetchSinaCNKlines(ctx, symbol, interval, limit); sErr == nil && len(sBars) > 0 {
+				return sBars, nil
+			}
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if err != nil {
+		if ctx.Err() == nil {
+			if sBars, sErr := c.fetchSinaCNKlines(ctx, symbol, interval, limit); sErr == nil && len(sBars) > 0 {
+				return sBars, nil
+			}
+		}
 		return nil, err
 	}
 	var payload struct {
@@ -282,6 +299,11 @@ func (c *THSClient) FetchKlines(ctx context.Context, symbol, interval string, li
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
+		if ctx.Err() == nil {
+			if sBars, sErr := c.fetchSinaCNKlines(ctx, symbol, interval, limit); sErr == nil && len(sBars) > 0 {
+				return sBars, nil
+			}
+		}
 		return nil, err
 	}
 	bars := make([]types.Bar, 0, len(payload.Data.Klines))
@@ -314,7 +336,90 @@ func (c *THSClient) FetchKlines(ctx context.Context, symbol, interval string, li
 		})
 	}
 	if len(bars) == 0 {
+		if ctx.Err() == nil {
+			if sBars, sErr := c.fetchSinaCNKlines(ctx, symbol, interval, limit); sErr == nil && len(sBars) > 0 {
+				return sBars, nil
+			}
+		}
 		return nil, fmt.Errorf("empty THS/Eastmoney klines for %s", symbol)
+	}
+	return bars, nil
+}
+
+func (c *THSClient) fetchSinaCNKlines(ctx context.Context, symbol, interval string, limit int) ([]types.Bar, error) {
+	code, mkt := NormalizeTencentSymbol(symbol)
+	if mkt != types.MarketCNStock {
+		return nil, fmt.Errorf("sina cn kline fallback only for CN stocks: %s", symbol)
+	}
+	scale := "240"
+	switch interval {
+	case "", "1d", "day":
+		scale = "240"
+	case "1m", "5m":
+		scale = "5"
+	case "15m":
+		scale = "15"
+	case "30m":
+		scale = "30"
+	case "60m", "1h":
+		scale = "60"
+	default:
+		scale = "240"
+	}
+	if limit <= 0 {
+		limit = 260
+	}
+	if limit > 2500 {
+		limit = 2500
+	}
+	u := fmt.Sprintf("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=%s&scale=%s&ma=no&datalen=%d",
+		code, scale, limit)
+	sCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(sCtx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse-THS/1.0)")
+	req.Header.Set("Referer", "https://finance.sina.com.cn/")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("sina cn kline HTTP %d", resp.StatusCode)
+	}
+	var rows []struct {
+		Day    string `json:"day"`
+		Open   string `json:"open"`
+		High   string `json:"high"`
+		Low    string `json:"low"`
+		Close  string `json:"close"`
+		Volume string `json:"volume"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&rows); err != nil {
+		return nil, err
+	}
+	bars := make([]types.Bar, 0, len(rows))
+	for _, r := range rows {
+		cl := parseFloat(r.Close)
+		op := parseFloat(r.Open)
+		if cl <= 0 || op <= 0 {
+			continue
+		}
+		bars = append(bars, types.Bar{
+			Timestamp: parseFlexibleTime(r.Day),
+			TimeStr:   r.Day,
+			Open:      op,
+			High:      parseFloat(r.High),
+			Low:       parseFloat(r.Low),
+			Close:     cl,
+			Volume:    parseFloat(r.Volume),
+		})
+	}
+	if len(bars) == 0 {
+		return nil, fmt.Errorf("empty sina cn klines for %s", symbol)
 	}
 	return bars, nil
 }

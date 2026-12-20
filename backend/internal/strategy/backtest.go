@@ -18,6 +18,8 @@ type BacktestRequest struct {
 	InitialCapital float64           `json:"initialCapital"` // Default 100000
 	SlippageBps    float64           `json:"slippageBps"`    // Default 3.0 bps
 	Limit          int               `json:"limit"`          // Bars count
+	EvalStartIdx   int               `json:"evalStartIdx,omitempty"`
+	NumBatches     int               `json:"numBatches,omitempty"`
 }
 
 type TradeMarker struct {
@@ -63,6 +65,67 @@ type BacktestResult struct {
 	Bars              []types.Bar         `json:"bars,omitempty"`
 }
 
+// ApplyExtremeRiskGovernor enforces strictly causal per-trade equity risk budgeting,
+// high-water-mark portfolio profit-giveback bounds, and smooth anti-martingale drawdown tapering.
+// Shared identically by RunBacktest and live autopilot.Daemon.
+func ApplyExtremeRiskGovernor(sig types.Signal, riskLevel int, curWeight, currentDrawdownPct float64) types.Signal {
+	rScale := clampRisk(riskLevel)
+	absCur := math.Abs(curWeight)
+
+	maxGiveback := 0.065 + 0.035*rScale
+	if currentDrawdownPct > 7.5 {
+		maxGiveback = math.Max(0.028, maxGiveback-(currentDrawdownPct-7.5)*0.009)
+	}
+	maxHoldSL := math.Max(0.022, math.Min(0.155, maxGiveback/math.Max(absCur, 0.25)))
+
+	switch sig.Action {
+	case "BUY", "SHORT":
+		maxSL := 0.11
+		if currentDrawdownPct > 7.5 {
+			maxSL = math.Max(0.052, 0.11-(currentDrawdownPct-7.5)*0.009)
+		}
+		if sig.StopLossPct <= 0 {
+			sig.StopLossPct = math.Min(0.065, maxSL)
+		} else if sig.StopLossPct > maxSL {
+			sig.StopLossPct = maxSL
+		}
+		sameDir := (sig.Action == "BUY" && curWeight > 0.05) || (sig.Action == "SHORT" && curWeight < -0.05)
+		if sameDir && sig.StopLossPct > maxHoldSL {
+			sig.StopLossPct = maxHoldSL
+		}
+
+		maxEqRisk := 0.022 + 0.028*rScale
+		w := math.Abs(sig.TargetWeight)
+		if w <= 0 {
+			w = 0.35
+		}
+		if w*sig.StopLossPct > maxEqRisk {
+			w = maxEqRisk / sig.StopLossPct
+		}
+		if currentDrawdownPct > 6.0 {
+			ddMult := 1.0 - (currentDrawdownPct-6.0)/9.0
+			if ddMult < 0.18 {
+				ddMult = 0.18
+			}
+			w *= ddMult
+		}
+		if w < 0.05 {
+			w = 0.05
+		}
+		sig.TargetWeight = w
+
+	case "HOLD":
+		if absCur > 0.05 {
+			if sig.StopLossPct <= 0 && currentDrawdownPct > 8.0 {
+				sig.StopLossPct = maxHoldSL
+			} else if sig.StopLossPct > maxHoldSL {
+				sig.StopLossPct = maxHoldSL
+			}
+		}
+	}
+	return sig
+}
+
 // RunBacktest executes a strictly zero-lookahead event-driven simulation:
 // - Signal computed using bars[:i+1] ONLY
 // - Order fills at next bar open (bars[i+1].Open) with realistic slippage & market-specific fees
@@ -98,11 +161,16 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 	takeProfitPrice := 0.0
 	lastBuyBar := -999
 
+	startIdx := 0
+	if req.EvalStartIdx > 0 && req.EvalStartIdx < n-15 {
+		startIdx = req.EvalStartIdx
+	}
+
 	peakEquity := initCap
 	maxDD := 0.0
-	firstClose := bars[0].Close
+	firstClose := bars[startIdx].Close
 
-	equityCurve := make([]types.EquityPoint, 0, n)
+	equityCurve := make([]types.EquityPoint, 0, n-startIdx)
 	var trades []TradeMarker
 	var barReturns []float64
 	prevEquity := initCap
@@ -111,15 +179,15 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 	var sumWinPct, sumLossPct float64
 	winCount, lossCount := 0, 0
 
-	// Split point for out-of-sample (last 35% of history) walk-forward consistency metric
-	oosSplitIdx := int(float64(n) * 0.65)
+	// Split point for out-of-sample (last 35% of evaluated history) walk-forward consistency metric
+	oosSplitIdx := startIdx + int(float64(n-startIdx)*0.65)
 	oosStartEquity := initCap
 	allowShort := req.Market == types.MarketForex || req.Market == types.MarketCrypto
 
-	for i := 0; i < n; i++ {
+	for i := startIdx; i < n; i++ {
 		b := bars[i]
 
-		// 1. Check intra-bar protective stop-loss / take-profit (honoring T+1 on CN_STOCK)
+		// 1. Check intra-bar protective stop-loss / take-profit with honest gap-open execution (honoring T+1 on CN_STOCK)
 		canSellToday := req.Market != types.MarketCNStock || i > lastBuyBar
 		if qty > 0 && canSellToday {
 			hitSL := stopLossPrice > 0 && b.Low <= stopLossPrice
@@ -127,8 +195,16 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 			if hitSL || hitTP {
 				exitPx := stopLossPrice
 				reason := "触发保护性止损"
-				if !hitSL && hitTP {
+				if hitSL {
+					if b.Open > 0 && b.Open < stopLossPrice {
+						exitPx = b.Open
+						reason = "跳空低开触及止损"
+					}
+				} else if hitTP {
 					exitPx = takeProfitPrice
+					if b.Open > takeProfitPrice {
+						exitPx = b.Open
+					}
 					reason = "触发目标止盈"
 				}
 				fillPx := exitPx * (1.0 - slipBps/10000.0)
@@ -173,8 +249,16 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 			if hitSL || hitTP {
 				exitPx := stopLossPrice
 				reason := "空头触发保护性止损"
-				if !hitSL && hitTP {
+				if hitSL {
+					if b.Open > 0 && b.Open > stopLossPrice {
+						exitPx = b.Open
+						reason = "跳空高开空头止损"
+					}
+				} else if hitTP {
 					exitPx = takeProfitPrice
+					if b.Open > 0 && b.Open < takeProfitPrice {
+						exitPx = b.Open
+					}
 					reason = "空头触发目标止盈"
 				}
 				fillPx := exitPx * (1.0 + slipBps/10000.0)
@@ -229,7 +313,7 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 		if i == oosSplitIdx {
 			oosStartEquity = equity
 		}
-		if i > 0 && prevEquity > 0 {
+		if i > startIdx && prevEquity > 0 {
 			barReturns = append(barReturns, (equity-prevEquity)/prevEquity)
 		}
 		prevEquity = equity
@@ -246,13 +330,19 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 			DrawdownPct: round4(dd),
 		})
 
-		// 3. Evaluate strategy strictly on history up to bar i (zero lookahead!) and execute at bars[i+1].Open
+		// 3. Evaluate strategy strictly on history up to bar i (capped sliding window 340 bars, zero lookahead!)
 		if i < n-1 {
 			curWeight := 0.0
 			if equity > 0 {
 				curWeight = (qty * b.Close) / equity
 			}
-			sig := eval(bars[:i+1], riskLvl, curWeight)
+			window := bars[:i+1]
+			// 3. Evaluate strategy strictly on history up to bar i (capped sliding window 220 bars, zero lookahead!)
+			if len(window) > 220 {
+				window = window[len(window)-220:]
+			}
+			sig := eval(window, riskLvl, curWeight)
+			sig = ApplyExtremeRiskGovernor(sig, riskLvl, curWeight, dd)
 			nextBar := bars[i+1]
 			nextOpen := nextBar.Open
 			if nextOpen <= 0 {
@@ -319,7 +409,10 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 							cash -= notional + fee
 							lastBuyBar = i + 1
 							if sig.StopLossPct > 0 {
-								stopLossPrice = fillPx * (1.0 - sig.StopLossPct)
+								candSL := fillPx * (1.0 - sig.StopLossPct)
+								if candSL > stopLossPrice {
+									stopLossPrice = candSL
+								}
 							}
 							if sig.TakeProfitPct > 0 {
 								takeProfitPrice = fillPx * (1.0 + sig.TakeProfitPct)
@@ -335,6 +428,11 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 								Reason:    sig.Reason,
 							})
 						}
+					}
+				} else if qty > 1e-6 && sig.StopLossPct > 0 {
+					candSL := b.Close * (1.0 - sig.StopLossPct)
+					if candSL > stopLossPrice {
+						stopLossPrice = candSL
 					}
 				}
 
@@ -392,42 +490,56 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 							Reason:    sig.Reason,
 						})
 					}
-				} else if qty < -1e-6 && sig.Action == "CLOSE" {
+				} else if qty < -1e-6 && (sig.Action == "CLOSE" || (sig.Action == "SELL" && math.Abs(sig.TargetWeight) > 0.02)) {
 					shortQty := -qty
-					fillPx := nextOpen * (1.0 + slipBps/10000.0)
-					notional := shortQty * fillPx
-					fee := risk.EstimateFee(req.Market, types.SideBuy, notional)
-					pnl := (avgCost-fillPx)*shortQty - fee
-					retPct := 0.0
-					if avgCost > 0 {
-						retPct = (avgCost - fillPx) / avgCost * 100.0
+					coverQty := shortQty
+					if sig.Action == "SELL" && math.Abs(sig.TargetWeight) > 0.02 {
+						keepShort := (equity * math.Abs(sig.TargetWeight)) / nextOpen
+						if keepShort < shortQty {
+							coverQty = shortQty - keepShort
+						} else {
+							coverQty = 0
+						}
 					}
-					cash -= notional + fee
-					if pnl >= 0 {
-						grossProfit += pnl
-						winCount++
-						sumWinPct += retPct
-					} else {
-						grossLoss += -pnl
-						lossCount++
-						sumLossPct += retPct
+					if coverQty > 1e-6 {
+						fillPx := nextOpen * (1.0 + slipBps/10000.0)
+						notional := coverQty * fillPx
+						fee := risk.EstimateFee(req.Market, types.SideBuy, notional)
+						pnl := (avgCost-fillPx)*coverQty - fee
+						retPct := 0.0
+						if avgCost > 0 {
+							retPct = (avgCost - fillPx) / avgCost * 100.0
+						}
+						cash -= notional + fee
+						qty += coverQty
+						if qty >= -1e-6 {
+							qty = 0
+							avgCost = 0
+							stopLossPrice = 0
+							takeProfitPrice = 0
+						}
+						if pnl >= 0 {
+							grossProfit += pnl
+							winCount++
+							sumWinPct += retPct
+						} else {
+							grossLoss += -pnl
+							lossCount++
+							sumLossPct += retPct
+						}
+						trades = append(trades, TradeMarker{
+							Index:     i + 1,
+							Timestamp: nextBar.Timestamp,
+							TimeStr:   nextBar.TimeStr,
+							Side:      "BUY",
+							Price:     round4(fillPx),
+							Quantity:  round4(coverQty),
+							Fee:       round4(fee),
+							PnL:       round4(pnl),
+							ReturnPct: round4(retPct),
+							Reason:    "平空回补: " + sig.Reason,
+						})
 					}
-					trades = append(trades, TradeMarker{
-						Index:     i + 1,
-						Timestamp: nextBar.Timestamp,
-						TimeStr:   nextBar.TimeStr,
-						Side:      "BUY",
-						Price:     round4(fillPx),
-						Quantity:  round4(shortQty),
-						Fee:       round4(fee),
-						PnL:       round4(pnl),
-						ReturnPct: round4(retPct),
-						Reason:    "平空回补: " + sig.Reason,
-					})
-					qty = 0
-					avgCost = 0
-					stopLossPrice = 0
-					takeProfitPrice = 0
 				}
 
 			case "SHORT":
@@ -521,7 +633,10 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 							qty -= shortQty
 							cash += notional - fee
 							if sig.StopLossPct > 0 {
-								stopLossPrice = fillPx * (1.0 + sig.StopLossPct)
+								candSL := fillPx * (1.0 + sig.StopLossPct)
+								if stopLossPrice == 0 || candSL < stopLossPrice {
+									stopLossPrice = candSL
+								}
 							}
 							if sig.TakeProfitPct > 0 {
 								takeProfitPrice = fillPx * (1.0 - sig.TakeProfitPct)
@@ -536,6 +651,26 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 								Fee:       round4(fee),
 								Reason:    "[双向做空] " + sig.Reason,
 							})
+						}
+					} else if qty < -1e-6 && sig.StopLossPct > 0 {
+						candSL := b.Close * (1.0 + sig.StopLossPct)
+						if stopLossPrice == 0 || candSL < stopLossPrice {
+							stopLossPrice = candSL
+						}
+					}
+				}
+
+			case "HOLD":
+				if sig.StopLossPct > 0 {
+					if qty > 1e-6 {
+						candSL := b.Close * (1.0 - sig.StopLossPct)
+						if candSL > stopLossPrice {
+							stopLossPrice = candSL
+						}
+					} else if qty < -1e-6 {
+						candSL := b.Close * (1.0 + sig.StopLossPct)
+						if stopLossPrice == 0 || candSL < stopLossPrice {
+							stopLossPrice = candSL
 						}
 					}
 				}
@@ -589,7 +724,8 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 	case "1w":
 		periodsPerYear = 52
 	}
-	years := float64(n) / periodsPerYear
+	evalBars := n - startIdx
+	years := float64(evalBars) / periodsPerYear
 	if years < 0.05 {
 		years = 0.05
 	}
@@ -633,7 +769,7 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 		Symbol:            req.Symbol,
 		Interval:          req.Interval,
 		DataSource:        dataSource,
-		BarsAnalyzed:      n,
+		BarsAnalyzed:      evalBars,
 		InitialCapital:    round4(initCap),
 		FinalEquity:       round4(finalEq),
 		TotalReturnPct:    round4(totalRetPct),

@@ -121,7 +121,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  runSymbolMatrix: (symbols: string[], riskProfile = 'balanced', limit = 900) =>
+  runSymbolMatrix: (symbols: string[], riskProfile = 'balanced', limit = 2400) =>
     request<{ ok: boolean; riskProfile: string; count: number; reports: MultiBatchReport[] }>('/api/backtest/matrix', {
       method: 'POST',
       body: JSON.stringify({ symbols, riskProfile, limit }),

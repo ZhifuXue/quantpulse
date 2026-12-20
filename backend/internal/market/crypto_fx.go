@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -294,8 +295,10 @@ func (c *CryptoFXClient) fetchOKXQuote(ctx context.Context, sym string) (types.Q
 
 func (c *CryptoFXClient) FetchCryptoKlines(ctx context.Context, symbol, interval string, limit int) ([]types.Bar, error) {
 	sym := NormalizeCryptoSymbol(symbol)
-	if limit <= 0 || limit > 1000 {
+	if limit <= 0 {
 		limit = 300
+	} else if limit > 3000 {
+		limit = 3000
 	}
 	bnInt := interval
 	switch interval {
@@ -307,32 +310,76 @@ func (c *CryptoFXClient) FetchCryptoKlines(ctx context.Context, symbol, interval
 		bnInt = "1w"
 	}
 	for _, base := range c.binanceMirrors {
-		u := fmt.Sprintf("%s/api/v3/klines?symbol=%s&interval=%s&limit=%d", base, url.QueryEscape(sym), url.QueryEscape(bnInt), limit)
+		bars, err := c.fetchBinanceKlinesPaged(ctx, base, sym, bnInt, limit)
+		if err == nil && len(bars) > 0 {
+			return bars, nil
+		}
+	}
+	return c.fetchOKXKlines(ctx, sym, bnInt, limit)
+}
+
+func (c *CryptoFXClient) fetchBinanceKlinesPaged(ctx context.Context, base, sym, bnInt string, limit int) ([]types.Bar, error) {
+	pages := (limit + 999) / 1000
+	if pages > 3 {
+		pages = 3
+	}
+	var endMs int64
+	seen := make(map[int64]types.Bar, limit)
+	for p := 0; p < pages; p++ {
+		pageLim := limit - len(seen)
+		if pageLim <= 0 {
+			break
+		}
+		if pageLim > 1000 {
+			pageLim = 1000
+		}
+		u := fmt.Sprintf("%s/api/v3/klines?symbol=%s&interval=%s&limit=%d", base, url.QueryEscape(sym), url.QueryEscape(bnInt), pageLim)
+		if endMs > 0 {
+			u += fmt.Sprintf("&endTime=%d", endMs)
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
-			continue
+			if len(seen) > 0 {
+				break
+			}
+			return nil, err
 		}
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
-			continue
+			if len(seen) > 0 {
+				break
+			}
+			return nil, err
 		}
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 		resp.Body.Close()
 		if rerr != nil || resp.StatusCode != http.StatusOK {
-			continue
+			if len(seen) > 0 {
+				break
+			}
+			return nil, fmt.Errorf("binance klines HTTP %d", resp.StatusCode)
 		}
 		var rows [][]json.RawMessage
 		if err := json.Unmarshal(raw, &rows); err != nil {
-			continue
+			if len(seen) > 0 {
+				break
+			}
+			return nil, err
 		}
-		bars := make([]types.Bar, 0, len(rows))
+		if len(rows) == 0 {
+			break
+		}
+		earliestMs := int64(0)
 		for _, r := range rows {
 			if len(r) < 6 {
 				continue
 			}
 			openMs := int64(parseRawFloat(r[0]))
+			if earliestMs == 0 || openMs < earliestMs {
+				earliestMs = openMs
+			}
 			ts := openMs / 1000
-			bars = append(bars, types.Bar{
+			seen[ts] = types.Bar{
 				Timestamp: ts,
 				TimeStr:   time.Unix(ts, 0).UTC().Format("2006-01-02 15:04"),
 				Open:      parseRawFloat(r[1]),
@@ -340,13 +387,25 @@ func (c *CryptoFXClient) FetchCryptoKlines(ctx context.Context, symbol, interval
 				Low:       parseRawFloat(r[3]),
 				Close:     parseRawFloat(r[4]),
 				Volume:    parseRawFloat(r[5]),
-			})
+			}
 		}
-		if len(bars) > 0 {
-			return bars, nil
+		if len(rows) < 1000 || earliestMs <= 1 {
+			break
 		}
+		endMs = earliestMs - 1
 	}
-	return c.fetchOKXKlines(ctx, sym, bnInt, limit)
+	if len(seen) == 0 {
+		return nil, fmt.Errorf("empty binance klines for %s", sym)
+	}
+	bars := make([]types.Bar, 0, len(seen))
+	for _, b := range seen {
+		bars = append(bars, b)
+	}
+	sort.Slice(bars, func(i, j int) bool { return bars[i].Timestamp < bars[j].Timestamp })
+	if len(bars) > limit {
+		bars = bars[len(bars)-limit:]
+	}
+	return bars, nil
 }
 
 func (c *CryptoFXClient) fetchOKXKlines(ctx context.Context, sym, interval string, limit int) ([]types.Bar, error) {
@@ -368,47 +427,86 @@ func (c *CryptoFXClient) fetchOKXKlines(ctx context.Context, sym, interval strin
 	case "1d", "day":
 		okxBar = "1D"
 	}
-	if limit > 300 {
+	if limit <= 0 {
 		limit = 300
+	} else if limit > 1200 {
+		limit = 1200
 	}
-	u := fmt.Sprintf("%s/api/v5/market/candles?instId=%s&bar=%s&limit=%d", c.okxBase, url.QueryEscape(instID), okxBar, limit)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
+	pages := (limit + 299) / 300
+	if pages > 4 {
+		pages = 4
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	var payload struct {
-		Data [][]string `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&payload); err != nil {
-		return nil, err
-	}
-	n := len(payload.Data)
-	bars := make([]types.Bar, 0, n)
-	// OKX returns newest first; reverse to ascending chronological order
-	for i := n - 1; i >= 0; i-- {
-		r := payload.Data[i]
-		if len(r) < 6 {
-			continue
+	seen := make(map[int64]types.Bar, limit)
+	afterMs := int64(0)
+	for p := 0; p < pages; p++ {
+		pageLim := 300
+		if rem := limit - len(seen); rem < pageLim {
+			pageLim = rem
 		}
-		ms := int64(parseFloat(r[0]))
-		ts := ms / 1000
-		bars = append(bars, types.Bar{
-			Timestamp: ts,
-			TimeStr:   time.Unix(ts, 0).UTC().Format("2006-01-02 15:04"),
-			Open:      parseFloat(r[1]),
-			High:      parseFloat(r[2]),
-			Low:       parseFloat(r[3]),
-			Close:     parseFloat(r[4]),
-			Volume:    parseFloat(r[5]),
-		})
+		if pageLim <= 0 {
+			break
+		}
+		u := fmt.Sprintf("%s/api/v5/market/candles?instId=%s&bar=%s&limit=%d", c.okxBase, url.QueryEscape(instID), okxBar, pageLim)
+		if afterMs > 0 {
+			u += fmt.Sprintf("&after=%d", afterMs)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			if len(seen) > 0 {
+				break
+			}
+			return nil, err
+		}
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			if len(seen) > 0 {
+				break
+			}
+			return nil, err
+		}
+		var payload struct {
+			Data [][]string `json:"data"`
+		}
+		derr := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&payload)
+		resp.Body.Close()
+		if derr != nil || len(payload.Data) == 0 {
+			break
+		}
+		earliestMs := int64(0)
+		for _, r := range payload.Data {
+			if len(r) < 6 {
+				continue
+			}
+			ms := int64(parseFloat(r[0]))
+			if earliestMs == 0 || ms < earliestMs {
+				earliestMs = ms
+			}
+			ts := ms / 1000
+			seen[ts] = types.Bar{
+				Timestamp: ts,
+				TimeStr:   time.Unix(ts, 0).UTC().Format("2006-01-02 15:04"),
+				Open:      parseFloat(r[1]),
+				High:      parseFloat(r[2]),
+				Low:       parseFloat(r[3]),
+				Close:     parseFloat(r[4]),
+				Volume:    parseFloat(r[5]),
+			}
+		}
+		if len(payload.Data) < 300 || earliestMs <= 1 {
+			break
+		}
+		afterMs = earliestMs
 	}
-	if len(bars) == 0 {
+	if len(seen) == 0 {
 		return nil, fmt.Errorf("empty okx candles")
+	}
+	bars := make([]types.Bar, 0, len(seen))
+	for _, b := range seen {
+		bars = append(bars, b)
+	}
+	sort.Slice(bars, func(i, j int) bool { return bars[i].Timestamp < bars[j].Timestamp })
+	if len(bars) > limit {
+		bars = bars[len(bars)-limit:]
 	}
 	return bars, nil
 }
@@ -513,13 +611,20 @@ func (c *CryptoFXClient) FetchForexKlines(ctx context.Context, symbol, interval 
 	if limit <= 0 {
 		limit = 260
 	}
-	if limit > 1000 {
-		limit = 1000
+	if limit > 3000 {
+		limit = 3000
+	}
+	isFXIntraday := interval == "1h" || interval == "60m" || interval == "4h"
+	isMajorFX := sym == "EURUSD" || sym == "USDJPY" || sym == "GBPUSD" || sym == "AUDUSD" || sym == "USDCHF" || sym == "USDCNH"
+	if isFXIntraday && limit > 1050 && isMajorFX {
+		if yBars, yerr := c.fetchYahooFXKlines(ctx, sym+"=X", interval, limit); yerr == nil && len(yBars) >= 200 {
+			return yBars, nil
+		}
 	}
 	if interval == "4h" {
 		need := limit * 4
-		if need > 1023 {
-			need = 1023
+		if need > 3000 {
+			need = 3000
 		}
 		bars60, err := c.FetchForexKlines(ctx, symbol, "60m", need)
 		if err != nil || len(bars60) < 4 {
@@ -588,20 +693,114 @@ func (c *CryptoFXClient) FetchForexKlines(ctx context.Context, symbol, interval 
 		}
 	}
 
-	return c.fetchSinaForexOrGoldKlines(ctx, sym, interval, limit)
+	bars, err := c.fetchSinaForexOrGoldKlines(ctx, sym, interval, limit)
+	if err == nil && len(bars) > 0 && isFXIntraday && isMajorFX && limit > 1050 && len(bars) < 1050 {
+		if yBars, yerr := c.fetchYahooFXKlines(ctx, sym+"=X", interval, limit); yerr == nil && len(yBars) > len(bars) {
+			return yBars, nil
+		}
+	}
+	return bars, err
+}
+
+func (c *CryptoFXClient) fetchYahooFXKlines(ctx context.Context, yahooSymbol, interval string, limit int) ([]types.Bar, error) {
+	need := limit
+	if interval == "4h" {
+		need = limit * 4
+		if need > 10000 {
+			need = 10000
+		}
+	}
+	u := fmt.Sprintf("https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=60m&range=730d", url.QueryEscape(yahooSymbol))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse-FX/1.0)")
+	req.Header.Set("Referer", "https://finance.yahoo.com/")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("yahoo fx HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Chart struct {
+			Result []struct {
+				Timestamp  []int64 `json:"timestamp"`
+				Indicators struct {
+					Quote []struct {
+						Open   []*float64 `json:"open"`
+						High   []*float64 `json:"high"`
+						Low    []*float64 `json:"low"`
+						Close  []*float64 `json:"close"`
+						Volume []*float64 `json:"volume"`
+					} `json:"quote"`
+				} `json:"indicators"`
+			} `json:"result"`
+		} `json:"chart"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&payload); err != nil {
+		return nil, err
+	}
+	if len(payload.Chart.Result) == 0 || len(payload.Chart.Result[0].Indicators.Quote) == 0 {
+		return nil, fmt.Errorf("empty yahoo fx chart for %s", yahooSymbol)
+	}
+	res := payload.Chart.Result[0]
+	q := res.Indicators.Quote[0]
+	bars := make([]types.Bar, 0, len(res.Timestamp))
+	for i, ts := range res.Timestamp {
+		if i >= len(q.Close) || i >= len(q.Open) || i >= len(q.High) || i >= len(q.Low) {
+			break
+		}
+		if q.Close[i] == nil || q.Open[i] == nil || q.High[i] == nil || q.Low[i] == nil {
+			continue
+		}
+		cl := *q.Close[i]
+		if cl <= 0 {
+			continue
+		}
+		vol := 1000.0
+		if i < len(q.Volume) && q.Volume[i] != nil && *q.Volume[i] > 0 {
+			vol = *q.Volume[i]
+		}
+		bars = append(bars, types.Bar{
+			Timestamp: ts,
+			TimeStr:   time.Unix(ts, 0).UTC().Format("2006-01-02 15:04"),
+			Open:      *q.Open[i],
+			High:      *q.High[i],
+			Low:       *q.Low[i],
+			Close:     cl,
+			Volume:    vol,
+		})
+	}
+	if len(bars) == 0 {
+		return nil, fmt.Errorf("empty yahoo fx bars for %s", yahooSymbol)
+	}
+	if interval == "4h" {
+		if len(bars) > need {
+			bars = bars[len(bars)-need:]
+		}
+		bars = AggregateBars(bars, 4)
+	}
+	if limit > 0 && len(bars) > limit {
+		bars = bars[len(bars)-limit:]
+	}
+	return bars, nil
 }
 
 func (c *CryptoFXClient) fetchSinaForexOrGoldKlines(ctx context.Context, sym, interval string, limit int) ([]types.Bar, error) {
 	if limit <= 0 {
 		limit = 260
 	}
-	if limit > 1023 {
-		limit = 1023
+	if limit > 3000 {
+		limit = 3000
 	}
 	if interval == "4h" {
 		need := limit * 4
-		if need > 1023 {
-			need = 1023
+		if need > 3000 {
+			need = 3000
 		}
 		bars60, err := c.fetchSinaForexOrGoldKlines(ctx, sym, "60m", need)
 		if err != nil || len(bars60) < 4 {
