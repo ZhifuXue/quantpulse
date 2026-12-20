@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="qpBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B192E"/>
+      <stop offset="100%" stop-color="#133566"/>
+    </linearGradient>
+    <linearGradient id="qpPulse" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#qpBg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="6"/>
+  <!-- Crisp institutional candle silhouettes -->
+  <rect x="116" y="268" width="24" height="92" rx="6" fill="rgba(56,189,248,0.28)"/>
+  <rect x="172" y="220" width="24" height="140" rx="6" fill="rgba(56,189,248,0.40)"/>
+  <rect x="316" y="192" width="24" height="168" rx="6" fill="rgba(16,185,129,0.34)"/>
+  <rect x="372" y="148" width="24" height="212" rx="6" fill="rgba(16,185,129,0.52)"/>
+  <!-- Precision Alpha Pulse Wave -->
+  <path d="M88 308 L158 308 L194 236 L236 334 L286 154 L334 252 L366 196 L424 196"
+        fill="none" stroke="url(#qpPulse)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="424" cy="196" r="16" fill="#10B981"/>
+</svg>

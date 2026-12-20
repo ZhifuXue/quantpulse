@@ -1,0 +1,389 @@
+export type MarketClass = 'CN_STOCK' | 'HK_STOCK' | 'US_STOCK' | 'FOREX' | 'CRYPTO';
+
+export interface Bar {
+  timestamp: number;
+  timeStr: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  turnover?: number;
+}
+
+export interface Level {
+  price: number;
+  volume: number;
+}
+
+export interface Quote {
+  symbol: string;
+  displayName: string;
+  market: MarketClass;
+  source: string;
+  directChina: boolean;
+  price: number;
+  prevClose: number;
+  open: number;
+  high: number;
+  low: number;
+  change: number;
+  changePct: number;
+  volume: number;
+  turnover: number;
+  bids?: Level[];
+  asks?: Level[];
+  latencyMs: number;
+  updatedAt: number;
+  currency: string;
+}
+
+export interface SearchResult {
+  symbol: string;
+  name: string;
+  market: MarketClass;
+  source: string;
+  directChina: boolean;
+}
+
+export interface WatchlistItem {
+  symbol: string;
+  name: string;
+  market: MarketClass;
+  source: string;
+  directChina: boolean;
+}
+
+export interface UserPreferences {
+  theme: 'light' | 'dark';
+  colorScheme: 'cn_red_up' | 'intl_green_up';
+  defaultBroker: string;
+  activeSymbol: string;
+  activeInterval: string;
+}
+
+export interface AccountSnapshot {
+  brokerId: string;
+  brokerName: string;
+  mode: string;
+  currency: string;
+  initialEquity: number;
+  cash: number;
+  marketValue: number;
+  equity: number;
+  unrealizedPnl: number;
+  realizedPnl: number;
+  todayPnl: number;
+  todayPnlPct: number;
+  peakEquity: number;
+  drawdownPct: number;
+  buyingPower: number;
+  updatedAt: number;
+}
+
+export interface Position {
+  brokerId: string;
+  symbol: string;
+  displayName?: string;
+  market: MarketClass;
+  quantity: number;
+  availableQty: number;
+  avgCost: number;
+  currentPrice: number;
+  marketValue: number;
+  unrealizedPnl: number;
+  unrealizedPct: number;
+  realizedPnl: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  strategyId?: string;
+}
+
+export interface Order {
+  id: string;
+  clientOrderId: string;
+  brokerId: string;
+  symbol: string;
+  market: MarketClass;
+  side: 'BUY' | 'SELL';
+  type: 'MARKET' | 'LIMIT' | 'STOP';
+  quantity: number;
+  filledQty: number;
+  price: number;
+  avgFillPrice: number;
+  commission: number;
+  slippageBps: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  status: string;
+  strategyId?: string;
+  botId?: string;
+  reason?: string;
+  aiSummary?: string;
+  errorMessage?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EquityPoint {
+  timestamp: number;
+  timeStr: string;
+  equity: number;
+  benchmark?: number;
+  drawdownPct: number;
+}
+
+export interface BrokerProfile {
+  id: string;
+  name: string;
+  category: string;
+  directChina: boolean;
+  enabled: boolean;
+  connected: boolean;
+  mode: string;
+  endpoint?: string;
+  proxyUrl?: string;
+  accountId?: string;
+  hasApiKey: boolean;
+  apiKeyMasked?: string;
+  hasSecret: boolean;
+  hasPassphrase: boolean;
+  latencyMs: number;
+  lastCheckAt?: number;
+  statusMessage?: string;
+  capabilities: string[];
+}
+
+export interface StrategyMeta {
+  id: string;
+  name: string;
+  englishName: string;
+  riskTier: number;
+  riskLabel: string;
+  defaultRisk: number;
+  style: string;
+  targetSharpe: string;
+  targetDrawdown: string;
+  bestMarkets: string[];
+  summary: string;
+  mathEdge: string;
+  recommended?: boolean;
+}
+
+export interface MarketFrequencyProfile {
+  market: MarketClass;
+  marketName: string;
+  tradingHours: string;
+  settlementRule: string;
+  optimalInterval: string;
+  supportedIntervals: string[];
+  recommendedPollSec: number;
+  recommendedStrategy: string;
+  tailoredScriptId: string;
+  feeStructure: string;
+  cadenceRationale: string;
+}
+
+export interface TradeMarker {
+  index: number;
+  timestamp: number;
+  timeStr: string;
+  side: 'BUY' | 'SELL';
+  price: number;
+  quantity: number;
+  fee: number;
+  pnl: number;
+  returnPct: number;
+  reason: string;
+}
+
+export interface BacktestResult {
+  strategyId: string;
+  strategyName: string;
+  symbol: string;
+  interval: string;
+  dataSource: string;
+  barsAnalyzed: number;
+  initialCapital: number;
+  finalEquity: number;
+  totalReturnPct: number;
+  annualizedPct: number;
+  benchmarkPct: number;
+  alphaPct: number;
+  sharpeRatio: number;
+  sortinoRatio: number;
+  calmarRatio: number;
+  maxDrawdownPct: number;
+  winRatePct: number;
+  profitFactor: number;
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  avgWinPct: number;
+  avgLossPct: number;
+  walkForwardOosPct: number;
+  equityCurve: EquityPoint[];
+  trades: TradeMarker[];
+  bars?: Bar[];
+}
+
+export interface CustomScript {
+  id: string;
+  name: string;
+  language: 'js' | 'python';
+  description: string;
+  riskTier: number;
+  code: string;
+  updatedAt: number;
+}
+
+export interface AIDecision {
+  provider: string;
+  model: string;
+  action: string;
+  confidence: number;
+  sizeMultiplier: number;
+  stopLossPct: number;
+  takeProfitPct: number;
+  reasoning: string;
+  latencyMs: number;
+  fallbackUsed: boolean;
+  timestamp: number;
+}
+
+export interface BotInstance {
+  id: string;
+  name: string;
+  brokerId: string;
+  symbol: string;
+  displayName?: string;
+  market: MarketClass;
+  interval: string;
+  pollIntervalSec: number;
+  strategyId: string;
+  riskLevel: number;
+  allocatedCash: number;
+  useAi: boolean;
+  status: string;
+  lastSignal: string;
+  lastReason: string;
+  lastAiDecision?: AIDecision;
+  lastPrice: number;
+  cyclesRun: number;
+  tradesExecuted: number;
+  realizedPnl: number;
+  lastRunAt: number;
+  createdAt: number;
+  lastError?: string;
+}
+
+export interface RiskConfig {
+  killSwitchActive: boolean;
+  maxSingleOrderPct: number;
+  maxSymbolExposurePct: number;
+  maxDailyLossPct: number;
+  maxDrawdownPct: number;
+  maxPriceDeviationPct: number;
+  maxOrdersPerMinute: number;
+  enforceCnTPlus1: boolean;
+  allowShortSelling: boolean;
+  requirePaperFirst: boolean;
+}
+
+export interface AIConfig {
+  enabled: boolean;
+  mode: 'off' | 'advisory' | 'copilot' | 'full_ai';
+  provider: string;
+  model: string;
+  baseUrl: string;
+  directChina: boolean;
+  hasApiKey: boolean;
+  apiKeyMasked?: string;
+  temperature: number;
+  timeoutSeconds: number;
+  minConfidence: number;
+  systemPrompt?: string;
+}
+
+export interface AIProviderPreset {
+  id: string;
+  name: string;
+  directChina: boolean;
+  protocol: string;
+  baseUrl: string;
+  models: string[];
+  defaultModel: string;
+  note: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  timestamp: number;
+  timeStr: string;
+  level: string;
+  category: string;
+  message: string;
+  details?: string;
+}
+
+export interface UpdaterStatus {
+  localVersion: string;
+  localCommit?: string;
+  localBuildTimestamp: number;
+  localBuildTimeISO: string;
+  portalUrl: string;
+  pollIntervalSeconds: number;
+  hasUpdate: boolean;
+  reason: string;
+  recommendedKey: string;
+  latestManifest?: {
+    app: string;
+    version: string;
+    buildTimestamp: number;
+    buildTimeISO: string;
+    portalUrl: string;
+    githubUrl: string;
+    driveFolderUrl?: string;
+    notes: string;
+    packages: Record<string, { name: string; url: string; sizeBytes: number; sha256: string }>;
+  };
+  lastCheckedAt?: string;
+  checkError?: string;
+  downloadState: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  progressPct: number;
+  verifiedSha256: boolean;
+  downloadError?: string;
+  preservedDir: string;
+  updateCacheBytes: number;
+  cleanedItemsTotal: number;
+  cleanedBytesTotal: number;
+}
+
+export interface BridgeFile {
+  id: string;
+  filename: string;
+  platform: string;
+  description: string;
+  content: string;
+}
+
+export interface BootstrapData {
+  preferences: UserPreferences;
+  watchlist: WatchlistItem[];
+  account: AccountSnapshot;
+  positions: Position[];
+  orders: Order[];
+  equityHistory: EquityPoint[];
+  brokers: BrokerProfile[];
+  strategies: StrategyMeta[];
+  marketPresets: MarketFrequencyProfile[];
+  scripts: CustomScript[];
+  bots: BotInstance[];
+  risk: RiskConfig;
+  aiConfig: AIConfig;
+  aiProviders: AIProviderPreset[];
+  auditEvents: AuditEvent[];
+  updater: UpdaterStatus;
+}

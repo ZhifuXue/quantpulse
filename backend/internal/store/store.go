@@ -1,0 +1,236 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"quantpulse/internal/types"
+)
+
+// PersistedState holds all durable local state atomically saved in ~/.quantpulse/state.json.
+type PersistedState struct {
+	Version        int                         `json:"version"`
+	Watchlist      []WatchlistItem             `json:"watchlist"`
+	RiskConfig     types.RiskConfig            `json:"riskConfig"`
+	AIConfig       types.AIConfig              `json:"aiConfig"`
+	BrokerProfiles map[string]types.BrokerProfile `json:"brokerProfiles"`
+	PaperAccount   types.AccountSnapshot       `json:"paperAccount"`
+	PaperPositions map[string]types.Position   `json:"paperPositions"`
+	Orders         []types.Order               `json:"orders"`
+	EquityHistory  []types.EquityPoint         `json:"equityHistory"`
+	CustomScripts  []types.CustomScript        `json:"customScripts"`
+	Bots           []types.BotInstance         `json:"bots"`
+	AuditEvents    []types.AuditEvent          `json:"auditEvents"`
+	Preferences    UserPreferences             `json:"preferences"`
+}
+
+type WatchlistItem struct {
+	Symbol      string            `json:"symbol"`
+	Name        string            `json:"name"`
+	Market      types.MarketClass `json:"market"`
+	Source      string            `json:"source"`
+	DirectChina bool              `json:"directChina"`
+}
+
+type UserPreferences struct {
+	Theme          string `json:"theme"`          // light | dark
+	ColorScheme    string `json:"colorScheme"`    // cn_red_up | intl_green_up
+	DefaultBroker  string `json:"defaultBroker"`  // paper
+	ActiveSymbol   string `json:"activeSymbol"`   // sh600519
+	ActiveInterval string `json:"activeInterval"` // 1d
+}
+
+type Store struct {
+	mu        sync.RWMutex
+	dataDir   string
+	statePath string
+	auditPath string
+	state     PersistedState
+}
+
+func DefaultDataDir() string {
+	if env := os.Getenv("QUANTPULSE_DATA_DIR"); env != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(os.TempDir(), "quantpulse-data")
+	}
+	return filepath.Join(home, ".quantpulse")
+}
+
+func New(dataDir string) (*Store, error) {
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, err
+	}
+	s := &Store{
+		dataDir:   dataDir,
+		statePath: filepath.Join(dataDir, "state.json"),
+		auditPath: filepath.Join(dataDir, "audit.jsonl"),
+		state:     defaultState(),
+	}
+	if err := s.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return s, nil
+}
+
+func defaultState() PersistedState {
+	now := time.Now().UTC()
+	return PersistedState{
+		Version: 1,
+		Watchlist: []WatchlistItem{
+			{Symbol: "sh600519", Name: "贵州茅台", Market: types.MarketCNStock, Source: "tencent", DirectChina: true},
+			{Symbol: "sz300750", Name: "宁德时代", Market: types.MarketCNStock, Source: "tencent", DirectChina: true},
+			{Symbol: "sh510300", Name: "沪深300ETF", Market: types.MarketCNStock, Source: "ths", DirectChina: true},
+			{Symbol: "sz000001", Name: "平安银行", Market: types.MarketCNStock, Source: "ths", DirectChina: true},
+			{Symbol: "usNVDA", Name: "英伟达 NVDA", Market: types.MarketUSStock, Source: "tencent", DirectChina: true},
+			{Symbol: "usAAPL", Name: "苹果 AAPL", Market: types.MarketUSStock, Source: "tencent", DirectChina: true},
+			{Symbol: "hk00700", Name: "腾讯控股", Market: types.MarketHKStock, Source: "tencent", DirectChina: true},
+			{Symbol: "XAUUSD", Name: "现货黄金 XAU/USD", Market: types.MarketForex, Source: "mt5", DirectChina: true},
+			{Symbol: "EURUSD", Name: "欧元/美元 EUR/USD", Market: types.MarketForex, Source: "mt4", DirectChina: true},
+			{Symbol: "BTCUSDT", Name: "比特币 BTC/USDT", Market: types.MarketCrypto, Source: "binance", DirectChina: false},
+			{Symbol: "ETHUSDT", Name: "以太坊 ETH/USDT", Market: types.MarketCrypto, Source: "binance", DirectChina: false},
+			{Symbol: "SOLUSDT", Name: "Solana SOL/USDT", Market: types.MarketCrypto, Source: "okx", DirectChina: false},
+		},
+		RiskConfig: types.DefaultRiskConfig(),
+		AIConfig: types.AIConfig{
+			Enabled:        false,
+			Mode:           "off",
+			Provider:       "deepseek",
+			Model:          "deepseek-chat",
+			BaseURL:        "https://api.deepseek.com/v1",
+			DirectChina:    true,
+			Temperature:    0.15,
+			TimeoutSeconds: 18,
+			MinConfidence:  0.65,
+		},
+		BrokerProfiles: make(map[string]types.BrokerProfile),
+		PaperAccount: types.AccountSnapshot{
+			BrokerID:      "paper",
+			BrokerName:    "全市场高仿真托管模拟盘 (A股T+1 / 美股 / 外汇 / 币圈)",
+			Mode:          "paper",
+			Currency:      "CNY",
+			InitialEquity: 1000000.0,
+			Cash:          1000000.0,
+			Equity:        1000000.0,
+			PeakEquity:    1000000.0,
+			BuyingPower:   1000000.0,
+			UpdatedAt:     now.Unix(),
+		},
+		PaperPositions: make(map[string]types.Position),
+		Orders:         []types.Order{},
+		EquityHistory: []types.EquityPoint{
+			{
+				Timestamp:   now.Unix(),
+				TimeStr:     now.Format("2006-01-02 15:04"),
+				Equity:      1000000.0,
+				Benchmark:   1000000.0,
+				DrawdownPct: 0,
+			},
+		},
+		CustomScripts: []types.CustomScript{},
+		Bots:          []types.BotInstance{},
+		AuditEvents:   []types.AuditEvent{},
+		Preferences: UserPreferences{
+			Theme:          "light",
+			ColorScheme:    "cn_red_up",
+			DefaultBroker:  "paper",
+			ActiveSymbol:   "sh600519",
+			ActiveInterval: "1d",
+		},
+	}
+}
+
+func (s *Store) DataDir() string {
+	return s.dataDir
+}
+
+func (s *Store) Snapshot() PersistedState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	b, _ := json.Marshal(s.state)
+	var cp PersistedState
+	_ = json.Unmarshal(b, &cp)
+	return cp
+}
+
+func (s *Store) Update(fn func(st *PersistedState)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(&s.state)
+	return s.saveLocked()
+}
+
+func (s *Store) AppendAudit(level, category, msg, details string) types.AuditEvent {
+	now := time.Now().UTC()
+	ev := types.AuditEvent{
+		ID:        fmt.Sprintf("ev_%d", now.UnixNano()),
+		Timestamp: now.Unix(),
+		TimeStr:   now.Format("2006-01-02 15:04:05"),
+		Level:     level,
+		Category:  category,
+		Message:   msg,
+		Details:   details,
+	}
+	s.mu.Lock()
+	s.state.AuditEvents = append([]types.AuditEvent{ev}, s.state.AuditEvents...)
+	if len(s.state.AuditEvents) > 500 {
+		s.state.AuditEvents = s.state.AuditEvents[:500]
+	}
+	_ = s.saveLocked()
+	// Append to audit.jsonl (bounded rotation at 5MB to prevent disk bloat)
+	if st, err := os.Stat(s.auditPath); err == nil && st.Size() > 5*1024*1024 {
+		_ = os.Remove(s.auditPath)
+	}
+	if f, err := os.OpenFile(s.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		if line, err := json.Marshal(ev); err == nil {
+			_, _ = f.Write(append(line, '\n'))
+		}
+		_ = f.Close()
+	}
+	s.mu.Unlock()
+	return ev
+}
+
+func (s *Store) load() error {
+	raw, err := os.ReadFile(s.statePath)
+	if err != nil {
+		return err
+	}
+	var st PersistedState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return err
+	}
+	if st.PaperPositions == nil {
+		st.PaperPositions = make(map[string]types.Position)
+	}
+	if st.BrokerProfiles == nil {
+		st.BrokerProfiles = make(map[string]types.BrokerProfile)
+	}
+	if len(st.Watchlist) == 0 {
+		st.Watchlist = defaultState().Watchlist
+	}
+	if st.Preferences.Theme == "" {
+		st.Preferences = defaultState().Preferences
+	}
+	s.state = st
+	return nil
+}
+
+func (s *Store) saveLocked() error {
+	raw, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.statePath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.statePath)
+}

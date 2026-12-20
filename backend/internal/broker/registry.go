@@ -1,0 +1,260 @@
+package broker
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"quantpulse/internal/market"
+	"quantpulse/internal/risk"
+	"quantpulse/internal/store"
+	"quantpulse/internal/types"
+	"quantpulse/internal/vault"
+)
+
+// Registry manages all 8 institutional brokers and enforces Risk Guardian validation on every single order.
+type Registry struct {
+	mu       sync.RWMutex
+	store    *store.Store
+	vault    *vault.Vault
+	router   *market.Router
+	guardian *risk.Guardian
+	Paper    *PaperBroker
+	adapters map[string]Adapter
+}
+
+func NewRegistry(st *store.Store, v *vault.Vault, router *market.Router, guardian *risk.Guardian) *Registry {
+	paper := NewPaperBroker(st)
+	snap := st.Snapshot()
+	saved := snap.BrokerProfiles
+
+	reg := &Registry{
+		store:    st,
+		vault:    v,
+		router:   router,
+		guardian: guardian,
+		Paper:    paper,
+		adapters: make(map[string]Adapter),
+	}
+
+	reg.adapters["paper"] = paper
+	reg.adapters["tencent"] = NewLocalBridgeAdapter("tencent", v, router, paper, saved["tencent"])
+	reg.adapters["ths"] = NewLocalBridgeAdapter("ths", v, router, paper, saved["ths"])
+	reg.adapters["mt4"] = NewLocalBridgeAdapter("mt4", v, router, paper, saved["mt4"])
+	reg.adapters["mt5"] = NewLocalBridgeAdapter("mt5", v, router, paper, saved["mt5"])
+	reg.adapters["binance"] = NewBinanceAdapter(v, saved["binance"])
+	reg.adapters["okx"] = NewOKXAdapter(v, saved["okx"])
+	reg.adapters["alpaca"] = NewAlpacaAdapter(v, saved["alpaca"])
+
+	// Apply proxy to market crypto router if binance has one configured
+	if bp, ok := saved["binance"]; ok && bp.ProxyURL != "" {
+		router.CryptoFX.SetProxy(bp.ProxyURL)
+	}
+	return reg
+}
+
+func (r *Registry) Get(id string) (Adapter, error) {
+	if id == "" {
+		id = "paper"
+	}
+	r.mu.RLock()
+	a, ok := r.adapters[id]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("unknown broker id: %s", id)
+	}
+	return a, nil
+}
+
+func (r *Registry) ListProfiles() []types.BrokerProfile {
+	order := []string{"tencent", "ths", "mt4", "mt5", "binance", "okx", "alpaca", "paper"}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]types.BrokerProfile, 0, len(r.adapters))
+	seen := make(map[string]bool)
+	for _, id := range order {
+		if a, ok := r.adapters[id]; ok {
+			out = append(out, a.Profile())
+			seen[id] = true
+		}
+	}
+	var extra []string
+	for id := range r.adapters {
+		if !seen[id] {
+			extra = append(extra, id)
+		}
+	}
+	sort.Strings(extra)
+	for _, id := range extra {
+		out = append(out, r.adapters[id].Profile())
+	}
+	return out
+}
+
+type BrokerUpdatePayload struct {
+	Enabled    bool   `json:"enabled"`
+	Mode       string `json:"mode"`
+	Endpoint   string `json:"endpoint"`
+	ProxyURL   string `json:"proxyUrl"`
+	AccountID  string `json:"accountId"`
+	APIKey     string `json:"apiKey,omitempty"`
+	APISecret  string `json:"apiSecret,omitempty"`
+	Passphrase string `json:"passphrase,omitempty"`
+}
+
+func (r *Registry) Configure(id string, p BrokerUpdatePayload) (types.BrokerProfile, error) {
+	a, err := r.Get(id)
+	if err != nil {
+		return types.BrokerProfile{}, err
+	}
+	if strings.TrimSpace(p.APIKey) != "" {
+		if err := r.vault.Set("broker."+id+".apiKey", strings.TrimSpace(p.APIKey)); err != nil {
+			return types.BrokerProfile{}, err
+		}
+	}
+	if strings.TrimSpace(p.APISecret) != "" {
+		if err := r.vault.Set("broker."+id+".apiSecret", strings.TrimSpace(p.APISecret)); err != nil {
+			return types.BrokerProfile{}, err
+		}
+	}
+	if strings.TrimSpace(p.Passphrase) != "" {
+		if err := r.vault.Set("broker."+id+".passphrase", strings.TrimSpace(p.Passphrase)); err != nil {
+			return types.BrokerProfile{}, err
+		}
+	}
+
+	prof := types.BrokerProfile{
+		ID:        id,
+		Enabled:   p.Enabled,
+		Mode:      p.Mode,
+		Endpoint:  strings.TrimSpace(p.Endpoint),
+		ProxyURL:  strings.TrimSpace(p.ProxyURL),
+		AccountID: strings.TrimSpace(p.AccountID),
+	}
+
+	switch ad := a.(type) {
+	case *BinanceAdapter:
+		ad.UpdateProfile(prof)
+		if prof.ProxyURL != "" {
+			r.router.CryptoFX.SetProxy(prof.ProxyURL)
+		}
+	case *OKXAdapter:
+		ad.UpdateProfile(prof)
+	case *AlpacaAdapter:
+		ad.UpdateProfile(prof)
+	case *LocalBridgeAdapter:
+		ad.UpdateProfile(prof)
+	}
+
+	updated := a.Profile()
+	_ = r.store.Update(func(st *store.PersistedState) {
+		if st.BrokerProfiles == nil {
+			st.BrokerProfiles = make(map[string]types.BrokerProfile)
+		}
+		st.BrokerProfiles[id] = updated
+	})
+	r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("已更新交易接口配置：%s (%s)", updated.Name, updated.Mode), "")
+	return updated, nil
+}
+
+// ExecuteGuardedOrder runs non-bypassable Pre-Trade Risk Guardian validation BEFORE submitting to any broker.
+func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderRequest) (types.Order, types.RiskCheckResult, error) {
+	if req.BrokerID == "" {
+		req.BrokerID = "paper"
+	}
+	if req.Market == "" {
+		req.Market = market.ClassifySymbol(req.Symbol)
+	}
+	if req.Type == "" {
+		req.Type = types.OrderMarket
+	}
+	adapter, err := r.Get(req.BrokerID)
+	if err != nil {
+		return types.Order{}, types.RiskCheckResult{RejectCode: "BROKER_NOT_FOUND", RejectReason: err.Error()}, err
+	}
+
+	// Fetch fresh live quote for fat-finger & notional validation
+	preferredSrc := ""
+	if req.BrokerID == "tencent" || req.BrokerID == "ths" || req.BrokerID == "binance" || req.BrokerID == "okx" {
+		preferredSrc = req.BrokerID
+	}
+	q, _ := r.router.GetQuote(ctx, req.Symbol, preferredSrc)
+	lastPrice := q.Price
+	if lastPrice <= 0 {
+		lastPrice = req.Price
+	}
+
+	acct, err := adapter.GetAccount(ctx)
+	if err != nil {
+		return types.Order{}, types.RiskCheckResult{RejectCode: "ACCOUNT_FETCH_ERROR", RejectReason: err.Error()}, err
+	}
+
+	var curPos *types.Position
+	if positions, perr := adapter.GetPositions(ctx); perr == nil {
+		for i := range positions {
+			if strings.EqualFold(positions[i].Symbol, req.Symbol) {
+				cp := positions[i]
+				curPos = &cp
+				break
+			}
+		}
+	}
+
+	riskRes := r.guardian.Validate(req, acct, curPos, lastPrice)
+	if !riskRes.Allowed {
+		r.store.AppendAudit("RISK", "RISK", fmt.Sprintf("风控拦截 %s %s %.4f (%s)", req.Side, req.Symbol, req.Quantity, riskRes.RejectCode), riskRes.RejectReason)
+		return types.Order{
+			BrokerID:     req.BrokerID,
+			Symbol:       req.Symbol,
+			Market:       req.Market,
+			Side:         req.Side,
+			Type:         req.Type,
+			Quantity:     req.Quantity,
+			Price:        lastPrice,
+			Status:       types.OrderRejected,
+			ErrorMessage: riskRes.RejectReason,
+			CreatedAt:    types.NowUnix(),
+			UpdatedAt:    types.NowUnix(),
+		}, riskRes, fmt.Errorf("%s: %s", riskRes.RejectCode, riskRes.RejectReason)
+	}
+
+	req.Quantity = riskRes.NormalizedQty
+	if req.DryRun {
+		return types.Order{
+			ID:        "DRY-RUN-OK",
+			BrokerID:  req.BrokerID,
+			Symbol:    req.Symbol,
+			Market:    req.Market,
+			Side:      req.Side,
+			Type:      req.Type,
+			Quantity:  req.Quantity,
+			Price:     lastPrice,
+			Status:    types.OrderNew,
+			Reason:    "风控预检通过（Dry-Run 模拟未实际发单）",
+			CreatedAt: types.NowUnix(),
+			UpdatedAt: types.NowUnix(),
+		}, riskRes, nil
+	}
+
+	ord, err := adapter.PlaceOrder(ctx, req, lastPrice)
+	if err != nil {
+		r.store.AppendAudit("ERROR", "ORDER", fmt.Sprintf("委托失败 %s %s: %v", req.Side, req.Symbol, err), req.Reason)
+		return ord, riskRes, err
+	}
+
+	// Non-paper brokers still record executed orders into local audit trail & order log
+	if req.BrokerID != "paper" {
+		_ = r.store.Update(func(st *store.PersistedState) {
+			st.Orders = append([]types.Order{ord}, st.Orders...)
+			if len(st.Orders) > 500 {
+				st.Orders = st.Orders[:500]
+			}
+		})
+	}
+	r.store.AppendAudit("TRADE", "ORDER",
+		fmt.Sprintf("[%s] %s %s 数量 %.4f @ %.4f (%s)", strings.ToUpper(req.BrokerID), req.Side, req.Symbol, ord.Quantity, ord.AvgFillPrice, ord.Status),
+		req.Reason)
+	return ord, riskRes, nil
+}

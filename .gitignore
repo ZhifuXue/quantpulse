@@ -1,0 +1,27 @@
+# Build outputs & installers (never commit binaries to GitHub)
+dist/
+backend/embedded_web/*
+!backend/embedded_web/.gitkeep
+backend/rsrc_*.syso
+*.exe
+*.dmg
+*.zip
+*.tar.gz
+*.deb
+*.app/
+
+# Frontend dependencies & build
+frontend/node_modules/
+frontend/dist/
+
+# Local secrets & user runtime data
+.env
+.env.*
+*.enc
+.quantpulse/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.log

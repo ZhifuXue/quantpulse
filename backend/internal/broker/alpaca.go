@@ -1,0 +1,295 @@
+package broker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"quantpulse/internal/types"
+	"quantpulse/internal/vault"
+)
+
+// AlpacaAdapter implements US Equities trading via Alpaca v2 REST API (Paper & Live).
+type AlpacaAdapter struct {
+	mu         sync.RWMutex
+	vault      *vault.Vault
+	profile    types.BrokerProfile
+	httpClient *http.Client
+	baseURL    string
+}
+
+func NewAlpacaAdapter(v *vault.Vault, prof types.BrokerProfile) *AlpacaAdapter {
+	if prof.ID == "" {
+		prof.ID = "alpaca"
+	}
+	if prof.Name == "" {
+		prof.Name = "美股直连 Alpaca (US Equities 零佣金 / Paper)"
+	}
+	prof.Category = "GLOBAL_EQUITY"
+	prof.DirectChina = false
+	if prof.Mode == "" {
+		prof.Mode = "paper"
+	}
+	if prof.Endpoint == "" {
+		if prof.Mode == "live" {
+			prof.Endpoint = "https://api.alpaca.markets"
+		} else {
+			prof.Endpoint = "https://paper-api.alpaca.markets"
+		}
+	}
+	prof.Capabilities = []string{"美股T+0", "碎股交易", "Paper模拟盘", "实盘免佣"}
+	a := &AlpacaAdapter{
+		vault:   v,
+		profile: prof,
+		baseURL: strings.TrimRight(prof.Endpoint, "/"),
+	}
+	a.rebuildClient()
+	return a
+}
+
+func (a *AlpacaAdapter) rebuildClient() {
+	tr := &http.Transport{MaxIdleConns: 16, IdleConnTimeout: 60 * time.Second}
+	if strings.TrimSpace(a.profile.ProxyURL) != "" {
+		if pu, err := url.Parse(strings.TrimSpace(a.profile.ProxyURL)); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	a.httpClient = &http.Client{Transport: tr, Timeout: 10 * time.Second}
+}
+
+func (a *AlpacaAdapter) UpdateProfile(prof types.BrokerProfile) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.profile.Enabled = prof.Enabled
+	a.profile.Mode = prof.Mode
+	if prof.Endpoint != "" {
+		a.profile.Endpoint = strings.TrimRight(prof.Endpoint, "/")
+	} else if prof.Mode == "live" {
+		a.profile.Endpoint = "https://api.alpaca.markets"
+	} else {
+		a.profile.Endpoint = "https://paper-api.alpaca.markets"
+	}
+	a.profile.ProxyURL = prof.ProxyURL
+	a.baseURL = a.profile.Endpoint
+	a.rebuildClient()
+}
+
+func (a *AlpacaAdapter) ID() string { return "alpaca" }
+
+func (a *AlpacaAdapter) Profile() types.BrokerProfile {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	p := a.profile
+	p.HasAPIKey = a.vault.Has("broker.alpaca.apiKey")
+	p.APIKeyMasked = a.vault.Masked("broker.alpaca.apiKey")
+	p.HasSecret = a.vault.Has("broker.alpaca.apiSecret")
+	return p
+}
+
+func (a *AlpacaAdapter) doReq(ctx context.Context, method, path string, payload any) ([]byte, error) {
+	key := a.vault.Get("broker.alpaca.apiKey")
+	sec := a.vault.Get("broker.alpaca.apiSecret")
+	if key == "" || sec == "" {
+		return nil, errors.New("请先配置 Alpaca APCA-API-KEY-ID 与 Secret Key")
+	}
+	var reader io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(b)
+	}
+	a.mu.RLock()
+	base := a.baseURL
+	client := a.httpClient
+	a.mu.RUnlock()
+
+	req, err := http.NewRequestWithContext(ctx, method, base+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("APCA-API-KEY-ID", key)
+	req.Header.Set("APCA-API-SECRET-KEY", sec)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("alpaca HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return raw, nil
+}
+
+func (a *AlpacaAdapter) TestConnectivity(ctx context.Context) (int64, string, error) {
+	start := time.Now()
+	if _, err := a.GetAccount(ctx); err != nil {
+		return 0, "", err
+	}
+	lat := time.Since(start).Milliseconds()
+	msg := fmt.Sprintf("Alpaca 美股账户 (%s) 鉴权连通正常，延迟 %dms", a.profile.Mode, lat)
+	a.mu.Lock()
+	a.profile.Connected = true
+	a.profile.LatencyMs = lat
+	a.profile.LastCheckAt = time.Now().UTC().Unix()
+	a.profile.StatusMessage = msg
+	a.mu.Unlock()
+	return lat, msg, nil
+}
+
+func (a *AlpacaAdapter) GetAccount(ctx context.Context) (types.AccountSnapshot, error) {
+	raw, err := a.doReq(ctx, http.MethodGet, "/v2/account", nil)
+	if err != nil {
+		return types.AccountSnapshot{}, err
+	}
+	var resp struct {
+		Cash        string `json:"cash"`
+		Equity      string `json:"equity"`
+		BuyingPower string `json:"buying_power"`
+		LastEquity  string `json:"last_equity"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return types.AccountSnapshot{}, err
+	}
+	cash, _ := strconv.ParseFloat(resp.Cash, 64)
+	eq, _ := strconv.ParseFloat(resp.Equity, 64)
+	bp, _ := strconv.ParseFloat(resp.BuyingPower, 64)
+	lastEq, _ := strconv.ParseFloat(resp.LastEquity, 64)
+	today := eq - lastEq
+	todayPct := 0.0
+	if lastEq > 0 {
+		todayPct = today / lastEq * 100
+	}
+	return types.AccountSnapshot{
+		BrokerID:      "alpaca",
+		BrokerName:    a.profile.Name,
+		Mode:          a.profile.Mode,
+		Currency:      "USD",
+		InitialEquity: lastEq,
+		Cash:          cash,
+		Equity:        eq,
+		TodayPnL:      today,
+		TodayPnLPct:   todayPct,
+		PeakEquity:    eq,
+		BuyingPower:   bp,
+		UpdatedAt:     time.Now().UTC().Unix(),
+	}, nil
+}
+
+func (a *AlpacaAdapter) GetPositions(ctx context.Context) ([]types.Position, error) {
+	raw, err := a.doReq(ctx, http.MethodGet, "/v2/positions", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp []struct {
+		Symbol        string `json:"symbol"`
+		Qty           string `json:"qty"`
+		AvgEntryPrice string `json:"avg_entry_price"`
+		CurrentPrice  string `json:"current_price"`
+		MarketValue   string `json:"market_value"`
+		UnrealizedPL  string `json:"unrealized_pl"`
+		UnrealizedPC  string `json:"unrealized_plpc"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]types.Position, 0, len(resp))
+	for _, p := range resp {
+		q, _ := strconv.ParseFloat(p.Qty, 64)
+		avg, _ := strconv.ParseFloat(p.AvgEntryPrice, 64)
+		cur, _ := strconv.ParseFloat(p.CurrentPrice, 64)
+		mv, _ := strconv.ParseFloat(p.MarketValue, 64)
+		upl, _ := strconv.ParseFloat(p.UnrealizedPL, 64)
+		upc, _ := strconv.ParseFloat(p.UnrealizedPC, 64)
+		out = append(out, types.Position{
+			BrokerID:      "alpaca",
+			Symbol:        "us" + strings.ToUpper(p.Symbol),
+			DisplayName:   strings.ToUpper(p.Symbol),
+			Market:        types.MarketUSStock,
+			Quantity:      q,
+			AvailableQty:  q,
+			AvgCost:       avg,
+			CurrentPrice:  cur,
+			MarketValue:   mv,
+			UnrealizedPnL: upl,
+			UnrealizedPct: upc * 100,
+		})
+	}
+	return out, nil
+}
+
+func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ float64) (types.Order, error) {
+	sym := strings.ToUpper(strings.TrimPrefix(strings.TrimPrefix(req.Symbol, "us"), "US"))
+	ordType := "market"
+	payload := map[string]any{
+		"symbol":        sym,
+		"qty":           strconv.FormatFloat(req.Quantity, 'f', -1, 64),
+		"side":          strings.ToLower(string(req.Side)),
+		"type":          ordType,
+		"time_in_force": "day",
+	}
+	if req.Type == types.OrderLimit && req.Price > 0 {
+		payload["type"] = "limit"
+		payload["limit_price"] = strconv.FormatFloat(req.Price, 'f', 2, 64)
+	}
+	raw, err := a.doReq(ctx, http.MethodPost, "/v2/orders", payload)
+	if err != nil {
+		return types.Order{}, err
+	}
+	var resp struct {
+		ID             string `json:"id"`
+		ClientOrderID  string `json:"client_order_id"`
+		Status         string `json:"status"`
+		FilledQty      string `json:"filled_qty"`
+		FilledAvgPrice string `json:"filled_avg_price"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return types.Order{}, err
+	}
+	fq, _ := strconv.ParseFloat(resp.FilledQty, 64)
+	fp, _ := strconv.ParseFloat(resp.FilledAvgPrice, 64)
+	st := types.OrderSubmitted
+	if resp.Status == "filled" {
+		st = types.OrderFilled
+	}
+	now := time.Now().UTC().Unix()
+	return types.Order{
+		ID:            resp.ID,
+		ClientOrderID: resp.ClientOrderID,
+		BrokerID:      "alpaca",
+		Symbol:        req.Symbol,
+		Market:        types.MarketUSStock,
+		Side:          req.Side,
+		Type:          req.Type,
+		Quantity:      req.Quantity,
+		FilledQty:     fq,
+		Price:         req.Price,
+		AvgFillPrice:  fp,
+		Status:        st,
+		StrategyID:    req.StrategyID,
+		BotID:         req.BotID,
+		Reason:        req.Reason,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}, nil
+}
+
+func (a *AlpacaAdapter) CancelOrder(ctx context.Context, _, orderID string) error {
+	_, err := a.doReq(ctx, http.MethodDelete, "/v2/orders/"+orderID, nil)
+	return err
+}

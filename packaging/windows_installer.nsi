@@ -1,0 +1,74 @@
+Unicode true
+!include "MUI2.nsh"
+
+!ifndef APP_VERSION
+  !define APP_VERSION "1.0.0"
+!endif
+
+Name "QuantPulse 脉动量化 ${APP_VERSION}"
+OutFile "${OUT_FILE}"
+InstallDir "$LOCALAPPDATA\Programs\QuantPulse"
+InstallDirRegKey HKCU "Software\QuantPulse" "InstallDir"
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+
+!define MUI_ICON "${ICO_FILE}"
+!define MUI_UNICON "${ICO_FILE}"
+!define MUI_ABORTWARNING
+!define MUI_FINISHPAGE_RUN "$INSTDIR\QuantPulse.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 QuantPulse 脉动量化终端"
+
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+
+!insertmacro MUI_LANGUAGE "SimpChinese"
+!insertmacro MUI_LANGUAGE "English"
+
+Section "QuantPulse" SecMain
+  ; Gracefully close running QuantPulse so positions/bots/vault flush cleanly before atomic binary replacement
+  nsExec::ExecToLog 'taskkill /IM QuantPulse.exe'
+  Sleep 700
+  nsExec::ExecToLog 'taskkill /F /IM QuantPulse.exe /T'
+  Sleep 250
+
+  ; Zero-bloat in-place overwrite: replace ONLY program binary in $INSTDIR; NEVER touch %USERPROFILE%\.quantpulse
+  SetOverwrite on
+  SetOutPath "$INSTDIR"
+  Delete "$INSTDIR\QuantPulse.exe.old"
+  File "/oname=QuantPulse.exe" "${BIN_FILE}"
+  File "/oname=README.md" "${README_FILE}"
+
+  WriteRegStr HKCU "Software\QuantPulse" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantPulse" "DisplayName" "QuantPulse 脉动量化"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantPulse" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantPulse" "Publisher" "QuantPulse Open Source (MIT)"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantPulse" "DisplayIcon" "$INSTDIR\QuantPulse.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantPulse" "UninstallString" '"$INSTDIR\Uninstall QuantPulse.exe"'
+
+  CreateDirectory "$SMPROGRAMS\QuantPulse"
+  CreateShortcut "$SMPROGRAMS\QuantPulse\QuantPulse 脉动量化.lnk" "$INSTDIR\QuantPulse.exe" "" "$INSTDIR\QuantPulse.exe" 0
+  CreateShortcut "$SMPROGRAMS\QuantPulse\卸载 QuantPulse.lnk" "$INSTDIR\Uninstall QuantPulse.exe"
+  CreateShortcut "$DESKTOP\QuantPulse 脉动量化.lnk" "$INSTDIR\QuantPulse.exe" "" "$INSTDIR\QuantPulse.exe" 0
+
+  WriteUninstaller "$INSTDIR\Uninstall QuantPulse.exe"
+SectionEnd
+
+Function .onInstSuccess
+  ; Seamless silent /S in-place upgrade automatically relaunches QuantPulse with 100% preserved state
+  IfSilent 0 +2
+    Exec '"$INSTDIR\QuantPulse.exe"'
+FunctionEnd
+
+Section "Uninstall"
+  ; Note: %USERPROFILE%\.quantpulse (encrypted API keys, custom scripts, bots & audit logs) is intentionally preserved
+  Delete "$DESKTOP\QuantPulse 脉动量化.lnk"
+  RMDir /r "$SMPROGRAMS\QuantPulse"
+  RMDir /r "$INSTDIR"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantPulse"
+  DeleteRegKey HKCU "Software\QuantPulse"
+SectionEnd

@@ -1,0 +1,25 @@
+1 ICON "QuantPulse.ico"
+1 24 "quantpulse.manifest"
+
+1 VERSIONINFO
+FILEVERSION     1,0,0,0
+PRODUCTVERSION  1,0,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName",      "QuantPulse Open Source (MIT)"
+      VALUE "FileDescription",  "QuantPulse Native Local Quantitative Trading Terminal"
+      VALUE "FileVersion",      "1.0.0"
+      VALUE "InternalName",     "QuantPulse"
+      VALUE "OriginalFilename", "QuantPulse.exe"
+      VALUE "ProductName",      "QuantPulse"
+      VALUE "ProductVersion",   "1.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

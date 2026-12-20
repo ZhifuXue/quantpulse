@@ -1,0 +1,230 @@
+import type {
+  AIConfig,
+  AccountSnapshot,
+  BacktestResult,
+  Bar,
+  BootstrapData,
+  BotInstance,
+  BridgeFile,
+  BrokerProfile,
+  CustomScript,
+  Order,
+  Position,
+  Quote,
+  RiskConfig,
+  SearchResult,
+  UpdaterStatus,
+  UserPreferences,
+  WatchlistItem,
+} from '../types/quant';
+
+async function request<T>(url: string, opts?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+  });
+  const data = await res.json();
+  if (!res.ok && data && data.error) {
+    throw new Error(data.error);
+  }
+  return data as T;
+}
+
+export const api = {
+  bootstrap: () => request<BootstrapData>('/api/bootstrap'),
+
+  savePreferences: (pref: Partial<UserPreferences>) =>
+    request<{ ok: boolean; preferences: UserPreferences }>('/api/preferences', {
+      method: 'POST',
+      body: JSON.stringify(pref),
+    }),
+
+  getQuotes: (symbols?: string[]) =>
+    request<{ ok: boolean; quotes: Quote[] }>(
+      symbols && symbols.length > 0
+        ? `/api/market/quotes?symbols=${encodeURIComponent(symbols.join(','))}`
+        : '/api/market/quotes'
+    ),
+
+  getKlines: (symbol: string, interval = '1d', limit = 220, source = '') =>
+    request<{ ok: boolean; symbol: string; interval: string; source: string; quote: Quote; bars: Bar[] }>(
+      `/api/market/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}&source=${encodeURIComponent(source)}`
+    ),
+
+  searchSymbols: (q: string) =>
+    request<{ ok: boolean; results: SearchResult[] }>(`/api/market/search?q=${encodeURIComponent(q)}`),
+
+  addWatchlist: (item: WatchlistItem) =>
+    request<{ ok: boolean; watchlist: WatchlistItem[] }>('/api/watchlist', {
+      method: 'POST',
+      body: JSON.stringify(item),
+    }),
+
+  removeWatchlist: (symbol: string) =>
+    request<{ ok: boolean; watchlist: WatchlistItem[] }>(`/api/watchlist?symbol=${encodeURIComponent(symbol)}`, {
+      method: 'DELETE',
+    }),
+
+  importTHSBlock: (content: string) =>
+    request<{ ok: boolean; imported: number; codes: string[]; watchlist: WatchlistItem[] }>('/api/watchlist/import-ths', {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }),
+
+  getPortfolio: (brokerId = 'paper') =>
+    request<{ ok: boolean; account: AccountSnapshot; positions: Position[]; orders: Order[] }>(
+      `/api/portfolio?brokerId=${encodeURIComponent(brokerId)}`
+    ),
+
+  placeOrder: (payload: Record<string, unknown>) =>
+    request<{ ok: boolean; order: Order; risk: { allowed: boolean; normalizedQty: number; estimatedCost: number; warnings?: string[]; rejectReason?: string }; account?: AccountSnapshot; positions?: Position[] }>(
+      '/api/orders',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  resetPaper: (initialEquity: number) =>
+    request<{ ok: boolean; account: AccountSnapshot }>('/api/paper/reset', {
+      method: 'POST',
+      body: JSON.stringify({ initialEquity }),
+    }),
+
+  configureBroker: (payload: Record<string, unknown>) =>
+    request<{ ok: boolean; broker: BrokerProfile; brokers: BrokerProfile[] }>('/api/brokers/configure', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  testBroker: (id: string) =>
+    request<{ ok: boolean; latencyMs: number; message: string; broker: BrokerProfile }>('/api/brokers/test', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }),
+
+  getBridges: () => request<{ ok: boolean; bridges: BridgeFile[] }>('/api/bridges'),
+
+  runBacktest: (payload: Record<string, unknown>) =>
+    request<{ ok: boolean; result: BacktestResult }>('/api/backtest', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runLeaderboard: (symbol: string, interval = '1d', riskLevel = 0) =>
+    request<{ ok: boolean; symbol: string; interval: string; dataSource: string; leaderboard: BacktestResult[] }>(
+      `/api/backtest/leaderboard?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&riskLevel=${riskLevel}`
+    ),
+
+  saveScript: (script: Partial<CustomScript>) =>
+    request<{ ok: boolean; script: CustomScript; scripts: CustomScript[] }>('/api/scripts', {
+      method: 'POST',
+      body: JSON.stringify(script),
+    }),
+
+  deleteScript: (id: string) =>
+    request<{ ok: boolean; scripts: CustomScript[] }>(`/api/scripts?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  validateScript: (language: string, code: string) =>
+    request<{ ok: boolean; message?: string; error?: string }>('/api/scripts/validate', {
+      method: 'POST',
+      body: JSON.stringify({ language, code }),
+    }),
+
+  createBot: (payload: Record<string, unknown>) =>
+    request<{ ok: boolean; bot: BotInstance; bots: BotInstance[] }>('/api/bots', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  botAction: (id: string, action: 'start' | 'pause' | 'run_once') =>
+    request<{ ok: boolean; bot: BotInstance; bots: BotInstance[] }>('/api/bots/action', {
+      method: 'POST',
+      body: JSON.stringify({ id, action }),
+    }),
+
+  deleteBot: (id: string) =>
+    request<{ ok: boolean; bots: BotInstance[] }>(`/api/bots?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  saveAIConfig: (cfg: Partial<AIConfig> & { apiKey?: string }) =>
+    request<{ ok: boolean; config: AIConfig }>('/api/ai/config', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    }),
+
+  testAI: (symbol: string) =>
+    request<{ ok: boolean; decision: Record<string, unknown>; quantSignal: Record<string, unknown>; error?: string }>('/api/ai/test', {
+      method: 'POST',
+      body: JSON.stringify({ symbol }),
+    }),
+
+  saveRisk: (cfg: RiskConfig) =>
+    request<{ ok: boolean; risk: RiskConfig }>('/api/risk', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    }),
+
+  setKillSwitch: (active: boolean) =>
+    request<{ ok: boolean; risk: RiskConfig; bots: BotInstance[] }>('/api/risk/kill-switch', {
+      method: 'POST',
+      body: JSON.stringify({ active }),
+    }),
+
+  checkUpdates: (manifestUrl = '') =>
+    request<{ ok: boolean; status: UpdaterStatus; error?: string }>('/api/updater/check', {
+      method: 'POST',
+      body: JSON.stringify({ manifestUrl }),
+    }),
+
+  downloadUpdate: (key = '') =>
+    request<{ ok: boolean; status: UpdaterStatus }>('/api/updater/download', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+
+  applyUpdate: (dryRun = false) =>
+    request<{ ok: boolean; result: { ok: boolean; message: string; relaunching: boolean } }>('/api/updater/apply', {
+      method: 'POST',
+      body: JSON.stringify({ dryRun }),
+    }),
+
+  cleanupUpdateCache: () =>
+    request<{ ok: boolean; removed: number; freedBytes: number; status: UpdaterStatus }>('/api/updater/cleanup', {
+      method: 'POST',
+    }),
+};
+
+export function connectLiveSocket(onMessage: (topic: string, data: unknown) => void): () => void {
+  let ws: WebSocket | null = null;
+  let closed = false;
+  let retryTimer: number | undefined;
+
+  const open = () => {
+    if (closed) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+    ws.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        if (parsed && parsed.topic) {
+          onMessage(parsed.topic, parsed.data);
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    ws.onclose = () => {
+      if (!closed) {
+        retryTimer = window.setTimeout(open, 2500);
+      }
+    };
+  };
+  open();
+
+  return () => {
+    closed = true;
+    if (retryTimer) window.clearTimeout(retryTimer);
+    if (ws) ws.close();
+  };
+}

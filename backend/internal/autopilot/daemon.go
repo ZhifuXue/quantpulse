@@ -1,0 +1,498 @@
+package autopilot
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"quantpulse/internal/ai"
+	"quantpulse/internal/broker"
+	"quantpulse/internal/market"
+	"quantpulse/internal/risk"
+	"quantpulse/internal/store"
+	"quantpulse/internal/strategy"
+	"quantpulse/internal/types"
+)
+
+// Daemon orchestrates 24/7 autonomous hosted quantitative trading across all configured bots.
+type Daemon struct {
+	mu       sync.RWMutex
+	store    *store.Store
+	router   *market.Router
+	brokers  *broker.Registry
+	guardian *risk.Guardian
+	brain    *ai.Brain
+
+	bots     map[string]*types.BotInstance
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	onEvent  func(topic string, payload any)
+}
+
+func NewDaemon(
+	st *store.Store,
+	router *market.Router,
+	brokers *broker.Registry,
+	guardian *risk.Guardian,
+	brain *ai.Brain,
+	onEvent func(topic string, payload any),
+) *Daemon {
+	d := &Daemon{
+		store:    st,
+		router:   router,
+		brokers:  brokers,
+		guardian: guardian,
+		brain:    brain,
+		bots:     make(map[string]*types.BotInstance),
+		stopCh:   make(chan struct{}),
+		onEvent:  onEvent,
+	}
+	snap := st.Snapshot()
+	for i := range snap.Bots {
+		b := snap.Bots[i]
+		d.bots[b.ID] = &b
+	}
+	return d
+}
+
+func (d *Daemon) Start() {
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				d.runAllActive()
+			case <-d.stopCh:
+				return
+			}
+		}
+	}()
+}
+
+func (d *Daemon) Stop() {
+	d.stopOnce.Do(func() {
+		close(d.stopCh)
+	})
+}
+
+func (d *Daemon) ListBots() []types.BotInstance {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]types.BotInstance, 0, len(d.bots))
+	for _, b := range d.bots {
+		out = append(out, *b)
+	}
+	return out
+}
+
+type CreateBotRequest struct {
+	Name            string  `json:"name"`
+	BrokerID        string  `json:"brokerId"`
+	Symbol          string  `json:"symbol"`
+	DisplayName     string  `json:"displayName"`
+	Interval        string  `json:"interval"`
+	PollIntervalSec int     `json:"pollIntervalSec"`
+	StrategyID      string  `json:"strategyId"`
+	RiskLevel       int     `json:"riskLevel"`
+	AllocatedCash   float64 `json:"allocatedCash"`
+	UseAI           bool    `json:"useAi"`
+	AutoStart       bool    `json:"autoStart"`
+}
+
+func (d *Daemon) CreateBot(req CreateBotRequest) (types.BotInstance, error) {
+	if strings.TrimSpace(req.Symbol) == "" {
+		return types.BotInstance{}, fmt.Errorf("请选择交易标的")
+	}
+	mkt := market.ClassifySymbol(req.Symbol)
+	preset := strategy.ProfileForMarket(mkt)
+	if req.BrokerID == "" {
+		req.BrokerID = "paper"
+	}
+	if req.Interval == "" {
+		req.Interval = preset.OptimalInterval
+	}
+	pollSec := req.PollIntervalSec
+	if pollSec <= 0 {
+		pollSec = preset.RecommendedPollSec
+	}
+	if req.StrategyID == "" {
+		req.StrategyID = preset.RecommendedStrategy
+	}
+	if req.RiskLevel <= 0 || req.RiskLevel > 100 {
+		req.RiskLevel = 65
+	}
+	if req.AllocatedCash <= 0 {
+		req.AllocatedCash = 100000
+	}
+	now := time.Now().UTC()
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = fmt.Sprintf("%s · %s (%s)", req.Symbol, req.StrategyID, req.Interval)
+	}
+	status := "paused"
+	if req.AutoStart {
+		status = "running"
+	}
+	bot := &types.BotInstance{
+		ID:              fmt.Sprintf("bot_%d", now.UnixNano()),
+		Name:            name,
+		BrokerID:        req.BrokerID,
+		Symbol:          req.Symbol,
+		DisplayName:     req.DisplayName,
+		Market:          mkt,
+		Interval:        req.Interval,
+		PollIntervalSec: pollSec,
+		StrategyID:      req.StrategyID,
+		RiskLevel:       req.RiskLevel,
+		AllocatedCash:   req.AllocatedCash,
+		UseAI:           req.UseAI,
+		Status:          status,
+		LastSignal:      "INIT",
+		LastReason:      fmt.Sprintf("已按 %s 最优频率 (%s / 每%ds巡检) 初始化托管机器人", preset.MarketName, req.Interval, pollSec),
+		CreatedAt:       now.Unix(),
+	}
+
+	d.mu.Lock()
+	d.bots[bot.ID] = bot
+	d.mu.Unlock()
+	d.persistBots()
+	d.store.AppendAudit("INFO", "BOT", fmt.Sprintf("新建全托管机器人：%s (%s @ %s, %s/%ds)", bot.Name, bot.Symbol, bot.BrokerID, bot.Interval, bot.PollIntervalSec), "")
+
+	if req.AutoStart {
+		go func(id string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_, _ = d.RunBotOnce(ctx, id)
+		}(bot.ID)
+	}
+	return *bot, nil
+}
+
+func (d *Daemon) SetBotStatus(id, status string) (types.BotInstance, error) {
+	d.mu.Lock()
+	b, ok := d.bots[id]
+	if !ok {
+		d.mu.Unlock()
+		return types.BotInstance{}, fmt.Errorf("bot not found: %s", id)
+	}
+	b.Status = status
+	if status == "running" {
+		b.LastError = ""
+	}
+	cp := *b
+	d.mu.Unlock()
+	d.persistBots()
+	d.store.AppendAudit("INFO", "BOT", fmt.Sprintf("托管机器人 %s 状态切换为 %s", cp.Name, status), "")
+	if d.onEvent != nil {
+		d.onEvent("bots", d.ListBots())
+	}
+	return cp, nil
+}
+
+func (d *Daemon) DeleteBot(id string) error {
+	d.mu.Lock()
+	b, ok := d.bots[id]
+	if !ok {
+		d.mu.Unlock()
+		return fmt.Errorf("bot not found: %s", id)
+	}
+	name := b.Name
+	delete(d.bots, id)
+	d.mu.Unlock()
+	d.persistBots()
+	d.store.AppendAudit("INFO", "BOT", fmt.Sprintf("已移除托管机器人：%s", name), "")
+	return nil
+}
+
+// EmergencyStopAll halts every running bot and activates the Risk Guardian Kill-Switch.
+func (d *Daemon) EmergencyStopAll() {
+	d.guardian.SetKillSwitch(true)
+	d.mu.Lock()
+	for _, b := range d.bots {
+		if b.Status == "running" {
+			b.Status = "halted"
+			b.LastReason = "触发紧急一键全停熔断"
+		}
+	}
+	d.mu.Unlock()
+	d.persistBots()
+	_ = d.store.Update(func(st *store.PersistedState) {
+		st.RiskConfig.KillSwitchActive = true
+	})
+	d.store.AppendAudit("RISK", "RISK", "已触发紧急一键全停熔断 (Kill-Switch)：所有托管策略已挂起并禁止发单", "")
+	if d.onEvent != nil {
+		d.onEvent("bots", d.ListBots())
+	}
+}
+
+func (d *Daemon) runAllActive() {
+	if d.guardian.Config().KillSwitchActive {
+		return
+	}
+	nowUnix := time.Now().UTC().Unix()
+	d.mu.RLock()
+	var ids []string
+	for id, b := range d.bots {
+		if b.Status != "running" {
+			continue
+		}
+		cadence := int64(b.PollIntervalSec)
+		if cadence <= 0 {
+			cadence = 10
+		}
+		if nowUnix-b.LastRunAt >= cadence {
+			ids = append(ids, id)
+		}
+	}
+	d.mu.RUnlock()
+
+	for _, id := range ids {
+		ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+		_, _ = d.RunBotOnce(ctx, id)
+		cancel()
+	}
+}
+
+// RunBotOnce executes one deterministic quant (+ optional AI) decision and guarded execution cycle for a bot.
+func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstance, error) {
+	d.mu.RLock()
+	bPtr, ok := d.bots[botID]
+	if !ok {
+		d.mu.RUnlock()
+		return types.BotInstance{}, fmt.Errorf("bot not found: %s", botID)
+	}
+	bot := *bPtr
+	d.mu.RUnlock()
+
+	if d.guardian.Config().KillSwitchActive {
+		return bot, fmt.Errorf("emergency kill-switch active")
+	}
+
+	preferredSrc := ""
+	if bot.BrokerID == "tencent" || bot.BrokerID == "ths" || bot.BrokerID == "binance" || bot.BrokerID == "okx" {
+		preferredSrc = bot.BrokerID
+	}
+	bars, _, err := d.router.GetKlines(ctx, bot.Symbol, bot.Interval, 200, preferredSrc)
+	if err != nil || len(bars) < 25 {
+		d.recordBotErr(botID, fmt.Sprintf("行情拉取不足: %v", err))
+		return bot, err
+	}
+	q, _ := d.router.GetQuote(ctx, bot.Symbol, preferredSrc)
+	lastPrice := q.Price
+	if lastPrice <= 0 {
+		lastPrice = bars[len(bars)-1].Close
+	}
+
+	// Mark paper positions to live market price
+	if bot.BrokerID == "paper" || bot.BrokerID == "tencent" || bot.BrokerID == "ths" {
+		d.brokers.Paper.MarkToMarket(map[string]float64{bot.Symbol: lastPrice})
+	}
+
+	ad, err := d.brokers.Get(bot.BrokerID)
+	if err != nil {
+		d.recordBotErr(botID, err.Error())
+		return bot, err
+	}
+	acct, err := ad.GetAccount(ctx)
+	if err != nil {
+		d.recordBotErr(botID, "账户状态同步失败: "+err.Error())
+		return bot, err
+	}
+	var curQty float64
+	if positions, perr := ad.GetPositions(ctx); perr == nil {
+		for _, p := range positions {
+			if strings.EqualFold(p.Symbol, bot.Symbol) {
+				curQty = p.Quantity
+				break
+			}
+		}
+	}
+
+	budget := bot.AllocatedCash
+	if budget <= 0 || budget > acct.Equity {
+		budget = acct.Equity
+	}
+	curWeight := 0.0
+	if budget > 0 {
+		curWeight = (curQty * lastPrice) / budget
+	}
+
+	// Resolve strategy evaluator (built-in or custom JS/Python script)
+	sig, evalErr := d.evaluateStrategy(ctx, bot, bars, curWeight)
+	if evalErr != nil {
+		d.recordBotErr(botID, evalErr.Error())
+		return bot, evalErr
+	}
+
+	// Optional AI Decision Brain Fusion
+	var aiDec *types.AIDecision
+	aiCfg := d.brain.Config()
+	if bot.UseAI && aiCfg.Enabled && aiCfg.Mode != "off" {
+		dec, _ := d.brain.Evaluate(ctx, ai.DecisionInput{
+			Symbol:         bot.Symbol,
+			Market:         bot.Market,
+			Price:          lastPrice,
+			ChangePct:      q.ChangePct,
+			QuantSignal:    sig,
+			PositionWeight: curWeight,
+			Equity:         acct.Equity,
+			DrawdownPct:    acct.DrawdownPct,
+			RiskLevel:      bot.RiskLevel,
+			RecentBars:     bars,
+		})
+		aiDec = &dec
+		sig = d.brain.FuseSignal(sig, dec)
+	}
+
+	executed := false
+	switch sig.Action {
+	case "BUY":
+		targetVal := budget * math.Min(0.95, math.Max(0.05, sig.TargetWeight))
+		deltaVal := targetVal - curQty*lastPrice
+		if deltaVal > budget*0.03 {
+			qty := deltaVal / lastPrice
+			if bot.Market == types.MarketCNStock {
+				qty = math.Floor(qty/100.0) * 100.0
+			} else if bot.Market == types.MarketUSStock {
+				qty = math.Floor(qty)
+			} else {
+				qty = math.Round(qty*10000) / 10000
+			}
+			if qty > 0 {
+				var sl, tp float64
+				if sig.StopLossPct > 0 {
+					sl = lastPrice * (1.0 - sig.StopLossPct)
+				}
+				if sig.TakeProfitPct > 0 {
+					tp = lastPrice * (1.0 + sig.TakeProfitPct)
+				}
+				aiSummary := ""
+				if aiDec != nil {
+					aiSummary = aiDec.Reasoning
+				}
+				_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+					ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
+					BrokerID:      bot.BrokerID,
+					Symbol:        bot.Symbol,
+					Market:        bot.Market,
+					Side:          types.SideBuy,
+					Type:          types.OrderMarket,
+					Quantity:      qty,
+					Price:         lastPrice,
+					StopLoss:      sl,
+					TakeProfit:    tp,
+					StrategyID:    bot.StrategyID,
+					BotID:         bot.ID,
+					Reason:        sig.Reason,
+					AISummary:     aiSummary,
+				})
+				if oerr == nil {
+					executed = true
+				}
+			}
+		}
+	case "CLOSE", "SELL":
+		if curQty > 1e-8 {
+			sellQty := curQty
+			if sig.Action == "SELL" && sig.TargetWeight > 0.02 {
+				keepQty := (budget * sig.TargetWeight) / lastPrice
+				if keepQty < curQty {
+					sellQty = curQty - keepQty
+					if bot.Market == types.MarketCNStock {
+						sellQty = math.Floor(sellQty/100.0) * 100.0
+					}
+				} else {
+					sellQty = 0
+				}
+			}
+			if sellQty > 1e-8 {
+				_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+					ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
+					BrokerID:      bot.BrokerID,
+					Symbol:        bot.Symbol,
+					Market:        bot.Market,
+					Side:          types.SideSell,
+					Type:          types.OrderMarket,
+					Quantity:      sellQty,
+					Price:         lastPrice,
+					StrategyID:    bot.StrategyID,
+					BotID:         bot.ID,
+					Reason:        sig.Reason,
+					ReduceOnly:    true,
+				})
+				if oerr == nil {
+					executed = true
+				}
+			}
+		}
+	}
+
+	now := time.Now().UTC().Unix()
+	d.mu.Lock()
+	if cur, exists := d.bots[botID]; exists {
+		cur.CyclesRun++
+		cur.LastRunAt = now
+		cur.LastPrice = lastPrice
+		cur.LastSignal = sig.Action
+		cur.LastReason = sig.Reason
+		cur.LastAIDecision = aiDec
+		cur.LastError = ""
+		if executed {
+			cur.TradesExecuted++
+		}
+		bot = *cur
+	}
+	d.mu.Unlock()
+	d.persistBots()
+
+	if d.onEvent != nil {
+		d.onEvent("bots", d.ListBots())
+	}
+	return bot, nil
+}
+
+func (d *Daemon) evaluateStrategy(ctx context.Context, bot types.BotInstance, bars []types.Bar, curWeight float64) (types.Signal, error) {
+	if strings.HasPrefix(bot.StrategyID, "custom:") {
+		scriptID := strings.TrimPrefix(bot.StrategyID, "custom:")
+		snap := d.store.Snapshot()
+		for _, sc := range snap.CustomScripts {
+			if sc.ID == scriptID {
+				if sc.Language == "python" {
+					return strategy.RunPythonStrategySingle(ctx, sc.Code, bars, bot.RiskLevel, curWeight)
+				}
+				ev, err := strategy.BuildJSEvaluator(sc.Code)
+				if err != nil {
+					return types.Signal{}, err
+				}
+				return ev(bars, bot.RiskLevel, curWeight), nil
+			}
+		}
+		return types.Signal{}, fmt.Errorf("未找到自定义脚本: %s", scriptID)
+	}
+	builtin, ok := strategy.FindBuiltin(bot.StrategyID)
+	if !ok {
+		return types.Signal{}, fmt.Errorf("未知策略ID: %s", bot.StrategyID)
+	}
+	return builtin.Eval(bars, bot.RiskLevel, curWeight), nil
+}
+
+func (d *Daemon) recordBotErr(botID, msg string) {
+	d.mu.Lock()
+	if b, ok := d.bots[botID]; ok {
+		b.LastError = msg
+		b.LastRunAt = time.Now().UTC().Unix()
+	}
+	d.mu.Unlock()
+	d.persistBots()
+}
+
+func (d *Daemon) persistBots() {
+	list := d.ListBots()
+	_ = d.store.Update(func(st *store.PersistedState) {
+		st.Bots = list
+	})
+}
