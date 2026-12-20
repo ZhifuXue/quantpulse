@@ -34,6 +34,7 @@ const INTERVALS = [
   { id: '5m', label: '5分' },
   { id: '15m', label: '15分' },
   { id: '60m', label: '60分' },
+  { id: '4h', label: '4小时' },
   { id: '1d', label: '日线' },
   { id: '1w', label: '周线' },
 ];

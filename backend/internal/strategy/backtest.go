@@ -550,17 +550,42 @@ func RunBacktest(bars []types.Bar, req BacktestRequest, eval Evaluator, strategy
 		benchPct = (bars[n-1].Close - firstClose) / firstClose * 100.0
 	}
 
-	// Annualization factor based on bar interval
+	// Annualization factor based on bar interval and market schedule
 	periodsPerYear := 252.0
+	if req.Market == types.MarketCrypto {
+		periodsPerYear = 365.0
+	}
 	switch req.Interval {
 	case "1m":
-		periodsPerYear = 252 * 240
+		if req.Market == types.MarketCrypto {
+			periodsPerYear = 365 * 1440
+		} else {
+			periodsPerYear = 252 * 240
+		}
 	case "5m":
-		periodsPerYear = 252 * 48
+		if req.Market == types.MarketCrypto {
+			periodsPerYear = 365 * 288
+		} else {
+			periodsPerYear = 252 * 48
+		}
 	case "15m":
-		periodsPerYear = 252 * 16
+		if req.Market == types.MarketCrypto {
+			periodsPerYear = 365 * 96
+		} else {
+			periodsPerYear = 252 * 16
+		}
 	case "1h", "60m":
-		periodsPerYear = 252 * 6
+		if req.Market == types.MarketCrypto {
+			periodsPerYear = 365 * 24
+		} else {
+			periodsPerYear = 252 * 6
+		}
+	case "4h":
+		if req.Market == types.MarketCrypto {
+			periodsPerYear = 365 * 6
+		} else {
+			periodsPerYear = 252 * 2
+		}
 	case "1w":
 		periodsPerYear = 52
 	}

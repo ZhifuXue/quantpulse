@@ -510,8 +510,26 @@ func (c *CryptoFXClient) FetchForexKlines(ctx context.Context, symbol, interval 
 	if !ok {
 		meta.secid = "119." + sym
 	}
-	if limit <= 0 || limit > 640 {
-		limit = 240
+	if limit <= 0 {
+		limit = 260
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if interval == "4h" {
+		need := limit * 4
+		if need > 1023 {
+			need = 1023
+		}
+		bars60, err := c.FetchForexKlines(ctx, symbol, "60m", need)
+		if err != nil || len(bars60) < 4 {
+			return nil, err
+		}
+		agg := AggregateBars(bars60, 4)
+		if len(agg) > limit {
+			agg = agg[len(agg)-limit:]
+		}
+		return agg, nil
 	}
 	klt := "101"
 	switch interval {
@@ -574,8 +592,26 @@ func (c *CryptoFXClient) FetchForexKlines(ctx context.Context, symbol, interval 
 }
 
 func (c *CryptoFXClient) fetchSinaForexOrGoldKlines(ctx context.Context, sym, interval string, limit int) ([]types.Bar, error) {
-	if limit <= 0 || limit > 640 {
-		limit = 240
+	if limit <= 0 {
+		limit = 260
+	}
+	if limit > 1023 {
+		limit = 1023
+	}
+	if interval == "4h" {
+		need := limit * 4
+		if need > 1023 {
+			need = 1023
+		}
+		bars60, err := c.fetchSinaForexOrGoldKlines(ctx, sym, "60m", need)
+		if err != nil || len(bars60) < 4 {
+			return nil, err
+		}
+		agg := AggregateBars(bars60, 4)
+		if len(agg) > limit {
+			agg = agg[len(agg)-limit:]
+		}
+		return agg, nil
 	}
 	isDaily := interval == "" || interval == "1d" || interval == "day" || interval == "1w" || interval == "week"
 

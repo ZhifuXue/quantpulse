@@ -43,6 +43,7 @@ type UserPreferences struct {
 	DefaultBroker  string `json:"defaultBroker"`  // paper
 	ActiveSymbol   string `json:"activeSymbol"`   // sh600519
 	ActiveInterval string `json:"activeInterval"` // 1d
+	UIMode         string `json:"uiMode"`         // beginner | pro
 }
 
 type Store struct {
@@ -143,6 +144,7 @@ func defaultState() PersistedState {
 			DefaultBroker:  "paper",
 			ActiveSymbol:   "sh600519",
 			ActiveInterval: "1d",
+			UIMode:         "beginner",
 		},
 	}
 }

@@ -164,8 +164,30 @@ export default function App() {
     );
   }
 
+  const uiMode: 'beginner' | 'pro' = data.preferences.uiMode === 'pro' ? 'pro' : 'beginner';
+  const visibleNavItems =
+    uiMode === 'beginner'
+      ? NAV_ITEMS.filter((n) => n.key !== 'scripts' && n.key !== 'brokers').map((n) => {
+          if (n.key === 'overview') return { ...n, label: '一键智驾总览' };
+          if (n.key === 'strategies') return { ...n, label: '逐品种真数据体检' };
+          if (n.key === 'terminal') return { ...n, label: '实时行情看盘' };
+          if (n.key === 'risk') return { ...n, label: '安全护盾与更新' };
+          return n;
+        })
+      : NAV_ITEMS;
+
+  const setUIMode = async (next: 'beginner' | 'pro') => {
+    document.documentElement.setAttribute('data-ui-mode', next);
+    setData({ ...data, preferences: { ...data.preferences, uiMode: next } });
+    if (next === 'beginner' && (tab === 'scripts' || tab === 'brokers')) {
+      setTab('overview');
+    }
+    await api.savePreferences({ uiMode: next }).catch(() => {});
+    notify(next === 'beginner' ? '已切换至【新手极简智驾模式】：复杂配置全部交给软件' : '已切换至【专业极客终端模式】：开放全部脚本工坊与交易所接口');
+  };
+
   const runningCount = data.bots.filter((b) => b.status === 'running').length;
-  const activeNav = NAV_ITEMS.find((n) => n.key === tab) || NAV_ITEMS[0];
+  const activeNav = visibleNavItems.find((n) => n.key === tab) || NAV_ITEMS.find((n) => n.key === tab) || NAV_ITEMS[0];
 
   return (
     <div className="qp-shell">
@@ -175,12 +197,12 @@ export default function App() {
           <img src="/favicon.svg" alt="QuantPulse" className="qp-brand-logo" />
           <div>
             <div className="qp-brand-title">QuantPulse</div>
-            <div className="qp-brand-sub">脉动量化 · Native Core</div>
+            <div className="qp-brand-sub">脉动量化 · {uiMode === 'beginner' ? '智驾极简版' : 'Native Pro'}</div>
           </div>
         </div>
 
         <nav className="qp-nav-group">
-          {NAV_ITEMS.map((item) => (
+          {visibleNavItems.map((item) => (
             <button
               key={item.key}
               id={`nav-${item.key}`}
@@ -227,6 +249,24 @@ export default function App() {
           </div>
 
           <div className="qp-header-right">
+            <div className="qp-seg" title="新手推荐极简智驾，专业用户可展开脚本工坊与实盘密钥管理">
+              <button
+                type="button"
+                id="btn-mode-beginner"
+                className={`qp-seg-btn ${uiMode === 'beginner' ? 'active' : ''}`}
+                onClick={() => setUIMode('beginner')}
+              >
+                新手极简智驾
+              </button>
+              <button
+                type="button"
+                id="btn-mode-pro"
+                className={`qp-seg-btn ${uiMode === 'pro' ? 'active' : ''}`}
+                onClick={() => setUIMode('pro')}
+              >
+                专业极客终端
+              </button>
+            </div>
             <button
               id="btn-color-scheme"
               className="qp-btn qp-btn-sm"
@@ -261,10 +301,12 @@ export default function App() {
               equityHistory={data.equityHistory}
               bots={data.bots}
               quotes={quotes}
+              watchlist={data.watchlist}
               strategies={data.strategies}
               marketPresets={data.marketPresets}
               risk={data.risk}
               theme={data.preferences.theme}
+              uiMode={uiMode}
               onOpenSymbol={(sym) => {
                 setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });
                 setTab('terminal');
@@ -280,6 +322,11 @@ export default function App() {
                 notify('托管机器人已移除');
               }}
               onQuickCreateBot={handleDeployBot}
+              onAutopilotLaunched={(bots, risk, account, msg) => {
+                setData((prev) => (prev ? { ...prev, bots, risk, account } : prev));
+                notify(msg);
+              }}
+              onNotify={notify}
               onJumpTab={(t) => setTab(t as TabKey)}
             />
           )}

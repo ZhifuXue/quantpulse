@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import type {
   BacktestResult,
   MarketFrequencyProfile,
+  MultiBatchReport,
   StrategyMeta,
   WatchlistItem,
 } from '../types/quant';
@@ -47,6 +48,26 @@ export const StrategyMatrix: React.FC<Props> = ({
   const [loadingBoard, setLoadingBoard] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [deployBroker, setDeployBroker] = useState('paper');
+  const [matrixReports, setMatrixReports] = useState<MultiBatchReport[]>([]);
+  const [matrixLoading, setMatrixLoading] = useState(false);
+  const [matrixProfile, setMatrixProfile] = useState<'conservative' | 'balanced' | 'aggressive'>('balanced');
+
+  const runFullMatrix = async (prof = matrixProfile) => {
+    setMatrixLoading(true);
+    try {
+      const res = await api.runSymbolMatrix(
+        watchlist.map((w) => w.symbol),
+        prof,
+        900
+      );
+      setMatrixReports(res.reports || []);
+      onNotify(`已完成全部 ${res.count} 个品种的 3 批次独立真数据盲测寻优`);
+    } catch (e: unknown) {
+      onNotify(`多品种体检失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setMatrixLoading(false);
+    }
+  };
 
   // Auto-suggest optimal market interval when switching symbol
   const currentWl = watchlist.find((w) => w.symbol === symbol);
@@ -144,6 +165,7 @@ export const StrategyMatrix: React.FC<Props> = ({
               <option value="5m">5分钟</option>
               <option value="15m">15分钟</option>
               <option value="60m">60分钟</option>
+              <option value="4h">4小时</option>
               <option value="1d">日线</option>
             </select>
 
@@ -199,6 +221,119 @@ export const StrategyMatrix: React.FC<Props> = ({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Per-Symbol Multi-Batch Live Real-Data Matrix */}
+      <div className="qp-card" style={{ borderColor: 'var(--accent-border)' }}>
+        <div className="qp-card-header">
+          <div>
+            <h3 className="qp-card-title">全品种逐一多批次真数据寻优总表（每个品种单独 3 批次盲测）</h3>
+            <div className="qp-card-sub">自动拉取自选列表全部标的深层真实 K 线（最高 900~1023 根），逐个匹配收益最高且回撤最低的脚本与周期</div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              className="qp-select"
+              style={{ width: 132, height: 30 }}
+              value={matrixProfile}
+              onChange={(e) => setMatrixProfile(e.target.value as 'conservative' | 'balanced' | 'aggressive')}
+            >
+              <option value="conservative">稳健保本优先</option>
+              <option value="balanced">均衡稳赢推荐</option>
+              <option value="aggressive">进取高收益</option>
+            </select>
+            <button
+              className="qp-btn qp-btn-sm qp-btn-primary"
+              disabled={matrixLoading}
+              onClick={() => runFullMatrix(matrixProfile)}
+            >
+              {matrixLoading ? '逐品种多批次盲测中...' : '一键全品种多批次体检'}
+            </button>
+          </div>
+        </div>
+
+        {matrixReports.length > 0 ? (
+          <div className="qp-table-wrap">
+            <table className="qp-table">
+              <thead>
+                <tr>
+                  <th>交易品种 / 数据源</th>
+                  <th>最优入选脚本 / 周期</th>
+                  <th className="qp-right">第1批</th>
+                  <th className="qp-right">第2批</th>
+                  <th className="qp-right">第3批(OOS)</th>
+                  <th className="qp-right">全周期收益 / 基准</th>
+                  <th className="qp-right">最大回撤</th>
+                  <th className="qp-right">胜率</th>
+                  <th>评级</th>
+                  <th className="qp-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {matrixReports.map((r) => (
+                  <tr key={r.symbol}>
+                    <td>
+                      <div style={{ fontWeight: 650 }}>{r.displayName || r.symbol}</div>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {r.symbol} · {r.dataSource} · {r.totalBars}根
+                      </div>
+                    </td>
+                    <td style={{ maxWidth: 250 }}>
+                      <div style={{ fontWeight: 600, fontSize: 12 }}>{r.strategyName}</div>
+                      <span className="qp-tag blue mono">{r.interval} · 风险{r.riskLevel}</span>
+                    </td>
+                    {[0, 1, 2].map((bi) => {
+                      const bm = r.batches[bi];
+                      if (!bm) return <td key={bi} className="qp-right mono">--</td>;
+                      return (
+                        <td key={bi} className={`qp-right mono ${bm.returnPct >= 0 ? 'pos' : 'neg'}`}>
+                          {bm.returnPct >= 0 ? '+' : ''}{bm.returnPct.toFixed(2)}%
+                        </td>
+                      );
+                    })}
+                    <td className="qp-right mono">
+                      <strong className={r.full.totalReturnPct >= 0 ? 'pos' : 'neg'}>
+                        {r.full.totalReturnPct >= 0 ? '+' : ''}{r.full.totalReturnPct.toFixed(2)}%
+                      </strong>
+                      <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                        基准 {r.full.benchmarkPct >= 0 ? '+' : ''}{r.full.benchmarkPct.toFixed(2)}%
+                      </div>
+                    </td>
+                    <td className="qp-right mono neg">-{r.full.maxDrawdownPct.toFixed(2)}%</td>
+                    <td className="qp-right mono">{r.full.winRatePct.toFixed(0)}%</td>
+                    <td>
+                      <span className={`qp-tag ${r.safetyGrade.startsWith('S') ? 'green' : r.safetyGrade.startsWith('A') ? 'blue' : 'amber'}`}>
+                        {r.safetyGrade}
+                      </span>
+                    </td>
+                    <td className="qp-right">
+                      <button
+                        className="qp-btn qp-btn-sm qp-btn-primary"
+                        onClick={() =>
+                          onDeployBot({
+                            name: `智驾 ${r.displayName || r.symbol} · ${r.strategyName}`,
+                            brokerId: deployBroker,
+                            symbol: r.symbol,
+                            interval: r.interval,
+                            strategyId: r.strategyId,
+                            riskLevel: r.riskLevel,
+                            allocatedCash: 200000,
+                            autoStart: true,
+                          })
+                        }
+                      >
+                        一键托管
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '8px 0' }}>
+            点击右上角「一键全品种多批次体检」，软件将自动对自选池中每一个标的执行 3 批次独立真实历史盲测，挑出收益最高、回撤最低的专属脚本与 K 线周期。
+          </div>
+        )}
       </div>
 
       {/* All-7 Beyond-Institutional Predator Strategies Live Leaderboard */}

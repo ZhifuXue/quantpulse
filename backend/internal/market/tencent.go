@@ -254,11 +254,100 @@ func (c *TencentClient) FetchQuotes(ctx context.Context, symbols []string) (map[
 	return result, nil
 }
 
-func (c *TencentClient) FetchKlines(ctx context.Context, symbol, interval string, limit int) ([]types.Bar, error) {
-	if limit <= 0 || limit > 640 {
-		limit = 240
+// AggregateBars groups every `group` consecutive OHLCV bars into a higher-timeframe bar.
+func AggregateBars(bars []types.Bar, group int) []types.Bar {
+	if group <= 1 || len(bars) == 0 {
+		return bars
 	}
+	out := make([]types.Bar, 0, (len(bars)+group-1)/group)
+	for i := 0; i < len(bars); i += group {
+		end := i + group
+		if end > len(bars) {
+			end = len(bars)
+		}
+		chunk := bars[i:end]
+		hi, lo := chunk[0].High, chunk[0].Low
+		vol := 0.0
+		for _, b := range chunk {
+			if b.High > hi {
+				hi = b.High
+			}
+			if b.Low < lo {
+				lo = b.Low
+			}
+			vol += b.Volume
+		}
+		out = append(out, types.Bar{
+			Timestamp: chunk[len(chunk)-1].Timestamp,
+			TimeStr:   chunk[len(chunk)-1].TimeStr,
+			Open:      chunk[0].Open,
+			High:      hi,
+			Low:       lo,
+			Close:     chunk[len(chunk)-1].Close,
+			Volume:    vol,
+		})
+	}
+	return out
+}
+
+func (c *TencentClient) FetchKlines(ctx context.Context, symbol, interval string, limit int) ([]types.Bar, error) {
+	if limit <= 0 {
+		limit = 260
+	}
+	if limit > 1023 {
+		limit = 1023
+	}
+	// Handle 4h aggregation from 60m bars
+	if interval == "4h" {
+		need := limit * 4
+		if need > 1023 {
+			need = 1023
+		}
+		bars60, err := c.FetchKlines(ctx, symbol, "60m", need)
+		if err != nil || len(bars60) < 4 {
+			return nil, err
+		}
+		agg := AggregateBars(bars60, 4)
+		if len(agg) > limit {
+			agg = agg[len(agg)-limit:]
+		}
+		return agg, nil
+	}
+
 	code, mkt := NormalizeTencentSymbol(symbol)
+	isMinute := interval == "1m" || interval == "5m" || interval == "15m" || interval == "30m" || interval == "60m" || interval == "1h"
+
+	// CN A-share deep intraday: Zero-VPN Sina 1023-bar direct JSON feed
+	if mkt == types.MarketCNStock && isMinute && limit > 320 {
+		if bars, err := c.fetchSinaCNMinuteKlines(ctx, code, interval, limit); err == nil && len(bars) >= 60 {
+			return bars, nil
+		}
+	}
+
+	// US intraday: try Zero-VPN Sina US minute API first, then Yahoo Finance real chart API
+	if mkt == types.MarketUSStock && isMinute {
+		ticker := strings.TrimPrefix(strings.ToUpper(code), "US")
+		if idx := strings.IndexByte(ticker, '.'); idx > 0 {
+			ticker = ticker[:idx]
+		}
+		if bars, err := c.fetchSinaUSMinuteKlines(ctx, ticker, interval, limit); err == nil && len(bars) >= 60 {
+			return bars, nil
+		}
+		if bars, err := c.fetchYahooKlines(ctx, ticker, interval, limit); err == nil && len(bars) >= 30 {
+			return bars, nil
+		}
+	}
+
+	// US deep daily (>640 bars) via Yahoo Finance
+	if mkt == types.MarketUSStock && !isMinute && (interval == "" || interval == "1d" || interval == "day") && limit > 640 {
+		ticker := strings.TrimPrefix(strings.ToUpper(code), "US")
+		if idx := strings.IndexByte(ticker, '.'); idx > 0 {
+			ticker = ticker[:idx]
+		}
+		if bars, err := c.fetchYahooKlines(ctx, ticker, "1d", limit); err == nil && len(bars) >= 60 {
+			return bars, nil
+		}
+	}
 
 	// Tencent US kline requires exchange suffix (.OQ for Nasdaq or .N for NYSE)
 	candidates := []string{code}
@@ -266,7 +355,6 @@ func (c *TencentClient) FetchKlines(ctx context.Context, symbol, interval string
 		candidates = []string{code + ".OQ", code + ".N", code + ".AM", code}
 	}
 
-	isMinute := interval == "1m" || interval == "5m" || interval == "15m" || interval == "30m" || interval == "60m" || interval == "1h"
 	tf := "day"
 	switch interval {
 	case "1m":
@@ -287,24 +375,317 @@ func (c *TencentClient) FetchKlines(ctx context.Context, symbol, interval string
 		tf = "day"
 	}
 
+	tcLimit := limit
+	if !isMinute && tcLimit > 640 {
+		tcLimit = 640
+	}
+
 	var lastErr error
 	for _, cand := range candidates {
 		var u string
 		if isMinute {
-			u = fmt.Sprintf("%s?param=%s,%s,,%d", c.mklineBase, url.QueryEscape(cand), tf, limit)
+			u = fmt.Sprintf("%s?param=%s,%s,,%d", c.mklineBase, url.QueryEscape(cand), tf, tcLimit)
 		} else {
-			u = fmt.Sprintf("%s?param=%s,%s,,,%d,qfq", c.klineBase, url.QueryEscape(cand), tf, limit)
+			u = fmt.Sprintf("%s?param=%s,%s,,,%d,qfq", c.klineBase, url.QueryEscape(cand), tf, tcLimit)
 		}
 		bars, err := c.fetchTencentKlineURL(ctx, u, cand, tf)
 		if err == nil && len(bars) > 0 {
+			if mkt == types.MarketCNStock && isMinute && len(bars) < 60 {
+				if sBars, serr := c.fetchSinaCNMinuteKlines(ctx, code, interval, limit); serr == nil && len(sBars) >= 60 {
+					return sBars, nil
+				}
+			}
 			return bars, nil
 		}
 		lastErr = err
 	}
+
+	// Fallbacks for CN minute, HK daily/intraday, and US daily
+	if mkt == types.MarketCNStock && isMinute {
+		if bars, err := c.fetchSinaCNMinuteKlines(ctx, code, interval, limit); err == nil && len(bars) > 0 {
+			return bars, nil
+		}
+	}
+	if mkt == types.MarketHKStock && !isMinute {
+		uHK := fmt.Sprintf("https://ifzq.gtimg.cn/appstock/app/hkfqkline/get?param=%s,%s,,,%d,qfq", url.QueryEscape(code), tf, tcLimit)
+		if bars, err := c.fetchTencentKlineURL(ctx, uHK, code, tf); err == nil && len(bars) > 0 {
+			return bars, nil
+		}
+	}
+	if mkt == types.MarketHKStock && isMinute {
+		if bars, err := c.fetchYahooKlines(ctx, hkYahooTicker(code), interval, limit); err == nil && len(bars) > 0 {
+			return bars, nil
+		}
+	}
+	if mkt == types.MarketUSStock && !isMinute {
+		ticker := strings.TrimPrefix(strings.ToUpper(code), "US")
+		if idx := strings.IndexByte(ticker, '.'); idx > 0 {
+			ticker = ticker[:idx]
+		}
+		if bars, err := c.fetchYahooKlines(ctx, ticker, "1d", limit); err == nil && len(bars) > 0 {
+			return bars, nil
+		}
+	}
+
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no tencent kline data for %s", symbol)
 	}
 	return nil, lastErr
+}
+
+func hkYahooTicker(code string) string {
+	num := strings.TrimPrefix(strings.ToLower(code), "hk")
+	num = strings.TrimLeft(num, "0")
+	if num == "" {
+		return "0000.HK"
+	}
+	for len(num) < 4 {
+		num = "0" + num
+	}
+	return num + ".HK"
+}
+
+func (c *TencentClient) fetchSinaCNMinuteKlines(ctx context.Context, code, interval string, limit int) ([]types.Bar, error) {
+	scale := "60"
+	switch interval {
+	case "5m":
+		scale = "5"
+	case "15m":
+		scale = "15"
+	case "30m":
+		scale = "30"
+	case "60m", "1h":
+		scale = "60"
+	case "1m":
+		scale = "5"
+	}
+	if limit > 1023 {
+		limit = 1023
+	}
+	u := fmt.Sprintf("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=%s&scale=%s&ma=no&datalen=%d",
+		url.QueryEscape(code), scale, limit)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse/1.0)")
+	req.Header.Set("Referer", "https://finance.sina.com.cn/")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("sina cn kline HTTP %d", resp.StatusCode)
+	}
+	var rows []struct {
+		Day    string `json:"day"`
+		Open   string `json:"open"`
+		High   string `json:"high"`
+		Low    string `json:"low"`
+		Close  string `json:"close"`
+		Volume string `json:"volume"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&rows); err != nil {
+		return nil, err
+	}
+	bars := make([]types.Bar, 0, len(rows))
+	for _, r := range rows {
+		cl := parseFloat(r.Close)
+		op := parseFloat(r.Open)
+		if cl <= 0 || op <= 0 {
+			continue
+		}
+		bars = append(bars, types.Bar{
+			Timestamp: parseFlexibleTime(r.Day),
+			TimeStr:   r.Day,
+			Open:      op,
+			High:      parseFloat(r.High),
+			Low:       parseFloat(r.Low),
+			Close:     cl,
+			Volume:    parseFloat(r.Volume),
+		})
+	}
+	if len(bars) == 0 {
+		return nil, fmt.Errorf("empty sina cn minute bars for %s", code)
+	}
+	return bars, nil
+}
+
+func (c *TencentClient) fetchSinaUSMinuteKlines(ctx context.Context, ticker, interval string, limit int) ([]types.Bar, error) {
+	tp := "60"
+	switch interval {
+	case "5m":
+		tp = "5"
+	case "15m":
+		tp = "15"
+	case "30m":
+		tp = "30"
+	case "60m", "1h":
+		tp = "60"
+	case "1m":
+		tp = "5"
+	}
+	u := fmt.Sprintf("https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/var%%20_us=/US_MinKService.getMinK?symbol=%s&type=%s&___qn=3",
+		url.QueryEscape(strings.ToLower(ticker)), tp)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse/1.0)")
+	req.Header.Set("Referer", "https://finance.sina.com.cn/")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	txt := string(raw)
+	sIdx := strings.IndexByte(txt, '[')
+	eIdx := strings.LastIndexByte(txt, ']')
+	if sIdx < 0 || eIdx <= sIdx {
+		return nil, fmt.Errorf("invalid sina us minute jsonp for %s", ticker)
+	}
+	var rows []struct {
+		D string `json:"d"`
+		O string `json:"o"`
+		H string `json:"h"`
+		L string `json:"l"`
+		C string `json:"c"`
+		V string `json:"v"`
+	}
+	if err := json.Unmarshal([]byte(txt[sIdx:eIdx+1]), &rows); err != nil {
+		return nil, err
+	}
+	start := 0
+	if limit > 0 && len(rows) > limit {
+		start = len(rows) - limit
+	}
+	bars := make([]types.Bar, 0, len(rows)-start)
+	for _, r := range rows[start:] {
+		cl := parseFloat(r.C)
+		op := parseFloat(r.O)
+		if cl <= 0 || op <= 0 {
+			continue
+		}
+		bars = append(bars, types.Bar{
+			Timestamp: parseFlexibleTime(r.D),
+			TimeStr:   r.D,
+			Open:      op,
+			High:      parseFloat(r.H),
+			Low:       parseFloat(r.L),
+			Close:     cl,
+			Volume:    parseFloat(r.V),
+		})
+	}
+	if len(bars) == 0 {
+		return nil, fmt.Errorf("empty sina us minute bars for %s", ticker)
+	}
+	return bars, nil
+}
+
+func (c *TencentClient) fetchYahooKlines(ctx context.Context, yahooSymbol, interval string, limit int) ([]types.Bar, error) {
+	yhInt := "1d"
+	rng := "5y"
+	switch interval {
+	case "5m":
+		yhInt = "5m"
+		rng = "60d"
+	case "15m":
+		yhInt = "15m"
+		rng = "60d"
+	case "30m":
+		yhInt = "30m"
+		rng = "60d"
+	case "60m", "1h":
+		yhInt = "60m"
+		rng = "730d"
+	default:
+		yhInt = "1d"
+		rng = "5y"
+	}
+	u := fmt.Sprintf("https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=%s&range=%s",
+		url.QueryEscape(yahooSymbol), yhInt, rng)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse/1.0)")
+	req.Header.Set("Referer", "https://finance.yahoo.com/")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("yahoo HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Chart struct {
+			Result []struct {
+				Timestamp  []int64 `json:"timestamp"`
+				Indicators struct {
+					Quote []struct {
+						Open   []*float64 `json:"open"`
+						High   []*float64 `json:"high"`
+						Low    []*float64 `json:"low"`
+						Close  []*float64 `json:"close"`
+						Volume []*float64 `json:"volume"`
+					} `json:"quote"`
+				} `json:"indicators"`
+			} `json:"result"`
+		} `json:"chart"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&payload); err != nil {
+		return nil, err
+	}
+	if len(payload.Chart.Result) == 0 || len(payload.Chart.Result[0].Indicators.Quote) == 0 {
+		return nil, fmt.Errorf("empty yahoo chart for %s", yahooSymbol)
+	}
+	res := payload.Chart.Result[0]
+	q := res.Indicators.Quote[0]
+	n := len(res.Timestamp)
+	bars := make([]types.Bar, 0, n)
+	for i := 0; i < n; i++ {
+		if i >= len(q.Close) || i >= len(q.Open) || i >= len(q.High) || i >= len(q.Low) {
+			break
+		}
+		if q.Close[i] == nil || q.Open[i] == nil || q.High[i] == nil || q.Low[i] == nil {
+			continue
+		}
+		cl := *q.Close[i]
+		if cl <= 0 {
+			continue
+		}
+		vol := 1.0
+		if i < len(q.Volume) && q.Volume[i] != nil && *q.Volume[i] > 0 {
+			vol = *q.Volume[i]
+		}
+		ts := res.Timestamp[i]
+		fmtStr := "2006-01-02 15:04"
+		if yhInt == "1d" {
+			fmtStr = "2006-01-02"
+		}
+		bars = append(bars, types.Bar{
+			Timestamp: ts,
+			TimeStr:   time.Unix(ts, 0).UTC().Format(fmtStr),
+			Open:      *q.Open[i],
+			High:      *q.High[i],
+			Low:       *q.Low[i],
+			Close:     cl,
+			Volume:    vol,
+		})
+	}
+	if limit > 0 && len(bars) > limit {
+		bars = bars[len(bars)-limit:]
+	}
+	if len(bars) == 0 {
+		return nil, fmt.Errorf("empty yahoo bars for %s", yahooSymbol)
+	}
+	return bars, nil
 }
 
 func (c *TencentClient) fetchTencentKlineURL(ctx context.Context, u, code, tf string) ([]types.Bar, error) {

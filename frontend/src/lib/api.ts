@@ -8,6 +8,8 @@ import type {
   BridgeFile,
   BrokerProfile,
   CustomScript,
+  MultiBatchReport,
+  OneClickAutopilotResponse,
   Order,
   Position,
   Quote,
@@ -112,6 +114,43 @@ export const api = {
     request<{ ok: boolean; symbol: string; interval: string; dataSource: string; leaderboard: BacktestResult[] }>(
       `/api/backtest/leaderboard?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&riskLevel=${riskLevel}`
     ),
+
+  runMultiBatchBacktest: (payload: Record<string, unknown>) =>
+    request<{ ok: boolean; report: MultiBatchReport }>('/api/backtest/multi-batch', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runSymbolMatrix: (symbols: string[], riskProfile = 'balanced', limit = 900) =>
+    request<{ ok: boolean; riskProfile: string; count: number; reports: MultiBatchReport[] }>('/api/backtest/matrix', {
+      method: 'POST',
+      body: JSON.stringify({ symbols, riskProfile, limit }),
+    }),
+
+  getSmartPlan: (symbol: string, riskProfile = 'balanced', capital = 100000) =>
+    request<{
+      ok: boolean;
+      best: MultiBatchReport;
+      alternatives: MultiBatchReport[];
+      recommendedRisk: RiskConfig;
+      affordabilityNote?: string;
+      suggestedAffordableSymbol?: string;
+    }>('/api/autopilot/smart-plan', {
+      method: 'POST',
+      body: JSON.stringify({ symbol, riskProfile, capital }),
+    }),
+
+  launchOneClickAutopilot: (payload: {
+    symbols: string[];
+    riskProfile: 'conservative' | 'balanced' | 'aggressive';
+    totalCapital: number;
+    brokerId: string;
+    useAi?: boolean;
+  }) =>
+    request<OneClickAutopilotResponse>('/api/autopilot/one-click', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   saveScript: (script: Partial<CustomScript>) =>
     request<{ ok: boolean; script: CustomScript; scripts: CustomScript[] }>('/api/scripts', {

@@ -237,8 +237,11 @@ func (c *THSClient) FetchKlines(ctx context.Context, symbol, interval string, li
 	if !ok {
 		return nil, fmt.Errorf("unsupported THS kline symbol: %s", symbol)
 	}
-	if limit <= 0 || limit > 640 {
-		limit = 240
+	if limit <= 0 {
+		limit = 260
+	}
+	if limit > 1000 {
+		limit = 1000
 	}
 	klt := "101" // daily
 	switch interval {

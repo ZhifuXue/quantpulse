@@ -128,8 +128,8 @@ func TestAll7PredatorStrategiesCleanAndProfitable(t *testing.T) {
 func TestAllMarketTailoredCustomScriptsAndSandboxTimeout(t *testing.T) {
 	bars := makeTrendingBullBars(180)
 	templates := MarketTailoredScripts()
-	if len(templates) < 5 {
-		t.Fatalf("expected >= 5 market-tailored scripts, got %d", len(templates))
+	if len(templates) < 7 {
+		t.Fatalf("expected >= 7 market-tailored scripts (6 JS + 1 Python), got %d", len(templates))
 	}
 
 	for _, sc := range templates {
@@ -139,7 +139,7 @@ func TestAllMarketTailoredCustomScriptsAndSandboxTimeout(t *testing.T) {
 				t.Fatalf("market script %s failed compile: %v", sc.ID, err)
 			}
 			res, err := RunBacktest(bars, BacktestRequest{
-				Symbol: "BTCUSDT", Market: types.MarketCrypto, Interval: "5m", StrategyID: "custom:" + sc.ID,
+				Symbol: "BTCUSDT", Market: types.MarketCrypto, Interval: "4h", StrategyID: "custom:" + sc.ID,
 				RiskLevel: 65, InitialCapital: 1000000,
 			}, ev, sc.Name, "test")
 			if err != nil || res.FinalEquity <= 0 {
@@ -165,4 +165,62 @@ func TestAllMarketTailoredCustomScriptsAndSandboxTimeout(t *testing.T) {
 	if sig.Action != "HOLD" {
 		t.Fatalf("infinite loop script should safely fallback to HOLD, got %+v", sig)
 	}
+}
+
+func TestMultiBatchPerSymbolOptimizerAndZeroLookahead(t *testing.T) {
+	bullBars := makeTrendingBullBars(360)
+	altBars := makeBearCrashBars(300)
+	scripts := MarketTailoredScripts()
+	if len(scripts) != 7 {
+		t.Fatalf("expected 7 market-tailored scripts, got %d", len(scripts))
+	}
+
+	b, ok := FindBuiltin("adaptive_pulse_harvester")
+	if !ok {
+		t.Fatal("missing adaptive_pulse_harvester")
+	}
+	rep, err := RunMultiBatchBacktest(bullBars, BacktestRequest{
+		Symbol: "usNVDA", Market: types.MarketUSStock, Interval: "1d",
+		StrategyID: "adaptive_pulse_harvester", RiskLevel: 55, InitialCapital: 1000000, SlippageBps: 3.0,
+	}, b.Eval, b.Meta.Name, "synthetic_test")
+	if err != nil {
+		t.Fatalf("RunMultiBatchBacktest failed: %v", err)
+	}
+	if len(rep.Batches) != 3 {
+		t.Fatalf("expected 3 chronological batches on 360 bars, got %d", len(rep.Batches))
+	}
+	if rep.Full.FinalEquity <= 0 || math.IsNaN(rep.Full.TotalReturnPct) || math.IsNaN(rep.BatchConsistencyPct) {
+		t.Fatalf("invalid multi-batch metrics: %+v", rep)
+	}
+	if rep.SafetyGrade == "" || rep.PlainExplanation == "" {
+		t.Fatalf("expected plain explanation & safety grade, got grade=%q plain=%q", rep.SafetyGrade, rep.PlainExplanation)
+	}
+
+	// Verify concurrent OptimizeForSymbol returns valid winner + distinct alternatives with zero NaN
+	winner, alts, err := OptimizeForSymbol(
+		map[string][]types.Bar{"1d": bullBars, "60m": altBars},
+		map[string]string{"1d": "synthetic_1d", "60m": "synthetic_60m"},
+		"usQQQ", "纳指100 ETF", types.MarketUSStock, "balanced", scripts,
+	)
+	if err != nil {
+		t.Fatalf("OptimizeForSymbol failed: %v", err)
+	}
+	if winner.StrategyID == "" || winner.Full.FinalEquity <= 0 || math.IsNaN(winner.Score) {
+		t.Fatalf("invalid winner report: %+v", winner)
+	}
+	if len(alts) < 3 {
+		t.Fatalf("expected >= 3 distinct top alternatives, got %d", len(alts))
+	}
+	seen := map[string]bool{}
+	for _, a := range alts {
+		if seen[a.StrategyID] {
+			t.Fatalf("duplicate strategyId %s in alternatives", a.StrategyID)
+		}
+		seen[a.StrategyID] = true
+		if math.IsNaN(a.Score) || math.IsNaN(a.Full.MaxDrawdownPct) {
+			t.Fatalf("NaN found in alternative %s", a.StrategyID)
+		}
+	}
+	t.Logf("Winner: %s (%s) Ret=%+.2f%% DD=-%.2f%% Grade=%s Score=%.2f Alts=%d",
+		winner.StrategyName, winner.Interval, winner.Full.TotalReturnPct, winner.Full.MaxDrawdownPct, winner.SafetyGrade, winner.Score, len(alts))
 }

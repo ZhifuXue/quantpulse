@@ -78,7 +78,7 @@ manifest = {
     "githubUrl": "https://github.com/ZhifuXue/quantpulse",
     "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
     "preserveUserData": True,
-    "notes": "QuantPulse 脉动量化正式版：内置腾讯自选股/同花顺免翻墙直连、MT4/MT5/币安/OKX/Alpaca双向交易接口、7大原创反机构超额掠食与EXP3在线自进化策略、5大市场专属频率定制脚本（暴露hma/entropy/fractalDim/whaleFlow/skew）、12大可选AI大脑，以及零残留原地无感热更新。",
+    "notes": "QuantPulse 脉动量化更新：新增逐品种 3 批次真数据自寻优引擎（每品种最深 900–1023 根实盘 K 线盲测、并发比选 7 大原创反机构策略与 7 套市场脚本）、新手三步极简一键智驾托管（自动配风控/补模拟金/小资金 A 股 100 股自动替换 sh510300）、实证调优全市场周期（A/美/港股日线与60m、外汇1h、加密4h）及通用极低回撤弹簧脚本 tpl_universal_low_dd_spring。",
     "packages": packages,
 }
 

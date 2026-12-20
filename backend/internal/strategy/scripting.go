@@ -64,10 +64,10 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "缺少 onBar 函数"}
 		}
 
-		// Limit exposed bar slice to last 200 bars for peak speed
+		// Limit exposed bar slice to last 260 bars so macro EMA120/140 filters warm up completely
 		window := bars
-		if len(window) > 200 {
-			window = bars[len(bars)-200:]
+		if len(window) > 260 {
+			window = bars[len(bars)-260:]
 		}
 		closes := indicators.Closes(window)
 		last := window[len(window)-1]
@@ -93,6 +93,17 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 		_ = taObj.Set("ema", func(p int) float64 {
 			v := indicators.EMA(closes, p)
 			return v[len(v)-1]
+		})
+		_ = taObj.Set("emaAt", func(p, lag int) float64 {
+			v := indicators.EMA(closes, p)
+			if lag < 0 {
+				lag = 0
+			}
+			idx := len(v) - 1 - lag
+			if idx < 0 {
+				idx = 0
+			}
+			return v[idx]
 		})
 		_ = taObj.Set("rsi", func(p int) float64 {
 			v := indicators.RSI(closes, p)
@@ -136,6 +147,77 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 		_ = taObj.Set("hma", func(p int) float64 {
 			v := indicators.HMA(closes, p)
 			return v[len(v)-1]
+		})
+		_ = taObj.Set("hmaAt", func(p, lag int) float64 {
+			v := indicators.HMA(closes, p)
+			if lag < 0 {
+				lag = 0
+			}
+			idx := len(v) - 1 - lag
+			if idx < 0 {
+				idx = 0
+			}
+			return v[idx]
+		})
+		_ = taObj.Set("highest", func(p int) float64 {
+			if len(window) < 2 {
+				return last.High
+			}
+			end := len(window) - 1
+			start := end - p
+			if start < 0 {
+				start = 0
+			}
+			mx := window[start].High
+			for j := start + 1; j < end; j++ {
+				if window[j].High > mx {
+					mx = window[j].High
+				}
+			}
+			return mx
+		})
+		_ = taObj.Set("lowest", func(p int) float64 {
+			if len(window) < 2 {
+				return last.Low
+			}
+			end := len(window) - 1
+			start := end - p
+			if start < 0 {
+				start = 0
+			}
+			mn := window[start].Low
+			for j := start + 1; j < end; j++ {
+				if window[j].Low < mn {
+					mn = window[j].Low
+				}
+			}
+			return mn
+		})
+		_ = taObj.Set("peakHigh", func(p int) float64 {
+			start := len(window) - p
+			if start < 0 {
+				start = 0
+			}
+			mx := window[start].High
+			for j := start + 1; j < len(window); j++ {
+				if window[j].High > mx {
+					mx = window[j].High
+				}
+			}
+			return mx
+		})
+		_ = taObj.Set("troughLow", func(p int) float64 {
+			start := len(window) - p
+			if start < 0 {
+				start = 0
+			}
+			mn := window[start].Low
+			for j := start + 1; j < len(window); j++ {
+				if window[j].Low < mn {
+					mn = window[j].Low
+				}
+			}
+			return mn
 		})
 		_ = taObj.Set("entropy", func(p int) float64 {
 			return indicators.ShannonEntropy(closes, p)

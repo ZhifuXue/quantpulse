@@ -60,6 +60,7 @@ export interface UserPreferences {
   defaultBroker: string;
   activeSymbol: string;
   activeInterval: string;
+  uiMode?: 'beginner' | 'pro';
 }
 
 export interface AccountSnapshot {
@@ -225,6 +226,54 @@ export interface BacktestResult {
   equityCurve: EquityPoint[];
   trades: TradeMarker[];
   bars?: Bar[];
+}
+
+export interface BatchMetrics {
+  batchIndex: number;
+  label: string;
+  startTime: string;
+  endTime: string;
+  barsCount: number;
+  returnPct: number;
+  benchmarkPct: number;
+  alphaPct: number;
+  maxDrawdownPct: number;
+  sharpeRatio: number;
+  winRatePct: number;
+  totalTrades: number;
+}
+
+export interface MultiBatchReport {
+  symbol: string;
+  displayName: string;
+  market: MarketClass;
+  interval: string;
+  dataSource: string;
+  totalBars: number;
+  strategyId: string;
+  strategyName: string;
+  isCustomScript: boolean;
+  riskLevel: number;
+  full: BacktestResult;
+  batches: BatchMetrics[];
+  positiveBatches: number;
+  nonNegativeBatches: number;
+  batchConsistencyPct: number;
+  worstBatchDdPct: number;
+  safetyGrade: string;
+  score: number;
+  plainExplanation: string;
+}
+
+export interface OneClickAutopilotResponse {
+  ok: boolean;
+  summaryMessage: string;
+  notes?: string[];
+  reports: MultiBatchReport[];
+  createdBots: BotInstance[];
+  bots: BotInstance[];
+  risk: RiskConfig;
+  account: AccountSnapshot;
 }
 
 export interface CustomScript {

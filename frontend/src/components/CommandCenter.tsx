@@ -8,8 +8,10 @@ import type {
   Quote,
   RiskConfig,
   StrategyMeta,
+  WatchlistItem,
 } from '../types/quant';
 import { EquityChart } from './EquityChart';
+import { SmartAutopilotWizard } from './SmartAutopilotWizard';
 
 interface Props {
   account: AccountSnapshot;
@@ -17,14 +19,18 @@ interface Props {
   equityHistory: EquityPoint[];
   bots: BotInstance[];
   quotes: Quote[];
+  watchlist: WatchlistItem[];
   strategies: StrategyMeta[];
   marketPresets: MarketFrequencyProfile[];
   risk: RiskConfig;
   theme: 'light' | 'dark';
+  uiMode: 'beginner' | 'pro';
   onOpenSymbol: (symbol: string) => void;
   onBotAction: (id: string, action: 'start' | 'pause' | 'run_once') => Promise<void>;
   onDeleteBot: (id: string) => Promise<void>;
   onQuickCreateBot: (payload: Record<string, unknown>) => Promise<void>;
+  onAutopilotLaunched: (bots: BotInstance[], risk: RiskConfig, account: AccountSnapshot, msg: string) => void;
+  onNotify: (msg: string) => void;
   onJumpTab: (tab: string) => void;
 }
 
@@ -34,14 +40,18 @@ export const CommandCenter: React.FC<Props> = ({
   equityHistory,
   bots,
   quotes,
+  watchlist,
   strategies,
   marketPresets,
   risk,
   theme,
+  uiMode,
   onOpenSymbol,
   onBotAction,
   onDeleteBot,
   onQuickCreateBot,
+  onAutopilotLaunched,
+  onNotify,
   onJumpTab,
 }) => {
   const [quickSym, setQuickSym] = useState('sh600519');
@@ -115,7 +125,7 @@ export const CommandCenter: React.FC<Props> = ({
             {runningBots} <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}>/ {bots.length}</span>
           </div>
           <div className="qp-kpi-foot">
-            <span>按市场最优频率自动调度 (A股60m / 币圈5m)</span>
+            <span>已按多批次真数据最优频率自动调度</span>
           </div>
         </div>
 
@@ -137,8 +147,17 @@ export const CommandCenter: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Main Split: Equity Curve + Quick One-Click Autopilot Deploy */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.65fr 1fr', gap: 14 }}>
+      {/* Zero-Friction Beginner 3-Step Smart Autopilot Wizard */}
+      <SmartAutopilotWizard
+        watchlist={watchlist}
+        killSwitchActive={risk.killSwitchActive}
+        onLaunched={onAutopilotLaunched}
+        onNotify={onNotify}
+        onOpenSymbol={onOpenSymbol}
+      />
+
+      {/* Main Split: Equity Curve + (Pro mode only) Manual Quick Deploy */}
+      <div style={{ display: 'grid', gridTemplateColumns: uiMode === 'pro' ? '1.65fr 1fr' : '1fr', gap: 14 }}>
         <div className="qp-card">
           <div className="qp-card-header">
             <div>
@@ -146,81 +165,80 @@ export const CommandCenter: React.FC<Props> = ({
               <div className="qp-card-sub">本地零延迟撮合与实盘同步 · 严格复式记账校验</div>
             </div>
             <button className="qp-btn qp-btn-sm" onClick={() => onJumpTab('strategies')}>
-              进入 7 大顶级策略回测对比 →
+              进入逐品种真数据体检总表 →
             </button>
           </div>
           <EquityChart points={equityHistory} height={240} theme={theme} showBenchmark />
         </div>
 
-        <div className="qp-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <div>
-            <div className="qp-card-header">
-              <div>
-                <h2 className="qp-card-title">一键启动全托管交易</h2>
-                <div className="qp-card-sub">自动匹配该市场最优 K 线周期与巡检频率</div>
-              </div>
-              <span className="qp-tag blue">7×24 托管</span>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div>
-                <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>交易标的</label>
-                <select className="qp-select" value={quickSym} onChange={(e) => setQuickSym(e.target.value)}>
-                  <option value="sh600519">A股 · 贵州茅台 (sh600519 · 60m/20s)</option>
-                  <option value="sz300750">A股 · 宁德时代 (sz300750 · 60m/20s)</option>
-                  <option value="usNVDA">美股 · 英伟达 NVDA (15m/10s)</option>
-                  <option value="XAUUSD">外汇黄金 · XAUUSD (5m/6s)</option>
-                  <option value="BTCUSDT">加密 · BTC/USDT (5m/5s)</option>
-                  <option value="ETHUSDT">加密 · ETH/USDT (5m/5s)</option>
-                </select>
-              </div>
-              <div>
-                <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>核心 Alpha 策略</label>
-                <select className="qp-select" value={quickStrat} onChange={(e) => setQuickStrat(e.target.value)}>
-                  {strategies.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      [{s.riskLabel}] {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="qp-grid-2">
+        {uiMode === 'pro' && (
+          <div className="qp-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+            <div>
+              <div className="qp-card-header">
                 <div>
-                  <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>交易通道</label>
-                  <select className="qp-select" value={quickBroker} onChange={(e) => setQuickBroker(e.target.value)}>
-                    <option value="paper">高仿真模拟托管</option>
-                    <option value="tencent">腾讯自选股 (免翻墙)</option>
-                    <option value="ths">同花顺 / QMT (免翻墙)</option>
-                    <option value="mt5">MetaTrader 5</option>
-                    <option value="mt4">MetaTrader 4</option>
-                    <option value="binance">币安 Binance</option>
-                    <option value="okx">欧易 OKX</option>
+                  <h2 className="qp-card-title">专业手动部署托管实例</h2>
+                  <div className="qp-card-sub">自定义指定单一标的、策略与资金</div>
+                </div>
+                <span className="qp-tag blue">PRO</span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div>
+                  <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>交易标的</label>
+                  <select className="qp-select" value={quickSym} onChange={(e) => setQuickSym(e.target.value)}>
+                    {watchlist.map((w) => (
+                      <option key={w.symbol} value={w.symbol}>{w.name} ({w.symbol})</option>
+                    ))}
                   </select>
                 </div>
                 <div>
-                  <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>分配托管资金</label>
-                  <input
-                    type="number"
-                    className="qp-input num"
-                    value={quickCash}
-                    min={1000}
-                    step={10000}
-                    onChange={(e) => setQuickCash(Number(e.target.value))}
-                  />
+                  <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>核心策略</label>
+                  <select className="qp-select" value={quickStrat} onChange={(e) => setQuickStrat(e.target.value)}>
+                    {strategies.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        [{s.riskLabel}] {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="qp-grid-2">
+                  <div>
+                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>交易通道</label>
+                    <select className="qp-select" value={quickBroker} onChange={(e) => setQuickBroker(e.target.value)}>
+                      <option value="paper">高仿真模拟托管</option>
+                      <option value="tencent">腾讯自选股 (免翻墙)</option>
+                      <option value="ths">同花顺 / QMT (免翻墙)</option>
+                      <option value="mt5">MetaTrader 5</option>
+                      <option value="mt4">MetaTrader 4</option>
+                      <option value="binance">币安 Binance</option>
+                      <option value="okx">欧易 OKX</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>分配托管资金</label>
+                    <input
+                      type="number"
+                      className="qp-input num"
+                      value={quickCash}
+                      min={1000}
+                      step={10000}
+                      onChange={(e) => setQuickCash(Number(e.target.value))}
+                    />
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <button
-            className="qp-btn qp-btn-primary"
-            style={{ width: '100%', marginTop: 14, height: 38 }}
-            disabled={creating || risk.killSwitchActive}
-            onClick={handleQuickDeploy}
-          >
-            {creating ? '正在初始化托管引擎...' : '立即启动全托管机器人'}
-          </button>
-        </div>
+            <button
+              className="qp-btn qp-btn-primary"
+              style={{ width: '100%', marginTop: 14, height: 38 }}
+              disabled={creating || risk.killSwitchActive}
+              onClick={handleQuickDeploy}
+            >
+              {creating ? '正在初始化托管引擎...' : '立即启动全托管机器人'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Active Autonomous Bots */}

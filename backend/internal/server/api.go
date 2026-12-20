@@ -84,12 +84,37 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 		},
 	}
 	s.Daemon = autopilot.NewDaemon(st, router, brokers, guardian, brain, s.Broadcast)
-	// Ensure starter script templates exist on first launch
-	if len(snap.CustomScripts) == 0 {
-		_ = st.Update(func(ps *store.PersistedState) {
-			ps.CustomScripts = strategy.DefaultScriptTemplates()
-		})
-	}
+	// Ensure starter & upgraded built-in tpl_* script templates are always in sync while preserving user scripts
+	defaults := strategy.DefaultScriptTemplates()
+	_ = st.Update(func(ps *store.PersistedState) {
+		if len(ps.CustomScripts) == 0 {
+			ps.CustomScripts = defaults
+			return
+		}
+		byID := make(map[string]types.CustomScript, len(defaults))
+		for _, d := range defaults {
+			byID[d.ID] = d
+		}
+		seen := make(map[string]bool)
+		updated := make([]types.CustomScript, 0, len(ps.CustomScripts)+len(defaults))
+		for _, sc := range ps.CustomScripts {
+			if strings.HasPrefix(sc.ID, "tpl_") {
+				if d, ok := byID[sc.ID]; ok {
+					updated = append(updated, d)
+					seen[sc.ID] = true
+					continue
+				}
+			}
+			updated = append(updated, sc)
+			seen[sc.ID] = true
+		}
+		for _, d := range defaults {
+			if !seen[d.ID] {
+				updated = append(updated, d)
+			}
+		}
+		ps.CustomScripts = updated
+	})
 	return s, nil
 }
 
@@ -183,16 +208,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/brokers/test", s.handleBrokerTest)
 	mux.HandleFunc("/api/bridges", s.handleBridges)
 
-	// Strategies, Backtesting, Leaderboard & Custom Scripts
+	// Strategies, Backtesting, Multi-Batch Optimizer, Leaderboard & Custom Scripts
 	mux.HandleFunc("/api/strategies", s.handleStrategies)
 	mux.HandleFunc("/api/backtest", s.handleBacktest)
+	mux.HandleFunc("/api/backtest/multi-batch", s.handleMultiBatchBacktest)
+	mux.HandleFunc("/api/backtest/matrix", s.handleMultiSymbolMatrix)
 	mux.HandleFunc("/api/backtest/leaderboard", s.handleLeaderboard)
 	mux.HandleFunc("/api/scripts", s.handleScripts)
 	mux.HandleFunc("/api/scripts/validate", s.handleScriptValidate)
 
-	// Autonomous Hosted Bots
+	// Autonomous Hosted Bots & Beginner 1-Click Smart Autopilot
 	mux.HandleFunc("/api/bots", s.handleBots)
 	mux.HandleFunc("/api/bots/action", s.handleBotAction)
+	mux.HandleFunc("/api/autopilot/smart-plan", s.handleSmartPlan)
+	mux.HandleFunc("/api/autopilot/one-click", s.handleOneClickAutopilot)
 
 	// Optional Universal AI Brain
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
@@ -1158,3 +1187,391 @@ func errString(err error) string {
 	}
 	return err.Error()
 }
+
+func (s *Server) lookupDisplayName(sym string) string {
+	snap := s.Store.Snapshot()
+	for _, w := range snap.Watchlist {
+		if strings.EqualFold(w.Symbol, sym) {
+			return w.Name
+		}
+	}
+	return sym
+}
+
+func (s *Server) fetchSymbolTimeframes(ctx context.Context, sym string, mkt types.MarketClass, limit int) (map[string][]types.Bar, map[string]string) {
+	ivs := strategy.CandidateIntervalsForMarket(mkt)
+	barsMap := make(map[string][]types.Bar, len(ivs))
+	srcMap := make(map[string]string, len(ivs))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, iv := range ivs {
+		wg.Add(1)
+		go func(interval string) {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			bars, src, err := s.Router.GetKlines(cctx, sym, interval, limit, "")
+			if err == nil && len(bars) >= 40 {
+				mu.Lock()
+				barsMap[interval] = bars
+				srcMap[interval] = src
+				mu.Unlock()
+			}
+		}(iv)
+	}
+	wg.Wait()
+	return barsMap, srcMap
+}
+
+func (s *Server) handleMultiBatchBacktest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req strategy.BacktestRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Symbol) == "" {
+		req.Symbol = "sh600519"
+	}
+	if req.Market == "" {
+		req.Market = market.ClassifySymbol(req.Symbol)
+	}
+	if req.Interval == "" {
+		req.Interval = strategy.ProfileForMarket(req.Market).OptimalInterval
+	}
+	if req.Limit <= 0 {
+		req.Limit = 900
+	}
+	if req.RiskLevel <= 0 {
+		req.RiskLevel = 65
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	bars, src, err := s.Router.GetKlines(ctx, req.Symbol, req.Interval, req.Limit, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var eval strategy.Evaluator
+	stratName := req.StrategyID
+	if strings.TrimSpace(req.CustomCode) != "" {
+		ev, err := strategy.BuildJSEvaluator(req.CustomCode)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		eval = ev
+		stratName = "自定义 JS 脚本策略"
+		if req.StrategyID == "" {
+			req.StrategyID = "custom:inline"
+		}
+	} else if strings.HasPrefix(req.StrategyID, "custom:") {
+		sid := strings.TrimPrefix(req.StrategyID, "custom:")
+		found := false
+		for _, sc := range s.Store.Snapshot().CustomScripts {
+			if sc.ID == sid {
+				ev, err := strategy.BuildJSEvaluator(sc.Code)
+				if err != nil {
+					writeErr(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				eval = ev
+				stratName = sc.Name
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeErr(w, http.StatusNotFound, "自定义脚本不存在")
+			return
+		}
+	} else {
+		builtin, ok := strategy.FindBuiltin(req.StrategyID)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "未知策略: "+req.StrategyID)
+			return
+		}
+		eval = builtin.Eval
+		stratName = builtin.Meta.Name
+	}
+
+	rep, err := strategy.RunMultiBatchBacktest(bars, req, eval, stratName, src)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rep.DisplayName = s.lookupDisplayName(req.Symbol)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "report": rep})
+}
+
+func (s *Server) handleMultiSymbolMatrix(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Symbols     []string `json:"symbols"`
+		RiskProfile string   `json:"riskProfile"` // conservative | balanced | aggressive
+		Limit       int      `json:"limit"`
+	}
+	_ = decodeBody(r, &req)
+	if req.RiskProfile == "" {
+		req.RiskProfile = "balanced"
+	}
+	if req.Limit <= 0 {
+		req.Limit = 900
+	}
+	syms := req.Symbols
+	if len(syms) == 0 {
+		for _, wl := range s.Store.Snapshot().Watchlist {
+			syms = append(syms, wl.Symbol)
+		}
+	}
+	if len(syms) > 24 {
+		syms = syms[:24]
+	}
+
+	scripts := s.Store.Snapshot().CustomScripts
+	reports := make([]strategy.MultiBatchReport, len(syms))
+	valid := make([]bool, len(syms))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+
+	for i, sym := range syms {
+		wg.Add(1)
+		go func(idx int, sCode string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			mkt := market.ClassifySymbol(sCode)
+			cctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			defer cancel()
+			barsMap, srcMap := s.fetchSymbolTimeframes(cctx, sCode, mkt, req.Limit)
+			best, _, err := strategy.OptimizeForSymbol(barsMap, srcMap, sCode, s.lookupDisplayName(sCode), mkt, req.RiskProfile, scripts)
+			if err == nil {
+				reports[idx] = best
+				valid[idx] = true
+			}
+		}(i, sym)
+	}
+	wg.Wait()
+
+	out := make([]strategy.MultiBatchReport, 0, len(syms))
+	for i, ok := range valid {
+		if ok {
+			out = append(out, reports[i])
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"riskProfile": req.RiskProfile,
+		"count":       len(out),
+		"reports":     out,
+	})
+}
+
+func recommendedRiskForProfile(profile string, cur types.RiskConfig) types.RiskConfig {
+	cfg := cur
+	cfg.KillSwitchActive = false
+	cfg.EnforceCN_TPlus1 = true
+	cfg.AllowShortSelling = true
+	cfg.MaxPriceDeviationPct = 5.0
+	cfg.MaxOrdersPerMinute = 20
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "conservative":
+		cfg.MaxSingleOrderPct = 35.0
+		cfg.MaxSymbolExposurePct = 45.0
+		cfg.MaxDailyLossPct = 2.0
+		cfg.MaxDrawdownPct = 6.0
+	case "aggressive":
+		cfg.MaxSingleOrderPct = 65.0
+		cfg.MaxSymbolExposurePct = 85.0
+		cfg.MaxDailyLossPct = 5.0
+		cfg.MaxDrawdownPct = 15.0
+	default:
+		cfg.MaxSingleOrderPct = 48.0
+		cfg.MaxSymbolExposurePct = 68.0
+		cfg.MaxDailyLossPct = 3.5
+		cfg.MaxDrawdownPct = 10.0
+	}
+	return cfg
+}
+
+func (s *Server) handleSmartPlan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Symbol      string  `json:"symbol"`
+		RiskProfile string  `json:"riskProfile"`
+		Capital     float64 `json:"capital"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Symbol) == "" {
+		req.Symbol = "sh600519"
+	}
+	if req.RiskProfile == "" {
+		req.RiskProfile = "balanced"
+	}
+	if req.Capital <= 0 {
+		req.Capital = 100000
+	}
+
+	mkt := market.ClassifySymbol(req.Symbol)
+	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+	defer cancel()
+	barsMap, srcMap := s.fetchSymbolTimeframes(ctx, req.Symbol, mkt, 900)
+	best, alts, err := strategy.OptimizeForSymbol(barsMap, srcMap, req.Symbol, s.lookupDisplayName(req.Symbol), mkt, req.RiskProfile, s.Store.Snapshot().CustomScripts)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	affordNote := ""
+	suggestedAlt := ""
+	if mkt == types.MarketCNStock {
+		if q, qerr := s.Router.GetQuote(ctx, req.Symbol, ""); qerr == nil && q.Price > 0 {
+			minLot := q.Price * 105.0
+			if req.Capital < minLot {
+				suggestedAlt = "sh510300"
+				affordNote = fmt.Sprintf("检测到 %s 当前 1 手（100股）约需 ¥%.0f，高于您的单票预算 ¥%.0f；一键智驾会自动切换为低门槛蓝筹标的 沪深300ETF (sh510300) 或自动补充仿真资金。", req.Symbol, minLot, req.Capital)
+			}
+		}
+	}
+
+	recRisk := recommendedRiskForProfile(req.RiskProfile, s.Guardian.Config())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                        true,
+		"best":                      best,
+		"alternatives":              alts,
+		"recommendedRisk":           recRisk,
+		"affordabilityNote":         affordNote,
+		"suggestedAffordableSymbol": suggestedAlt,
+	})
+}
+
+func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Symbols      []string `json:"symbols"`
+		RiskProfile  string   `json:"riskProfile"`
+		TotalCapital float64  `json:"totalCapital"`
+		BrokerID     string   `json:"brokerId"`
+		UseAI        bool     `json:"useAi"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Symbols) == 0 {
+		req.Symbols = []string{"sh601318", "sh510300", "usQQQ"}
+	}
+	if req.RiskProfile == "" {
+		req.RiskProfile = "balanced"
+	}
+	if req.TotalCapital <= 0 {
+		req.TotalCapital = 300000
+	}
+	if req.BrokerID == "" {
+		req.BrokerID = "paper"
+	}
+
+	// 1. Auto-configure Guardian hard risk limits tailored to user's comfort profile
+	recRisk := recommendedRiskForProfile(req.RiskProfile, s.Guardian.Config())
+	s.Guardian.UpdateConfig(recRisk)
+	_ = s.Store.Update(func(st *store.PersistedState) {
+		st.RiskConfig = recRisk
+	})
+
+	// 2. If running on paper broker and requested capital exceeds current cash, auto-provision paper balance
+	if req.BrokerID == "paper" {
+		if acct, err := s.Brokers.Paper.GetAccount(r.Context()); err == nil && acct.Cash < req.TotalCapital {
+			s.Brokers.Paper.Reset(req.TotalCapital * 1.05)
+		}
+	}
+
+	perCap := req.TotalCapital / float64(len(req.Symbols))
+	scripts := s.Store.Snapshot().CustomScripts
+	reports := make([]strategy.MultiBatchReport, 0, len(req.Symbols))
+	createdBots := make([]types.BotInstance, 0, len(req.Symbols))
+	notes := make([]string, 0)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+
+	for _, rawSym := range req.Symbols {
+		sym := strings.TrimSpace(rawSym)
+		if sym == "" {
+			continue
+		}
+		mkt := market.ClassifySymbol(sym)
+		// Auto-guard A-share 100-lot affordability for novices
+		if mkt == types.MarketCNStock {
+			if q, qerr := s.Router.GetQuote(ctx, sym, ""); qerr == nil && q.Price > 0 && perCap < q.Price*105.0 {
+				fallback := "sh510300"
+				if sym == "sh510300" {
+					fallback = "sz000001"
+				}
+				notes = append(notes, fmt.Sprintf("单票资金 ¥%.0f 不足买入 %s 1手(约¥%.0f)，已自动替换为低门槛蓝筹标的 %s", perCap, sym, q.Price*105.0, fallback))
+				sym = fallback
+			}
+		}
+
+		barsMap, srcMap := s.fetchSymbolTimeframes(ctx, sym, mkt, 900)
+		best, _, err := strategy.OptimizeForSymbol(barsMap, srcMap, sym, s.lookupDisplayName(sym), mkt, req.RiskProfile, scripts)
+		if err != nil {
+			continue
+		}
+		preset := strategy.ProfileForMarket(mkt)
+		reports = append(reports, best)
+
+		bot, berr := s.Daemon.CreateBot(autopilot.CreateBotRequest{
+			Name:            fmt.Sprintf("智驾 %s · %s", best.DisplayName, best.StrategyName),
+			BrokerID:        req.BrokerID,
+			Symbol:          sym,
+			DisplayName:     best.DisplayName,
+			Interval:        best.Interval,
+			PollIntervalSec: preset.RecommendedPollSec,
+			StrategyID:      best.StrategyID,
+			RiskLevel:       best.RiskLevel,
+			AllocatedCash:   perCap,
+			UseAI:           req.UseAI,
+			AutoStart:       true,
+		})
+		if berr == nil {
+			createdBots = append(createdBots, bot)
+		}
+	}
+
+	acct, _ := s.Brokers.Paper.GetAccount(r.Context())
+	summary := fmt.Sprintf("已为 %d 个交易品种完成 3 批次真实历史数据寻优并自动启动全托管机器人（已自动配置日亏熔断 -%.1f%% / 最大回撤停机 -%.1f%%）",
+		len(createdBots), recRisk.MaxDailyLossPct, recRisk.MaxDrawdownPct)
+	if len(notes) > 0 {
+		summary += "；" + strings.Join(notes, "；")
+	}
+	s.Store.AppendAudit("INFO", "BOT", summary, "")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"summaryMessage": summary,
+		"notes":          notes,
+		"reports":        reports,
+		"createdBots":    createdBots,
+		"bots":           s.Daemon.ListBots(),
+		"risk":           recRisk,
+		"account":        acct,
+	})
+}
+
