@@ -20,56 +20,70 @@ const BROKER_SETUP_GUIDES: Record<string, { badge: string; steps: string[]; cmd?
     ],
   },
   tencent: {
-    badge: '国内免翻墙 · 直接用',
+    badge: 'A股真钱 · 券商 miniQMT',
     steps: [
-      '看行情与模拟托管已经自动连好，关闭翻墙也能飞快直连，什么都不用配置。',
-      '想用真钱自动买 A股：向券商免费申请 miniQMT 并登录 → 下载桥接包双击「一键启动实盘桥接-Windows.bat」选 1 → 下方模式改选「本地实盘桥接 (bridge)」点测试连通即可。',
+      '看行情与模拟盘免翻墙即开即用；若接 A股真钱：先联系券商免费开通「迅投 miniQMT」并在 Windows 勾选极简模式登录。',
+      '下载下方桥接包解压 → 双击「一键启动实盘桥接-Windows.bat」选 1 → 按提示填入 userdata_mini 路径与资金账号（保持黑框别关）。',
+      '下方填格：运行模式选「本地实盘桥接 (bridge)」，地址确认 http://127.0.0.1:18666，Token 填小助手口令（没设留空）→ 点「加密保存配置」→「立即测试连通」。',
+      '测通后到左侧「一键智驾总览」底部把「执行通道」改成「腾讯自选股」即可用真钱全托管！',
     ],
     cmd: 'pip install xtquant && python quantpulse_ths_qmt_bridge.py --mode qmt --port 18666 --qmt-path "C:\\国金证券QMT交易端\\userdata_mini" --account-id 你的资金账号 --token 你的口令',
   },
   ths: {
-    badge: '国内免翻墙 · A股老用户',
+    badge: 'A股真钱 · 同花顺/QMT',
     steps: [
-      '打开同花顺独立下单软件 (xiadan.exe) 并登录券商（或登录券商 miniQMT）。',
-      '下载桥接包双击「一键启动实盘桥接-Windows.bat」选 2（交易期间请勿最小化同花顺窗口）→ 下方模式选「bridge」点测试连通即可。',
+      '右键桌面同花顺图标 →「打开文件所在的位置」找到 xiadan.exe，先双击登录你的券商（交易期间切勿最小化窗口或锁屏！）。',
+      '下载桥接包解压 → 双击「一键启动实盘桥接-Windows.bat」选 2（有 miniQMT 推荐选 1 更稳），保持黑框别关。',
+      '下方填格：运行模式选「本地实盘桥接 (bridge)」，地址确认 http://127.0.0.1:18668，Token 填口令（没设留空）→「加密保存配置」→「立即测试连通」。',
+      '测通后建议先去左侧「行情与实盘」买 100 股 ETF (sh510300) 试水，确认券商 App 成交后再开全托管！',
     ],
     cmd: 'pip install easytrader && python quantpulse_ths_qmt_bridge.py --mode ths --port 18668 --xiadan-path "C:\\同花顺软件\\同花顺\\xiadan.exe" --token 你的口令',
   },
   mt5: {
-    badge: '黄金/外汇最简单推荐',
+    badge: '黄金/外汇真钱 · 最简单推荐',
     steps: [
-      '打开电脑上的 MT5 并登录账户（建议先用免费 Demo 模拟户），点亮顶部绿色「算法交易 (Algo Trading)」按钮！',
-      '下载桥接包双击「一键启动实盘桥接-Windows.bat」选 3（保持黑框别关）→ 下方直接点「保存并测试连通」即可（专属魔术码 202615，绝不误平手动单）。',
+      '打开电脑 MT5 登录账户 → 顶部菜单「工具 → 选项 → EA交易」勾「允许算法交易」→ 点亮顶部绿色 ▶「算法交易 (Algo Trading)」。',
+      '下载桥接包双击「一键启动实盘桥接-Windows.bat」选 3（保持黑框别关；注意核对 MT5 里品种是否带后缀如 XAUUSDm）。',
+      '下方填格：模式选「bridge」，地址确认 http://127.0.0.1:18675，Token 填口令（没设留空）→「加密保存配置」→「立即测试连通」。',
+      '测通后在左侧「一键智驾总览」底部把「执行通道」选为 MetaTrader 5 启动即可（魔术码 202615，绝不误平手动单）。',
     ],
     cmd: 'pip install MetaTrader5 && python quantpulse_mt5_bridge.py --port 18675 --token 你的口令',
   },
   mt4: {
-    badge: '黄金/外汇 · 零依赖小助手',
+    badge: '黄金/外汇真钱 · 零依赖小助手',
     steps: [
-      '把右侧下载的 QuantPulse_MT4_Bridge.mq4 放进 MT4「文件 → 打开数据文件夹 → MQL4/Experts」，拖到任意图表上勾选「允许实时自动交易」并点亮顶部「自动交易」（右上角出现笑脸 🙂）。',
-      'Windows 双击「一键启动实盘桥接-Windows.bat」选 4（Mac 双击「一键启动MT4连接助手-macOS.command」）→ 回来点测试连通即可。',
+      '下载下方 QuantPulse_MT4_Bridge.mq4 → MT4 点「文件 → 打开数据文件夹 → MQL4/Experts」粘进去 → 按 F4 打开编辑器双击后按 F7 编译（0 error）。',
+      '回 MT4 按 Ctrl+N 右键「EA交易 → 刷新」，拖到任意图表勾「允许实时自动交易」并点亮顶部「自动交易」，看到右上角微笑小脸 🙂。',
+      'Windows 双击「一键启动实盘桥接-Windows.bat」选 4（Mac 双击「一键启动MT4连接助手-macOS.command」），保持窗口别关。',
+      '下方模式选「bridge」，地址确认 http://127.0.0.1:18674 →「加密保存配置」→「立即测试连通」看到余额即通！',
     ],
     cmd: 'python3 quantpulse_mt4_bridge.py --port 18674 --token 你的口令',
   },
   binance: {
-    badge: '炒币 · 严禁勾「提币」',
+    badge: '炒币真钱 · 严禁勾「提币」',
     steps: [
-      '去币安官网「API 管理 → 创建 API」，权限只勾「读取 + 交易」，绝对不要勾「提币」（先用免费测试网 testnet.binance.vision 练手最安全！）。',
-      '把 API Key 和 Secret 粘贴到下方；国内打不开币安请在「可选代理地址」填梯子端口（如 Clash 填 http://127.0.0.1:7890），绝不影响 A股免翻墙！',
+      '登录币安正式站 → 头像 →「API 管理 → 创建 API」（若不让勾现货交易，先选「限制仅受信任 IP」粘入本机/梯子出口 IP 保存）。权限只勾「读取 + 现货交易」，严禁勾「提现」！',
+      '切真钱必看：下方「运行模式」改为「实盘生产交易 (Live)」（接口地址会自动切到 https://api.binance.com），粘入正式站 API Key 与 Secret（测试网钥匙不通用！）。',
+      '国内网络请在「可选代理地址」填梯子本地端口（如 Clash 填 http://127.0.0.1:7890，v2rayN 填 http://127.0.0.1:10809），绝不影响国内 A股直连。',
+      '点「加密保存配置」→「立即测试连通」看到真实 USDT 余额后，回总览把「执行通道」改成币安即可！',
     ],
   },
   okx: {
-    badge: '炒币 · 严禁勾「提币」',
+    badge: '炒币真钱 · 严禁勾「提币」',
     steps: [
-      '去欧易官网「API → 申请 V5 API」（先切右上角「模拟交易」建免费模拟钥匙最稳），权限只勾「读取 + 交易」，绝对不要勾「提币」。',
-      '把 API Key、Secret 和你设的口令 (Passphrase) 填进下方；练手选「testnet」，真钱选「live」（国内需代理同样填本地代理地址）。',
+      '登录欧易正式站 → 头像 →「API → 申请 V5 API」（先用模拟盘练手请切右上角模拟交易建模拟 API）。权限只勾「读取 + 交易」，严禁勾「提币」！',
+      '切真钱必看：下方「运行模式」选「实盘生产交易 (Live)」（练手选 testnet），依次粘入 API Key、API Secret 和你自设的 OKX Passphrase 三项。',
+      '国内受限请在「可选代理地址」填梯子本地端口（如 http://127.0.0.1:7890），然后点「加密保存配置」→「立即测试连通」。',
+      '看到真实余额后，先去「行情与实盘」试 10 USDT 小额单，再回总览把「执行通道」选成欧易 OKX 开启托管！',
     ],
   },
   alpaca: {
-    badge: '美股 · 送10万美元模拟金',
+    badge: '美股 · Paper 模拟 / Live 真钱',
     steps: [
-      '去 alpaca.markets 免费注册即送 10 万美元美股模拟账户！在左侧选 Paper Trading，右侧点「Generate New Key」。',
-      '把生成的 Key ID 粘到 API Key、Secret Key 粘到 API Secret，下方模式选「paper」（真钱选 live）点测试连通即可。',
+      '免费练手：alpaca.markets 邮箱注册即送 10 万美元 Paper Trading 模拟盘，右侧点 Generate New Key 复制 Key ID 和 Secret。',
+      '切真钱美股：左侧点 Live Account 提交审核并入金，在 Live 页面重新生成一对 Live Keys（与 Paper 不通用！）。',
+      '下方填格：模拟选「paper」（自动填 paper-api），真钱选「live」（自动切 api.alpaca.markets），粘贴 Key ID 到 API Key、Secret 到 API Secret（需代理填本地代理）。',
+      '点「加密保存配置」→「立即测试连通」看到美元余额后，回总览「执行通道」选「美股 Alpaca」即可！',
     ],
   },
 };
@@ -330,7 +344,29 @@ export const BrokersAndAI: React.FC<Props> = ({
 
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>运行模式</label>
-                <select className="qp-select" value={mode} onChange={(e) => setMode(e.target.value)}>
+                <select
+                  className="qp-select"
+                  value={mode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value;
+                    setMode(nextMode);
+                    if (editingBroker === 'binance') {
+                      setEndpoint(nextMode === 'live' ? 'https://api.binance.com' : 'https://testnet.binance.vision');
+                    } else if (editingBroker === 'alpaca') {
+                      setEndpoint(nextMode === 'live' ? 'https://api.alpaca.markets' : 'https://paper-api.alpaca.markets');
+                    } else if (editingBroker === 'okx' && !endpoint) {
+                      setEndpoint('https://www.okx.com');
+                    } else if (nextMode === 'bridge' && !endpoint) {
+                      const bridgeDefaults: Record<string, string> = {
+                        tencent: 'http://127.0.0.1:18666',
+                        ths: 'http://127.0.0.1:18668',
+                        mt4: 'http://127.0.0.1:18674',
+                        mt5: 'http://127.0.0.1:18675',
+                      };
+                      if (bridgeDefaults[editingBroker]) setEndpoint(bridgeDefaults[editingBroker]);
+                    }
+                  }}
+                >
                   <option value="paper">托管仿真模拟盘 (Paper · 真实行情+零风险验证)</option>
                   <option value="bridge">本地实盘桥接 (MT4/MT5 EA · 同花顺 xiadan · miniQMT)</option>
                   <option value="testnet">交易所官方 Testnet / Demo 测试网</option>

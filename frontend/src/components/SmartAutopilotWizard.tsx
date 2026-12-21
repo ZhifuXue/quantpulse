@@ -317,6 +317,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
             <option value="mt4">MetaTrader 4</option>
             <option value="binance">币安 Binance</option>
             <option value="okx">欧易 OKX</option>
+            <option value="alpaca">美股 Alpaca</option>
           </select>
         </div>
 
