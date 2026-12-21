@@ -103,6 +103,26 @@ export const api = {
       body: JSON.stringify({ id }),
     }),
 
+  getCNBrokerCatalog: () =>
+    request<{ ok: boolean; brokers: import('../types/quant').CNBrokerPreset[] }>('/api/brokers/cn-catalog'),
+
+  scanLocalTradingEnv: (brokerHint = '') =>
+    request<{ ok: boolean; scan: import('../types/quant').LocalEnvScanResult }>('/api/brokers/scan', {
+      method: 'POST',
+      body: JSON.stringify({ brokerHint }),
+    }),
+
+  oneClickConnectBroker: (payload: import('../types/quant').OneClickConnectPayload) =>
+    request<import('../types/quant').OneClickConnectResponse>('/api/brokers/one-click-connect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getPublicExitIP: (proxyUrl = '') =>
+    request<{ ok: boolean; ip: string; proxyUsed?: string; error?: string }>(
+      `/api/brokers/public-ip${proxyUrl ? `?proxyUrl=${encodeURIComponent(proxyUrl)}` : ''}`
+    ),
+
   getBridges: () => request<{ ok: boolean; bridges: BridgeFile[] }>('/api/bridges'),
 
   runBacktest: (payload: Record<string, unknown>) =>

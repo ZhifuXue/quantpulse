@@ -16,13 +16,14 @@ import (
 
 // Registry manages all 8 institutional brokers and enforces Risk Guardian validation on every single order.
 type Registry struct {
-	mu       sync.RWMutex
-	store    *store.Store
-	vault    *vault.Vault
-	router   *market.Router
-	guardian *risk.Guardian
-	Paper    *PaperBroker
-	adapters map[string]Adapter
+	mu         sync.RWMutex
+	store      *store.Store
+	vault      *vault.Vault
+	router     *market.Router
+	guardian   *risk.Guardian
+	Paper      *PaperBroker
+	supervisor *BridgeSupervisor
+	adapters   map[string]Adapter
 }
 
 func NewRegistry(st *store.Store, v *vault.Vault, router *market.Router, guardian *risk.Guardian) *Registry {
@@ -31,19 +32,20 @@ func NewRegistry(st *store.Store, v *vault.Vault, router *market.Router, guardia
 	saved := snap.BrokerProfiles
 
 	reg := &Registry{
-		store:    st,
-		vault:    v,
-		router:   router,
-		guardian: guardian,
-		Paper:    paper,
-		adapters: make(map[string]Adapter),
+		store:      st,
+		vault:      v,
+		router:     router,
+		guardian:   guardian,
+		Paper:      paper,
+		supervisor: NewBridgeSupervisor(st.DataDir()),
+		adapters:   make(map[string]Adapter),
 	}
 
 	reg.adapters["paper"] = paper
-	reg.adapters["tencent"] = NewLocalBridgeAdapter("tencent", v, router, paper, saved["tencent"])
-	reg.adapters["ths"] = NewLocalBridgeAdapter("ths", v, router, paper, saved["ths"])
-	reg.adapters["mt4"] = NewLocalBridgeAdapter("mt4", v, router, paper, saved["mt4"])
-	reg.adapters["mt5"] = NewLocalBridgeAdapter("mt5", v, router, paper, saved["mt5"])
+	reg.adapters["tencent"] = NewLocalBridgeAdapter("tencent", st, v, router, paper, saved["tencent"])
+	reg.adapters["ths"] = NewLocalBridgeAdapter("ths", st, v, router, paper, saved["ths"])
+	reg.adapters["mt4"] = NewLocalBridgeAdapter("mt4", st, v, router, paper, saved["mt4"])
+	reg.adapters["mt5"] = NewLocalBridgeAdapter("mt5", st, v, router, paper, saved["mt5"])
 	reg.adapters["binance"] = NewBinanceAdapter(v, saved["binance"])
 	reg.adapters["okx"] = NewOKXAdapter(v, saved["okx"])
 	reg.adapters["alpaca"] = NewAlpacaAdapter(v, saved["alpaca"])
@@ -53,6 +55,18 @@ func NewRegistry(st *store.Store, v *vault.Vault, router *market.Router, guardia
 		router.CryptoFX.SetProxy(bp.ProxyURL)
 	}
 	return reg
+}
+
+func (r *Registry) SetEmbeddedBridges(files map[string]string) {
+	if r.supervisor != nil {
+		r.supervisor.SetEmbedded(files)
+	}
+}
+
+func (r *Registry) StopManagedBridges() {
+	if r.supervisor != nil {
+		r.supervisor.StopAll()
+	}
 }
 
 func (r *Registry) Get(id string) (Adapter, error) {
@@ -94,14 +108,15 @@ func (r *Registry) ListProfiles() []types.BrokerProfile {
 }
 
 type BrokerUpdatePayload struct {
-	Enabled    bool   `json:"enabled"`
-	Mode       string `json:"mode"`
-	Endpoint   string `json:"endpoint"`
-	ProxyURL   string `json:"proxyUrl"`
-	AccountID  string `json:"accountId"`
-	APIKey     string `json:"apiKey,omitempty"`
-	APISecret  string `json:"apiSecret,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
+	Enabled    bool              `json:"enabled"`
+	Mode       string            `json:"mode"`
+	Endpoint   string            `json:"endpoint"`
+	ProxyURL   string            `json:"proxyUrl"`
+	AccountID  string            `json:"accountId"`
+	APIKey     string            `json:"apiKey,omitempty"`
+	APISecret  string            `json:"apiSecret,omitempty"`
+	Passphrase string            `json:"passphrase,omitempty"`
+	Meta       map[string]string `json:"meta,omitempty"`
 }
 
 func (r *Registry) Configure(id string, p BrokerUpdatePayload) (types.BrokerProfile, error) {
@@ -132,6 +147,7 @@ func (r *Registry) Configure(id string, p BrokerUpdatePayload) (types.BrokerProf
 		Endpoint:  strings.TrimSpace(p.Endpoint),
 		ProxyURL:  strings.TrimSpace(p.ProxyURL),
 		AccountID: strings.TrimSpace(p.AccountID),
+		Meta:      p.Meta,
 	}
 
 	switch ad := a.(type) {

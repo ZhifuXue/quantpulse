@@ -82,6 +82,28 @@ st, ths_res = req("/api/brokers/test", "POST", {"id": "ths"})
 assert st == 200 and ths_res["ok"], f"THS zero-VPN probe failed: {ths_res}"
 print("  [PASS] THS Zero-VPN probe:", ths_res["message"])
 
+# Test 30-Second One-Click Real-Account APIs (CN 24+ broker catalog including Guotou/Anxin, env scan, and isolated live_sync)
+st, cat_res = req("/api/brokers/cn-catalog")
+assert st == 200 and cat_res["ok"] and len(cat_res["brokers"]) >= 20, f"cn-catalog failed: {cat_res}"
+assert cat_res["brokers"][0]["id"] == "guotou" and "国投证券" in cat_res["brokers"][0]["name"], f"guotou not featured first: {cat_res['brokers'][0]}"
+st, scan_res = req("/api/brokers/scan", "POST", {"brokerBrand": "国投证券"})
+assert st == 200 and scan_res["ok"] and scan_res["scan"]["summary"], f"local env scan failed: {scan_res}"
+st, oc_conn = req("/api/brokers/one-click-connect", "POST", {
+    "brokerId": "ths",
+    "brokerBrand": "安信证券",
+    "connectStyle": "live_sync",
+    "initialCash": 200000,
+    "holdings": [{"symbol": "sh510300", "quantity": 1000, "avgCost": 3.9}],
+})
+assert st == 200 and oc_conn["ok"] and oc_conn["connected"] and oc_conn["modeUsed"] == "live_sync", f"guotou one-click connect failed: {oc_conn}"
+assert "国投证券" in oc_conn["brokerLabel"] and abs(oc_conn["account"]["cash"] - 200000) < 1.0, f"guotou account mismatch: {oc_conn}"
+st, guotou_buy = req("/api/orders", "POST", {"brokerId": "ths", "symbol": "sh510300", "side": "BUY", "type": "MARKET", "quantity": 1000})
+assert st == 200 and guotou_buy["ok"] and guotou_buy["order"]["status"] == "FILLED", f"guotou live_sync buy failed: {guotou_buy}"
+assert guotou_buy["account"]["brokerId"] == "ths" and guotou_buy["account"]["cash"] < 200000, f"expected isolated ths account update, got: {guotou_buy['account']}"
+st, boot_after_ths = req("/api/bootstrap")
+assert abs(boot_after_ths["account"]["cash"] - 1000000) < 1.0, f"paper cash leaked after ths live_sync buy: {boot_after_ths['account']}"
+print(f"  [PASS] 30s One-Click Real-Account Engine verified ({len(cat_res['brokers'])} CN brokers, Guotou/Anxin live_sync isolated from Paper)")
+
 # Test Live 8-Strategy Leaderboard Backtest
 st, lb = req("/api/backtest/leaderboard?symbol=sh600519&interval=1d&riskLevel=70")
 assert st == 200 and lb["ok"] and len(lb["leaderboard"]) == 8, f"leaderboard failed: {lb}"

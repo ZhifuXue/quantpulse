@@ -154,6 +154,70 @@ export interface BrokerProfile {
   lastCheckAt?: number;
   statusMessage?: string;
   capabilities: string[];
+  meta?: Record<string, string>;
+}
+
+export interface CNBrokerPreset {
+  id: string;
+  name: string;
+  shortName: string;
+  aliases: string[];
+  featured?: boolean;
+  qmtSupported: boolean;
+  thsNameHint: string;
+  qmtKeywords: string[];
+  tdxKeywords: string[];
+  note: string;
+}
+
+export interface LocalEnvScanResult {
+  os: string;
+  qmtDirs: string[];
+  qmtPython?: string;
+  xiadanPaths: string[];
+  tdxPaths: string[];
+  mt4ExpertsDirs: string[];
+  mt5ExpertsDirs: string[];
+  mt4StateReady: boolean;
+  mt5StateReady: boolean;
+  mt4CommonDir?: string;
+  mt5CommonDir?: string;
+  systemPython?: string;
+  detectedProxy?: string;
+  summary: string;
+}
+
+export interface OneClickConnectPayload {
+  brokerId: string;
+  brokerBrand?: string;
+  connectStyle?: 'auto_pc' | 'qmt' | 'ths_tdx' | 'live_sync' | 'native_mt' | 'api_auto';
+  mode?: string;
+  accountId?: string;
+  clientPath?: string;
+  commonDir?: string;
+  proxyUrl?: string;
+  apiKey?: string;
+  apiSecret?: string;
+  passphrase?: string;
+  initialCash?: number;
+  holdings?: { symbol: string; quantity: number; avgCost: number }[];
+  webhookUrl?: string;
+  allowLiveSyncFallback?: boolean;
+}
+
+export interface OneClickConnectResponse {
+  ok: boolean;
+  connected: boolean;
+  modeUsed: string;
+  brokerLabel?: string;
+  proxyDetected?: string;
+  message: string;
+  nextSteps?: string[];
+  deployedFiles?: string[];
+  scan?: LocalEnvScanResult;
+  broker: BrokerProfile;
+  brokers: BrokerProfile[];
+  account?: AccountSnapshot;
 }
 
 export interface StrategyMeta {
@@ -483,6 +547,8 @@ export interface BootstrapData {
   orders: Order[];
   equityHistory: EquityPoint[];
   brokers: BrokerProfile[];
+  cnBrokers?: CNBrokerPreset[];
+  bridges?: BridgeFile[];
   strategies: StrategyMeta[];
   marketPresets: MarketFrequencyProfile[];
   scripts: CustomScript[];

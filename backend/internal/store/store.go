@@ -18,15 +18,17 @@ type PersistedState struct {
 	Watchlist      []WatchlistItem             `json:"watchlist"`
 	RiskConfig     types.RiskConfig            `json:"riskConfig"`
 	AIConfig       types.AIConfig              `json:"aiConfig"`
-	BrokerProfiles map[string]types.BrokerProfile `json:"brokerProfiles"`
-	PaperAccount   types.AccountSnapshot       `json:"paperAccount"`
-	PaperPositions map[string]types.Position   `json:"paperPositions"`
-	Orders         []types.Order               `json:"orders"`
-	EquityHistory  []types.EquityPoint         `json:"equityHistory"`
-	CustomScripts  []types.CustomScript        `json:"customScripts"`
-	Bots           []types.BotInstance         `json:"bots"`
-	AuditEvents    []types.AuditEvent          `json:"auditEvents"`
-	Preferences    UserPreferences             `json:"preferences"`
+	BrokerProfiles    map[string]types.BrokerProfile         `json:"brokerProfiles"`
+	LiveSyncAccounts  map[string]types.AccountSnapshot       `json:"liveSyncAccounts,omitempty"`
+	LiveSyncPositions map[string]map[string]types.Position   `json:"liveSyncPositions,omitempty"`
+	PaperAccount      types.AccountSnapshot                  `json:"paperAccount"`
+	PaperPositions    map[string]types.Position              `json:"paperPositions"`
+	Orders            []types.Order                          `json:"orders"`
+	EquityHistory     []types.EquityPoint                    `json:"equityHistory"`
+	CustomScripts     []types.CustomScript                   `json:"customScripts"`
+	Bots              []types.BotInstance                    `json:"bots"`
+	AuditEvents       []types.AuditEvent                     `json:"auditEvents"`
+	Preferences       UserPreferences                        `json:"preferences"`
 }
 
 type WatchlistItem struct {
@@ -117,7 +119,9 @@ func defaultState() PersistedState {
 			TimeoutSeconds: 18,
 			MinConfidence:  0.65,
 		},
-		BrokerProfiles: make(map[string]types.BrokerProfile),
+		BrokerProfiles:    make(map[string]types.BrokerProfile),
+		LiveSyncAccounts:  make(map[string]types.AccountSnapshot),
+		LiveSyncPositions: make(map[string]map[string]types.Position),
 		PaperAccount: types.AccountSnapshot{
 			BrokerID:      "paper",
 			BrokerName:    "全市场高仿真托管模拟盘 (A股T+1 / 美股 / 外汇 / 币圈)",
@@ -221,6 +225,12 @@ func (s *Store) load() error {
 	}
 	if st.BrokerProfiles == nil {
 		st.BrokerProfiles = make(map[string]types.BrokerProfile)
+	}
+	if st.LiveSyncAccounts == nil {
+		st.LiveSyncAccounts = make(map[string]types.AccountSnapshot)
+	}
+	if st.LiveSyncPositions == nil {
+		st.LiveSyncPositions = make(map[string]map[string]types.Position)
 	}
 	if len(st.Watchlist) == 0 {
 		st.Watchlist = defaultState().Watchlist

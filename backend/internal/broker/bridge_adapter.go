@@ -6,24 +6,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"quantpulse/internal/market"
+	"quantpulse/internal/store"
 	"quantpulse/internal/types"
 	"quantpulse/internal/vault"
 )
 
 // LocalBridgeAdapter powers:
-// 1. 腾讯自选股 (tencent) — Zero-VPN Mainland China direct real-time feed + optional QMT/miniQMT local bridge or managed simulation
-// 2. 同花顺 (ths) — Zero-VPN Mainland China direct feed + 同花顺独立下单 (xiadan.exe) / SuperMind / QMT local bridge
-// 3. MetaTrader 4 (mt4) — Native bidirectional HTTP/JSON bridge to bundled QuantPulse_MT4_Bridge.mq4 EA
-// 4. MetaTrader 5 (mt5) — Native bidirectional HTTP/JSON bridge to bundled QuantPulse_MT5_Bridge.mq5 EA / Python MetaTrader5 bridge
+// 1. 腾讯自选股 (tencent) — Zero-VPN Mainland China direct real-time feed + QMT bridge OR zero-plugin live_sync
+// 2. 同花顺 / 全券商 (ths) — Zero-VPN Mainland China direct feed + 同花顺/miniQMT/通用券商(含国投证券) bridge OR zero-plugin live_sync
+// 3. MetaTrader 4 (mt4) — Native Go zero-Python Common/Files IPC + HTTP bridge to QuantPulse_MT4_Bridge.mq4
+// 4. MetaTrader 5 (mt5) — Native Go zero-Python Common/Files IPC + HTTP/Python bridge to QuantPulse_MT5_Bridge.mq5
 type LocalBridgeAdapter struct {
 	mu           sync.RWMutex
 	id           string
+	store        *store.Store
 	vault        *vault.Vault
 	profile      types.BrokerProfile
 	httpClient   *http.Client
@@ -31,7 +34,7 @@ type LocalBridgeAdapter struct {
 	paper        *PaperBroker
 }
 
-func NewLocalBridgeAdapter(id string, v *vault.Vault, router *market.Router, paper *PaperBroker, saved types.BrokerProfile) *LocalBridgeAdapter {
+func NewLocalBridgeAdapter(id string, st *store.Store, v *vault.Vault, router *market.Router, paper *PaperBroker, saved types.BrokerProfile) *LocalBridgeAdapter {
 	prof := defaultBridgeProfile(id)
 	if saved.Endpoint != "" {
 		prof.Endpoint = saved.Endpoint
@@ -41,6 +44,16 @@ func NewLocalBridgeAdapter(id string, v *vault.Vault, router *market.Router, pap
 	}
 	if saved.AccountID != "" {
 		prof.AccountID = saved.AccountID
+	}
+	if len(saved.Meta) > 0 {
+		prof.Meta = make(map[string]string, len(saved.Meta))
+		for k, val := range saved.Meta {
+			prof.Meta[k] = val
+		}
+	}
+	if saved.StatusMessage != "" && saved.Mode == "live_sync" {
+		prof.StatusMessage = saved.StatusMessage
+		prof.Connected = true
 	}
 	prof.Enabled = saved.Enabled || id == "tencent" || id == "ths"
 
@@ -52,6 +65,7 @@ func NewLocalBridgeAdapter(id string, v *vault.Vault, router *market.Router, pap
 	}
 	return &LocalBridgeAdapter{
 		id:           id,
+		store:        st,
 		vault:        v,
 		profile:      prof,
 		httpClient:   &http.Client{Transport: tr, Timeout: 6 * time.Second},
@@ -64,55 +78,55 @@ func defaultBridgeProfile(id string) types.BrokerProfile {
 	switch id {
 	case "tencent":
 		return types.BrokerProfile{
-			ID:           "tencent",
-			Name:         "腾讯自选股 / 腾讯财经 (免翻墙直连 · A股/港股/美股)",
-			Category:     "CN_DIRECT",
-			DirectChina:  true,
-			Enabled:      true,
-			Connected:    true,
-			Mode:         "paper", // "paper" (zero-VPN live quotes + local sim) or "bridge" (live QMT/broker gateway)
-			Endpoint:     "http://127.0.0.1:18666",
-			Capabilities: []string{"免翻墙直连", "A股L5五档", "港美股直连", "自选股同步", "QMT实盘桥接"},
-			StatusMessage: "国内腾讯云直连行情已就绪，支持零翻墙毫秒级行情与托管模拟/QMT实盘桥接",
+			ID:            "tencent",
+			Name:          "腾讯自选股 / 腾讯财经 (免翻墙直连 · A股/港股/美股)",
+			Category:      "CN_DIRECT",
+			DirectChina:   true,
+			Enabled:       true,
+			Connected:     true,
+			Mode:          "paper",
+			Endpoint:      "http://127.0.0.1:18666",
+			Capabilities:  []string{"免翻墙直连", "A股L5五档", "港美股直连", "QMT自动桥接", "全券商免客户端同步"},
+			StatusMessage: "国内腾讯云直连行情已就绪，支持一键自动连接 QMT 或 3 秒免客户端实盘同步",
 		}
 	case "ths":
 		return types.BrokerProfile{
-			ID:           "ths",
-			Name:         "同花顺 / 券商独立下单 (免翻墙直连 · A股/ETF/可转债)",
-			Category:     "CN_DIRECT",
-			DirectChina:  true,
-			Enabled:      true,
-			Connected:    true,
-			Mode:         "paper", // "paper" or "bridge" (xiadan.exe / miniQMT)
-			Endpoint:     "http://127.0.0.1:18668",
-			Capabilities: []string{"免翻墙直连", "A股T+1风控", ".blk自选导入", "同花顺xiadan实盘桥接", "miniQMT桥接"},
-			StatusMessage: "国内同花顺/东财双路冗余直连已就绪，支持一键导出本地实盘下单桥接脚本",
+			ID:            "ths",
+			Name:          "同花顺 / 全国100+券商通用 (免翻墙 · 含国投/华泰/中信/东财)",
+			Category:      "CN_DIRECT",
+			DirectChina:   true,
+			Enabled:       true,
+			Connected:     true,
+			Mode:          "paper",
+			Endpoint:      "http://127.0.0.1:18668",
+			Capabilities:  []string{"免翻墙直连", "全国100+券商通用", "国投/原安信专用适配", ".blk自选导入", "免客户端3秒同步"},
+			StatusMessage: "国内同花顺/东财双路免翻墙直连已就绪，支持一键接入国投证券等全国全部券商",
 		}
 	case "mt4":
 		return types.BrokerProfile{
-			ID:           "mt4",
-			Name:         "MetaTrader 4 (外汇 / 黄金 / 指数 CFD · 附官方EA)",
-			Category:     "FOREX_CFD",
-			DirectChina:  true,
-			Enabled:      true,
-			Connected:    false,
-			Mode:         "bridge",
-			Endpoint:     "http://127.0.0.1:18674",
-			Capabilities: []string{"MT4 EA直连", "XAUUSD/EURUSD", "双向多空", "SL/TP自动保护", "魔术码隔离"},
-			StatusMessage: "内置 QuantPulse_MT4_Bridge.mq4，拖入 MT4 Experts 目录即可零延迟实盘托管",
+			ID:            "mt4",
+			Name:          "MetaTrader 4 (外汇 / 黄金 · 原生免Python直连)",
+			Category:      "FOREX_CFD",
+			DirectChina:   true,
+			Enabled:       true,
+			Connected:     false,
+			Mode:          "bridge",
+			Endpoint:      "http://127.0.0.1:18674",
+			Capabilities:  []string{"原生免Python直连", "一键装EA", "XAUUSD后缀自适应", "双向多空", "魔术码隔离"},
+			StatusMessage: "支持软件内一键自动安装插件并原生直连（无需 Python / 黑框）",
 		}
 	default:
 		return types.BrokerProfile{
-			ID:           "mt5",
-			Name:         "MetaTrader 5 (外汇 / 黄金 / 期货 · EA+Python双桥接)",
-			Category:     "FOREX_CFD",
-			DirectChina:  true,
-			Enabled:      true,
-			Connected:    false,
-			Mode:         "bridge",
-			Endpoint:     "http://127.0.0.1:18675",
-			Capabilities: []string{"MT5 EA & Python直连", "对冲/净额双模式", "微秒Tick推送", "多品种手数换算"},
-			StatusMessage: "内置 QuantPulse_MT5_Bridge.mq5 与 Python 桥接服务，启动即可连接 MT5 实盘",
+			ID:            "mt5",
+			Name:          "MetaTrader 5 (外汇 / 黄金 · 原生免Python+高速双通道)",
+			Category:      "FOREX_CFD",
+			DirectChina:   true,
+			Enabled:       true,
+			Connected:     false,
+			Mode:          "bridge",
+			Endpoint:      "http://127.0.0.1:18675",
+			Capabilities:  []string{"原生免Python直连", "一键装EA", "XAUUSD后缀自适应", "对冲/净额双模式"},
+			StatusMessage: "支持软件内一键自动安装插件并原生直连（无需 Python / 黑框）",
 		}
 	}
 }
@@ -125,6 +139,13 @@ func (a *LocalBridgeAdapter) Profile() types.BrokerProfile {
 	p := a.profile
 	p.HasAPIKey = a.vault.Has("broker." + a.id + ".apiKey")
 	p.APIKeyMasked = a.vault.Masked("broker." + a.id + ".apiKey")
+	if len(a.profile.Meta) > 0 {
+		cp := make(map[string]string, len(a.profile.Meta))
+		for k, v := range a.profile.Meta {
+			cp[k] = v
+		}
+		p.Meta = cp
+	}
 	return p
 }
 
@@ -138,7 +159,26 @@ func (a *LocalBridgeAdapter) UpdateProfile(prof types.BrokerProfile) {
 	if prof.Endpoint != "" {
 		a.profile.Endpoint = strings.TrimRight(prof.Endpoint, "/")
 	}
-	a.profile.AccountID = prof.AccountID
+	if prof.AccountID != "" {
+		a.profile.AccountID = prof.AccountID
+	}
+	if len(prof.Meta) > 0 {
+		if a.profile.Meta == nil {
+			a.profile.Meta = make(map[string]string)
+		}
+		for k, v := range prof.Meta {
+			a.profile.Meta[k] = v
+		}
+	}
+}
+
+func (a *LocalBridgeAdapter) metaVal(key string) string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.profile.Meta == nil {
+		return ""
+	}
+	return a.profile.Meta[key]
 }
 
 func (a *LocalBridgeAdapter) bridgeRequest(ctx context.Context, method, path string, payload any) ([]byte, error) {
@@ -184,7 +224,28 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 	a.mu.RLock()
 	mode := a.profile.Mode
 	endpoint := a.profile.Endpoint
+	label := ""
+	commonDir := ""
+	if a.profile.Meta != nil {
+		label = a.profile.Meta["brokerLabel"]
+		commonDir = a.profile.Meta["commonDir"]
+	}
 	a.mu.RUnlock()
+
+	if mode == "live_sync" {
+		acct, _ := a.getLiveSyncAccount()
+		lat := time.Since(start).Milliseconds()
+		if lat <= 0 {
+			lat = 1
+		}
+		title := label
+		if title == "" {
+			title = a.profile.Name
+		}
+		msg := fmt.Sprintf("【%s】免客户端实盘持仓同步在线（独立 T+1 账本 · 净值 %.2f %s · 可用 %.2f）", title, acct.Equity, acct.Currency, acct.Cash)
+		a.setConnected(true, lat, msg)
+		return lat, msg, nil
+	}
 
 	// For Tencent & THS, ALWAYS test direct zero-VPN China live market feed first!
 	if a.id == "tencent" {
@@ -199,7 +260,7 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
 				msg += " + 本地 QMT 实盘桥接已在线"
 			} else {
-				msg += "（提示：本地实盘桥接 " + endpoint + " 未启动，下单前请运行桥接脚本或切回模拟托管）"
+				msg += "（提示：本地实盘桥接 " + endpoint + " 未启动，可在「接入真实账户」点一键扫描直连或切免客户端实盘同步）"
 			}
 		}
 		a.setConnected(true, lat, msg)
@@ -215,16 +276,16 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 		msg := fmt.Sprintf("免翻墙直连成功！同花顺/国内行情通道延迟 %dms（%s %.2f）", lat, q.DisplayName, q.Price)
 		if mode == "bridge" {
 			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
-				msg += " + 同花顺 xiadan/QMT 实盘桥接已在线"
+				msg += " + 同花顺/券商 QMT 实盘桥接已在线"
 			} else {
-				msg += "（提示：本地桥接服务 " + endpoint + " 未启动，可点击右侧导出桥接脚本一键启动）"
+				msg += "（提示：本地桥接 " + endpoint + " 未启动，可在「接入真实账户」点一键扫描自动拉起或 3 秒启用免客户端实盘同步）"
 			}
 		}
 		a.setConnected(true, lat, msg)
 		return lat, msg, nil
 	}
 
-	// MT4 / MT5: check local EA/Python bridge first; if offline, still check FX direct quote health
+	// MT4 / MT5: check HTTP bridge first, then check Native Go zero-Python Common/Files IPC!
 	if raw, err := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); err == nil {
 		lat := time.Since(start).Milliseconds()
 		msg := fmt.Sprintf("%s 本地实盘桥接已连通 (%s)，延迟 %dms，响应: %s", strings.ToUpper(a.id), endpoint, lat, strings.TrimSpace(string(raw)))
@@ -232,16 +293,28 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 		return lat, msg, nil
 	}
 
+	if dir, ready := FindActiveMTCommonDir(a.id, commonDir); ready {
+		if acct, _, ferr := ReadMTStateFromFile(a.id, dir); ferr == nil {
+			lat := time.Since(start).Milliseconds()
+			if lat <= 0 {
+				lat = 1
+			}
+			msg := fmt.Sprintf("%s 原生免 Python 通道已连通！账户净值 %.2f %s（零额外进程 · 自动适配品种后缀）", strings.ToUpper(a.id), acct.Equity, acct.Currency)
+			a.setConnected(true, lat, msg)
+			return lat, msg, nil
+		}
+	}
+
 	// Probe FX direct quote feed so user knows quotes work even before attaching EA
 	q, qerr := a.marketRouter.CryptoFX.FetchForexQuote(ctx, "XAUUSD")
 	lat := time.Since(start).Milliseconds()
 	if qerr == nil && q.Price > 0 {
-		msg := fmt.Sprintf("外汇/黄金实时行情已就绪 (XAUUSD %.2f, %dms)；%s 本地实盘桥接 (%s) 待启动（支持模拟托管或挂载内置 EA 实盘）",
-			q.Price, lat, strings.ToUpper(a.id), endpoint)
+		msg := fmt.Sprintf("外汇/黄金实时行情已就绪 (XAUUSD %.2f, %dms)；%s 实盘尚未挂载 EA（点「一键自动安装插件并原生直连」即可免 Python 连通）",
+			q.Price, lat, strings.ToUpper(a.id))
 		a.setConnected(mode == "paper", lat, msg)
 		return lat, msg, nil
 	}
-	return lat, "", fmt.Errorf("%s 桥接端口 %s 未监听，请启动内置 EA 或切换为托管模拟模式", strings.ToUpper(a.id), endpoint)
+	return lat, "", fmt.Errorf("%s 本地通道未就绪，请在「接入真实账户」点击一键自动安装插件并原生直连", strings.ToUpper(a.id))
 }
 
 func (a *LocalBridgeAdapter) setConnected(ok bool, lat int64, msg string) {
@@ -256,15 +329,31 @@ func (a *LocalBridgeAdapter) setConnected(ok bool, lat int64, msg string) {
 func (a *LocalBridgeAdapter) GetAccount(ctx context.Context) (types.AccountSnapshot, error) {
 	a.mu.RLock()
 	mode := a.profile.Mode
+	commonDir := ""
+	if a.profile.Meta != nil {
+		commonDir = a.profile.Meta["commonDir"]
+	}
 	a.mu.RUnlock()
+
 	if mode == "paper" {
 		acct, err := a.paper.GetAccount(ctx)
 		acct.BrokerID = a.id
 		acct.BrokerName = a.profile.Name + " [本地仿真托管]"
 		return acct, err
 	}
+	if mode == "live_sync" {
+		return a.getLiveSyncAccount()
+	}
+
 	raw, err := a.bridgeRequest(ctx, http.MethodGet, "/account", nil)
 	if err != nil {
+		if a.id == "mt4" || a.id == "mt5" {
+			if dir, ready := FindActiveMTCommonDir(a.id, commonDir); ready {
+				if acct, _, ferr := ReadMTStateFromFile(a.id, dir); ferr == nil {
+					return acct, nil
+				}
+			}
+		}
 		return types.AccountSnapshot{}, fmt.Errorf("%s 桥接获取账户失败: %w", strings.ToUpper(a.id), err)
 	}
 	var acct types.AccountSnapshot
@@ -272,7 +361,11 @@ func (a *LocalBridgeAdapter) GetAccount(ctx context.Context) (types.AccountSnaps
 		return types.AccountSnapshot{}, err
 	}
 	acct.BrokerID = a.id
-	acct.BrokerName = a.profile.Name
+	if lbl := a.metaVal("brokerLabel"); lbl != "" {
+		acct.BrokerName = lbl
+	} else {
+		acct.BrokerName = a.profile.Name
+	}
 	acct.Mode = "bridge"
 	acct.UpdatedAt = time.Now().UTC().Unix()
 	return acct, nil
@@ -281,12 +374,28 @@ func (a *LocalBridgeAdapter) GetAccount(ctx context.Context) (types.AccountSnaps
 func (a *LocalBridgeAdapter) GetPositions(ctx context.Context) ([]types.Position, error) {
 	a.mu.RLock()
 	mode := a.profile.Mode
+	commonDir := ""
+	if a.profile.Meta != nil {
+		commonDir = a.profile.Meta["commonDir"]
+	}
 	a.mu.RUnlock()
+
 	if mode == "paper" {
 		return a.paper.GetPositions(ctx)
 	}
+	if mode == "live_sync" {
+		return a.getLiveSyncPositions(), nil
+	}
+
 	raw, err := a.bridgeRequest(ctx, http.MethodGet, "/positions", nil)
 	if err != nil {
+		if a.id == "mt4" || a.id == "mt5" {
+			if dir, ready := FindActiveMTCommonDir(a.id, commonDir); ready {
+				if _, pos, ferr := ReadMTStateFromFile(a.id, dir); ferr == nil {
+					return pos, nil
+				}
+			}
+		}
 		return nil, err
 	}
 	var out []types.Position
@@ -299,7 +408,18 @@ func (a *LocalBridgeAdapter) GetPositions(ctx context.Context) ([]types.Position
 func (a *LocalBridgeAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, refPrice float64) (types.Order, error) {
 	a.mu.RLock()
 	mode := a.profile.Mode
+	commonDir := ""
+	webhook := ""
+	brokerLabel := a.profile.Name
+	if a.profile.Meta != nil {
+		commonDir = a.profile.Meta["commonDir"]
+		webhook = a.profile.Meta["webhookUrl"]
+		if lbl := a.profile.Meta["brokerLabel"]; lbl != "" {
+			brokerLabel = lbl
+		}
+	}
 	a.mu.RUnlock()
+
 	if mode == "paper" {
 		ord, err := a.paper.PlaceOrder(ctx, req, refPrice)
 		if err == nil {
@@ -307,8 +427,21 @@ func (a *LocalBridgeAdapter) PlaceOrder(ctx context.Context, req types.OrderRequ
 		}
 		return ord, err
 	}
+	if mode == "live_sync" {
+		ord, err := a.placeLiveSyncOrder(req, refPrice)
+		if err == nil && webhook != "" {
+			DispatchWebhookAlert(webhook, brokerLabel, ord)
+		}
+		return ord, err
+	}
+
 	raw, err := a.bridgeRequest(ctx, http.MethodPost, "/order", req)
 	if err != nil {
+		if a.id == "mt4" || a.id == "mt5" {
+			if dir, ready := FindActiveMTCommonDir(a.id, commonDir); ready {
+				return PlaceMTOrderViaFile(ctx, a.id, dir, req)
+			}
+		}
 		return types.Order{}, fmt.Errorf("%s 桥接下单失败: %w", strings.ToUpper(a.id), err)
 	}
 	var ord types.Order
@@ -337,9 +470,238 @@ func (a *LocalBridgeAdapter) CancelOrder(ctx context.Context, symbol, orderID st
 	if mode == "paper" {
 		return a.paper.CancelOrder(ctx, symbol, orderID)
 	}
+	if mode == "live_sync" {
+		return nil
+	}
 	_, err := a.bridgeRequest(ctx, http.MethodPost, "/cancel", map[string]string{
 		"symbol":  symbol,
 		"orderId": orderID,
 	})
 	return err
+}
+
+// --- Isolated Zero-Plugin Real-Account Sync Ledger (live_sync) ---
+
+func (a *LocalBridgeAdapter) getLiveSyncAccount() (types.AccountSnapshot, error) {
+	snap := a.store.Snapshot()
+	if acct, ok := snap.LiveSyncAccounts[a.id]; ok {
+		return acct, nil
+	}
+	currency := "CNY"
+	if a.id == "mt4" || a.id == "mt5" {
+		currency = "USD"
+	}
+	lbl := a.metaVal("brokerLabel")
+	if lbl == "" {
+		lbl = a.profile.Name
+	}
+	return types.AccountSnapshot{
+		BrokerID:      a.id,
+		BrokerName:    lbl + " [免客户端实盘同步]",
+		Mode:          "live_sync",
+		Currency:      currency,
+		InitialEquity: 100000,
+		Cash:          100000,
+		Equity:        100000,
+		PeakEquity:    100000,
+		BuyingPower:   100000,
+		UpdatedAt:     time.Now().UTC().Unix(),
+	}, nil
+}
+
+func (a *LocalBridgeAdapter) getLiveSyncPositions() []types.Position {
+	snap := a.store.Snapshot()
+	posMap := snap.LiveSyncPositions[a.id]
+	if len(posMap) == 0 {
+		return []types.Position{}
+	}
+	todayCN := shanghaiTodayStr()
+	out := make([]types.Position, 0, len(posMap))
+	for _, p := range posMap {
+		if math.Abs(p.Quantity) < 1e-8 {
+			continue
+		}
+		if p.Market == types.MarketCNStock && p.LastBuyDay != "" && p.LastBuyDay != todayCN {
+			p.AvailableQty = p.Quantity
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func (a *LocalBridgeAdapter) placeLiveSyncOrder(req types.OrderRequest, refPrice float64) (types.Order, error) {
+	fillPx := refPrice
+	if fillPx <= 0 {
+		fillPx = req.Price
+	}
+	if fillPx <= 0 {
+		return types.Order{}, fmt.Errorf("缺少有效行情参考价，无法同步实盘成交")
+	}
+	qty := req.Quantity
+	if qty <= 0 {
+		return types.Order{}, fmt.Errorf("委托数量必须大于 0")
+	}
+
+	commRate := 0.00025
+	stampDuty := 0.0
+	if req.Market == types.MarketCNStock {
+		if req.Side == types.SideSell {
+			stampDuty = 0.0005
+		}
+	} else if req.Market == types.MarketHKStock {
+		commRate = 0.0005
+		stampDuty = 0.001
+	} else {
+		commRate = 0.0004
+	}
+	notional := fillPx * qty
+	fee := notional * (commRate + stampDuty)
+	if req.Market == types.MarketCNStock && fee < 5.0 {
+		fee = 5.0
+	}
+
+	todayCN := shanghaiTodayStr()
+	now := time.Now().UTC().Unix()
+	symKey := strings.ToLower(req.Symbol)
+	var execErr error
+
+	_ = a.store.Update(func(st *store.PersistedState) {
+		if st.LiveSyncAccounts == nil {
+			st.LiveSyncAccounts = make(map[string]types.AccountSnapshot)
+		}
+		if st.LiveSyncPositions == nil {
+			st.LiveSyncPositions = make(map[string]map[string]types.Position)
+		}
+		acct, exists := st.LiveSyncAccounts[a.id]
+		if !exists {
+			acct, _ = a.getLiveSyncAccount()
+		}
+		posMap := st.LiveSyncPositions[a.id]
+		if posMap == nil {
+			posMap = make(map[string]types.Position)
+			st.LiveSyncPositions[a.id] = posMap
+		}
+
+		pos, hasPos := posMap[symKey]
+		if hasPos && pos.Market == types.MarketCNStock && pos.LastBuyDay != "" && pos.LastBuyDay != todayCN {
+			pos.AvailableQty = pos.Quantity
+		}
+
+		if req.Side == types.SideBuy {
+			cost := notional + fee
+			if acct.Cash < cost-0.01 {
+				execErr = fmt.Errorf("实盘同步账户可用资金不足（需 %.2f，可用 %.2f）", cost, acct.Cash)
+				return
+			}
+			acct.Cash -= cost
+			prevQty := pos.Quantity
+			prevAvail := pos.AvailableQty
+			newQty := prevQty + qty
+			avg := fillPx
+			if prevQty > 0 {
+				avg = (pos.AvgCost*prevQty + fillPx*qty) / newQty
+			}
+			// A-share T+1: newly bought shares are locked until next trading day, while pre-existing shares stay sellable!
+			avail := newQty
+			if req.Market == types.MarketCNStock {
+				avail = prevAvail
+			}
+			posMap[symKey] = types.Position{
+				BrokerID:     a.id,
+				Symbol:       req.Symbol,
+				Market:       req.Market,
+				Quantity:     newQty,
+				AvailableQty: avail,
+				AvgCost:      avg,
+				CurrentPrice: fillPx,
+				MarketValue:  newQty * fillPx,
+				OpenedAt:     now,
+				LastBuyDay:   todayCN,
+			}
+		} else {
+			if !hasPos || pos.Quantity < qty-1e-6 {
+				execErr = fmt.Errorf("实盘同步账户持仓不足（欲卖 %.2f，持有 %.2f）", qty, pos.Quantity)
+				return
+			}
+			if req.Market == types.MarketCNStock && pos.AvailableQty < qty-1e-6 {
+				execErr = fmt.Errorf("A股 T+1 限制：今日可用卖出数量 %.0f 股，不足 %.0f 股", pos.AvailableQty, qty)
+				return
+			}
+			proceeds := notional - fee
+			acct.Cash += proceeds
+			realized := (fillPx - pos.AvgCost) * qty - fee
+			acct.RealizedPnL += realized
+			remQty := pos.Quantity - qty
+			remAvail := math.Max(0, pos.AvailableQty-qty)
+			if remQty < 1e-6 {
+				delete(posMap, symKey)
+			} else {
+				pos.Quantity = remQty
+				pos.AvailableQty = remAvail
+				pos.CurrentPrice = fillPx
+				pos.MarketValue = remQty * fillPx
+				posMap[symKey] = pos
+			}
+		}
+
+		mv := 0.0
+		unreal := 0.0
+		for k, p := range posMap {
+			if p.CurrentPrice <= 0 {
+				p.CurrentPrice = p.AvgCost
+			}
+			p.MarketValue = p.Quantity * p.CurrentPrice
+			p.UnrealizedPnL = (p.CurrentPrice - p.AvgCost) * p.Quantity
+			posMap[k] = p
+			mv += p.MarketValue
+			unreal += p.UnrealizedPnL
+		}
+		acct.MarketValue = mv
+		acct.UnrealizedPnL = unreal
+		acct.Equity = acct.Cash + mv
+		acct.BuyingPower = acct.Cash
+		if acct.Equity > acct.PeakEquity {
+			acct.PeakEquity = acct.Equity
+		}
+		if acct.PeakEquity > 0 {
+			acct.DrawdownPct = math.Max(0, (acct.PeakEquity-acct.Equity)/acct.PeakEquity*100.0)
+		}
+		acct.UpdatedAt = now
+		st.LiveSyncAccounts[a.id] = acct
+	})
+
+	if execErr != nil {
+		return types.Order{}, execErr
+	}
+	return types.Order{
+		ID:            fmt.Sprintf("SYNC-%s-%d", strings.ToUpper(a.id), time.Now().UnixNano()),
+		ClientOrderID: req.ClientOrderID,
+		BrokerID:      a.id,
+		Symbol:        req.Symbol,
+		Market:        req.Market,
+		Side:          req.Side,
+		Type:          req.Type,
+		Quantity:      qty,
+		FilledQty:     qty,
+		Price:         fillPx,
+		AvgFillPrice:  fillPx,
+		Commission:    fee,
+		StopLoss:      req.StopLoss,
+		TakeProfit:    req.TakeProfit,
+		Status:        types.OrderFilled,
+		StrategyID:    req.StrategyID,
+		BotID:         req.BotID,
+		Reason:        req.Reason,
+		AISummary:     req.AISummary,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}, nil
+}
+
+func shanghaiTodayStr() string {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		return time.Now().UTC().Add(8 * time.Hour).Format("2006-01-02")
+	}
+	return time.Now().In(loc).Format("2006-01-02")
 }

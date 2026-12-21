@@ -61,7 +61,7 @@ const NAV_ITEMS: { key: TabKey; label: string; title: string; icon: React.ReactN
   {
     key: 'brokers',
     label: '接口与 AI 大脑',
-    title: '免翻墙国内/全球交易接口与 AI 决策中心',
+    title: '交易接口与 AI 决策中心',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <circle cx="12" cy="12" r="3" />
@@ -167,11 +167,12 @@ export default function App() {
   const uiMode: 'beginner' | 'pro' = data.preferences.uiMode === 'pro' ? 'pro' : 'beginner';
   const visibleNavItems =
     uiMode === 'beginner'
-      ? NAV_ITEMS.filter((n) => n.key !== 'scripts' && n.key !== 'brokers').map((n) => {
-          if (n.key === 'overview') return { ...n, label: '一键智驾总览' };
-          if (n.key === 'strategies') return { ...n, label: '逐品种真数据体检' };
-          if (n.key === 'terminal') return { ...n, label: '实时行情看盘' };
-          if (n.key === 'risk') return { ...n, label: '安全护盾与更新' };
+      ? NAV_ITEMS.filter((n) => n.key !== 'scripts').map((n) => {
+          if (n.key === 'overview') return { ...n, label: '一键智驾总览', title: '一键智驾总览' };
+          if (n.key === 'strategies') return { ...n, label: '逐品种真数据体检', title: '逐品种真数据体检' };
+          if (n.key === 'terminal') return { ...n, label: '实时行情看盘', title: '实时行情与风控看盘' };
+          if (n.key === 'brokers') return { ...n, label: '接入真实账户', title: '接入真实账户与 AI 大脑' };
+          if (n.key === 'risk') return { ...n, label: '安全护盾与更新', title: '安全护盾与原地热更新' };
           return n;
         })
       : NAV_ITEMS;
@@ -179,11 +180,11 @@ export default function App() {
   const setUIMode = async (next: 'beginner' | 'pro') => {
     document.documentElement.setAttribute('data-ui-mode', next);
     setData({ ...data, preferences: { ...data.preferences, uiMode: next } });
-    if (next === 'beginner' && (tab === 'scripts' || tab === 'brokers')) {
+    if (next === 'beginner' && tab === 'scripts') {
       setTab('overview');
     }
     await api.savePreferences({ uiMode: next }).catch(() => {});
-    notify(next === 'beginner' ? '已切换至【新手极简智驾模式】：复杂配置全部交给软件' : '已切换至【专业极客终端模式】：开放全部脚本工坊与交易所接口');
+    notify(next === 'beginner' ? '已切换至【新手极简智驾模式】：保留一键智驾与30秒极简接户向导' : '已切换至【专业极客终端模式】：开放全部脚本工坊与手动参数配置');
   };
 
   const runningCount = data.bots.filter((b) => b.status === 'running').length;
@@ -255,8 +256,8 @@ export default function App() {
         <header className="qp-header">
           <div className="qp-header-left">
             <h1 className="qp-page-title">{activeNav.title}</h1>
-            <span className="qp-tag green">国内直连免翻墙</span>
-            <span className="qp-tag amber">默认进取最高收益</span>
+            <span className="qp-tag green">免翻墙直连</span>
+            {(tab === 'overview' || tab === 'strategies') && <span className="qp-tag amber">默认进取最高收益</span>}
             {data.risk.killSwitchActive && <span className="qp-tag red">熔断锁定中</span>}
           </div>
 
@@ -282,19 +283,16 @@ export default function App() {
             <button
               id="btn-quick-guide"
               className="qp-btn qp-btn-sm"
-              onClick={async () => {
+              onClick={() => {
                 if (tab === 'brokers') {
-                  window.open('https://zhifuxue.github.io/quantpulse/#quickstart', '_blank', 'noopener,noreferrer');
+                  window.open('https://zhifuxue.github.io/quantpulse/#accounts', '_blank', 'noopener,noreferrer');
                   return;
-                }
-                if (uiMode !== 'pro') {
-                  await setUIMode('pro');
                 }
                 setTab('brokers');
               }}
-              title="查看各市场实盘账户接入步骤与官方教程"
+              title="一键接入国投证券等全国100+券商、MT4/MT5、币安/欧易、美股账户"
             >
-              接户与使用指南
+              ⚡ 接入真实账户
             </button>
             <button
               id="btn-color-scheme"
@@ -331,6 +329,7 @@ export default function App() {
               bots={data.bots}
               quotes={quotes}
               watchlist={data.watchlist}
+              brokers={data.brokers}
               strategies={data.strategies}
               marketPresets={data.marketPresets}
               risk={data.risk}
@@ -426,10 +425,14 @@ export default function App() {
           {tab === 'brokers' && (
             <BrokersAndAI
               brokers={data.brokers}
+              cnBrokers={data.cnBrokers}
+              initialBridges={data.bridges}
               aiConfig={data.aiConfig}
               aiProviders={data.aiProviders}
-              onBrokersChanged={(brokers) => setData({ ...data, brokers })}
-              onAIConfigChanged={(aiConfig) => setData({ ...data, aiConfig })}
+              uiMode={uiMode}
+              onBrokersChanged={(brokers) => setData((prev) => (prev ? { ...prev, brokers } : prev))}
+              onAccountConnected={(account) => setData((prev) => (prev ? { ...prev, account } : prev))}
+              onAIConfigChanged={(aiConfig) => setData((prev) => (prev ? { ...prev, aiConfig } : prev))}
               onNotify={notify}
             />
           )}

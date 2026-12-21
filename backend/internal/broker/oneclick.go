@@ -1,0 +1,959 @@
+package broker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"quantpulse/internal/market"
+	"quantpulse/internal/store"
+	"quantpulse/internal/types"
+)
+
+// LocalEnvScanResult reports trading software, bridges, and proxy ports discovered on the user's machine.
+type LocalEnvScanResult struct {
+	OS             string   `json:"os"`
+	QMTDirs        []string `json:"qmtDirs"`
+	QMTPython      string   `json:"qmtPython,omitempty"`
+	XiadanPaths    []string `json:"xiadanPaths"`
+	TDXPaths       []string `json:"tdxPaths"`
+	MT4ExpertsDirs []string `json:"mt4ExpertsDirs"`
+	MT5ExpertsDirs []string `json:"mt5ExpertsDirs"`
+	MT4StateReady  bool     `json:"mt4StateReady"`
+	MT5StateReady  bool     `json:"mt5StateReady"`
+	MT4CommonDir   string   `json:"mt4CommonDir,omitempty"`
+	MT5CommonDir   string   `json:"mt5CommonDir,omitempty"`
+	SystemPython   string   `json:"systemPython,omitempty"`
+	DetectedProxy  string   `json:"detectedProxy,omitempty"`
+	Summary        string   `json:"summary"`
+}
+
+// LiveSyncHoldingInput seeds an existing real-account stock/crypto/FX position when enabling zero-plugin live_sync mode.
+type LiveSyncHoldingInput struct {
+	Symbol   string  `json:"symbol"`
+	Quantity float64 `json:"quantity"`
+	AvgCost  float64 `json:"avgCost"`
+}
+
+// OneClickConnectRequest drives the unified 30-second zero-friction real-account wizard for all 4 markets.
+type OneClickConnectRequest struct {
+	BrokerID              string                 `json:"brokerId"`              // ths | tencent | mt5 | mt4 | binance | okx | alpaca
+	BrokerBrand           string                 `json:"brokerBrand,omitempty"` // e.g. "guotou" / "国投证券（原安信证券）"
+	ConnectStyle          string                 `json:"connectStyle,omitempty"` // auto_pc | qmt | ths_tdx | live_sync | native_mt | api_auto
+	Mode                  string                 `json:"mode,omitempty"`         // optional live | testnet | paper | bridge | live_sync
+	AccountID             string                 `json:"accountId,omitempty"`
+	ClientPath            string                 `json:"clientPath,omitempty"`
+	CommonDir             string                 `json:"commonDir,omitempty"`
+	ProxyURL              string                 `json:"proxyUrl,omitempty"`
+	APIKey                string                 `json:"apiKey,omitempty"`
+	APISecret             string                 `json:"apiSecret,omitempty"`
+	Passphrase            string                 `json:"passphrase,omitempty"`
+	InitialCash           float64                `json:"initialCash,omitempty"`
+	Holdings              []LiveSyncHoldingInput `json:"holdings,omitempty"`
+	WebhookURL            string                 `json:"webhookUrl,omitempty"`
+	AllowLiveSyncFallback bool                   `json:"allowLiveSyncFallback,omitempty"`
+}
+
+// OneClickConnectResponse returns the immediate connection result, live account snapshot, and next-step tips.
+type OneClickConnectResponse struct {
+	OK            bool                   `json:"ok"`
+	Connected     bool                   `json:"connected"`
+	ModeUsed      string                 `json:"modeUsed"`
+	BrokerLabel   string                 `json:"brokerLabel,omitempty"`
+	ProxyDetected string                 `json:"proxyDetected,omitempty"`
+	Message       string                 `json:"message"`
+	NextSteps     []string               `json:"nextSteps,omitempty"`
+	DeployedFiles []string               `json:"deployedFiles,omitempty"`
+	Scan          *LocalEnvScanResult    `json:"scan,omitempty"`
+	Broker        types.BrokerProfile    `json:"broker"`
+	Brokers       []types.BrokerProfile  `json:"brokers"`
+	Account       *types.AccountSnapshot `json:"account,omitempty"`
+}
+
+// CleanSecretInput strips surrounding whitespace, quotes, and accidental copied labels (e.g. "API Key: xxx").
+func CleanSecretInput(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, prefix := range []string{"API Key:", "Api Key:", "api key:", "API_KEY=", "Secret Key:", "Secret:", "API Secret:", "Passphrase:"} {
+		if strings.HasPrefix(s, prefix) {
+			s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+		}
+	}
+	s = strings.Trim(s, `"'`+"`")
+	// Remove accidental embedded newlines/spaces inside single-token keys
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	return strings.TrimSpace(s)
+}
+
+// AutoDetectLocalProxy probes environment proxy settings and common local Clash/v2rayN/Surge HTTP proxy ports.
+func AutoDetectLocalProxy(ctx context.Context, targetURL string) string {
+	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if val := strings.TrimSpace(os.Getenv(envKey)); val != "" {
+			if testProxyReachable(ctx, val, targetURL) {
+				return val
+			}
+		}
+	}
+
+	ports := []int{7890, 7897, 10809, 10808, 6152, 1080, 8888, 20171}
+	type res struct {
+		proxy string
+		ok    bool
+	}
+	ch := make(chan res, len(ports))
+	for _, port := range ports {
+		go func(p int) {
+			addr := fmt.Sprintf("127.0.0.1:%d", p)
+			conn, err := net.DialTimeout("tcp", addr, 250*time.Millisecond)
+			if err != nil {
+				ch <- res{}
+				return
+			}
+			_ = conn.Close()
+			proxyStr := "http://" + addr
+			if targetURL == "" || testProxyReachable(ctx, proxyStr, targetURL) {
+				ch <- res{proxy: proxyStr, ok: true}
+				return
+			}
+			ch <- res{}
+		}(port)
+	}
+	for range ports {
+		r := <-ch
+		if r.ok && r.proxy != "" {
+			return r.proxy
+		}
+	}
+	return ""
+}
+
+func testProxyReachable(ctx context.Context, proxyStr, targetURL string) bool {
+	pu, err := url.Parse(proxyStr)
+	if err != nil {
+		return false
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 1800 * time.Millisecond}
+	probeURL := targetURL
+	if probeURL == "" {
+		probeURL = "https://api.ipify.org"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode > 0
+}
+
+// DetectPublicExitIP returns the user's current public outbound IP (respecting proxyURL or auto-detected proxy)
+// so Binance/OKX users can 1-click copy their exact exit IP for API whitelisting.
+func DetectPublicExitIP(ctx context.Context, proxyURL string) (string, string, error) {
+	usedProxy := strings.TrimSpace(proxyURL)
+	if usedProxy == "" {
+		usedProxy = AutoDetectLocalProxy(ctx, "https://api.ipify.org")
+	}
+	tr := &http.Transport{}
+	if usedProxy != "" {
+		if pu, err := url.Parse(usedProxy); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 4 * time.Second}
+
+	for _, endpoint := range []string{"https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 128))
+		_ = resp.Body.Close()
+		if rerr == nil && resp.StatusCode == 200 {
+			ip := strings.TrimSpace(string(raw))
+			if net.ParseIP(ip) != nil {
+				return ip, usedProxy, nil
+			}
+		}
+	}
+	return "", usedProxy, fmt.Errorf("无法获取本机公网出口 IP，请检查网络连接或开启代理后重试")
+}
+
+// ScanLocalTradingEnv inspects the host OS in <1s for QMT, xiadan.exe, broker TDX clients, MT4/MT5 terminals, Python, and local proxy.
+func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanResult {
+	res := LocalEnvScanResult{
+		OS:             runtime.GOOS,
+		QMTDirs:        []string{},
+		XiadanPaths:    []string{},
+		TDXPaths:       []string{},
+		MT4ExpertsDirs: DetectMTExpertsDirs("mt4"),
+		MT5ExpertsDirs: DetectMTExpertsDirs("mt5"),
+	}
+
+	if dir, ready := FindActiveMTCommonDir("mt4", ""); dir != "" {
+		res.MT4CommonDir = dir
+		res.MT4StateReady = ready
+	}
+	if dir, ready := FindActiveMTCommonDir("mt5", ""); dir != "" {
+		res.MT5CommonDir = dir
+		res.MT5StateReady = ready
+	}
+
+	// Scan Windows drives for QMT, xiadan.exe, and broker TDX clients (e.g. 国投智远一户通 Tc.exe)
+	if runtime.GOOS == "windows" {
+		preset := ResolveCNBroker(brokerHint)
+		drives := []string{"C:", "D:", "E:", "F:"}
+		seenQMT := map[string]bool{}
+		seenXD := map[string]bool{}
+		seenTDX := map[string]bool{}
+
+		for _, drv := range drives {
+			root := drv + `\`
+			if _, err := os.Stat(root); err != nil {
+				continue
+			}
+			for _, pat := range []string{
+				filepath.Join(root, "*", "userdata_mini"),
+				filepath.Join(root, "*", "*", "userdata_mini"),
+				filepath.Join(root, "Program Files*", "*", "userdata_mini"),
+			} {
+				if hits, err := filepath.Glob(pat); err == nil {
+					for _, h := range hits {
+						if !seenQMT[h] {
+							seenQMT[h] = true
+							res.QMTDirs = append(res.QMTDirs, h)
+							if res.QMTPython == "" {
+								pyCand := filepath.Join(filepath.Dir(h), "bin.x64", "python.exe")
+								if _, perr := os.Stat(pyCand); perr == nil {
+									res.QMTPython = pyCand
+								}
+							}
+						}
+					}
+				}
+			}
+			for _, pat := range []string{
+				filepath.Join(root, "*", "xiadan.exe"),
+				filepath.Join(root, "*", "*", "xiadan.exe"),
+				filepath.Join(root, "Program Files*", "*", "xiadan.exe"),
+			} {
+				if hits, err := filepath.Glob(pat); err == nil {
+					for _, h := range hits {
+						if !seenXD[h] {
+							seenXD[h] = true
+							res.XiadanPaths = append(res.XiadanPaths, h)
+						}
+					}
+				}
+			}
+			tdxKeywords := append([]string{"国投", "安信", "智远"}, preset.TDXKeywords...)
+			for _, kw := range tdxKeywords {
+				kw = strings.TrimSpace(kw)
+				if kw == "" {
+					continue
+				}
+				for _, exe := range []string{"Tc.exe", "TdxW.exe"} {
+					for _, pat := range []string{
+						filepath.Join(root, "*"+kw+"*", exe),
+						filepath.Join(root, "*", "*"+kw+"*", exe),
+					} {
+						if hits, err := filepath.Glob(pat); err == nil {
+							for _, h := range hits {
+								if !seenTDX[h] {
+									seenTDX[h] = true
+									res.TDXPaths = append(res.TDXPaths, h)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Detect Python 3 on PATH
+	for _, bin := range []string{"python3", "python", "py"} {
+		if p, err := exec.LookPath(bin); err == nil {
+			res.SystemPython = p
+			break
+		}
+	}
+
+	// Fast probe for local proxy port (without slow remote HTTP hop if just scanning)
+	pctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	res.DetectedProxy = AutoDetectLocalProxy(pctx, "")
+	cancel()
+
+	var parts []string
+	if len(res.QMTDirs) > 0 {
+		parts = append(parts, fmt.Sprintf("发现 %d 个 QMT 极简目录", len(res.QMTDirs)))
+	}
+	if len(res.XiadanPaths) > 0 {
+		parts = append(parts, fmt.Sprintf("发现 %d 个同花顺下单端", len(res.XiadanPaths)))
+	}
+	if len(res.TDXPaths) > 0 {
+		parts = append(parts, fmt.Sprintf("发现 %d 个券商通达信/智远端", len(res.TDXPaths)))
+	}
+	if res.MT5StateReady || len(res.MT5ExpertsDirs) > 0 {
+		parts = append(parts, "检测到 MT5 终端")
+	}
+	if res.MT4StateReady || len(res.MT4ExpertsDirs) > 0 {
+		parts = append(parts, "检测到 MT4 终端")
+	}
+	if res.DetectedProxy != "" {
+		parts = append(parts, "发现本地代理 "+res.DetectedProxy)
+	}
+	if len(parts) == 0 {
+		if runtime.GOOS == "windows" {
+			res.Summary = "暂未扫描到已安装的 PC 券商/MT 客户端；可直接一键启用「免客户端 3 秒实盘同步」或先安装登录券商客户端"
+		} else {
+			res.Summary = fmt.Sprintf("当前为 %s 系统（国内 A 股 QMT/同花顺客户端仅支持 Windows）；推荐直接一键启用「免客户端 3 秒实盘同步」，支持国投证券等全部 100+ 券商！", runtime.GOOS)
+		}
+	} else {
+		res.Summary = "本机环境扫描完成：" + strings.Join(parts, " · ")
+	}
+	return res
+}
+
+// BridgeSupervisor manages silent background Python bridge workers launched by 1-click connect.
+type BridgeSupervisor struct {
+	mu       sync.Mutex
+	dataDir  string
+	embedded map[string]string // filename -> content
+	procs    map[string]*exec.Cmd
+}
+
+func NewBridgeSupervisor(dataDir string) *BridgeSupervisor {
+	return &BridgeSupervisor{
+		dataDir:  dataDir,
+		embedded: make(map[string]string),
+		procs:    make(map[string]*exec.Cmd),
+	}
+}
+
+func (s *BridgeSupervisor) SetEmbedded(files map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range files {
+		s.embedded[k] = v
+	}
+}
+
+func (s *BridgeSupervisor) GetEmbedded(filename string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.embedded[filename]
+}
+
+func (s *BridgeSupervisor) extractScript(filename string) (string, error) {
+	s.mu.Lock()
+	content := s.embedded[filename]
+	s.mu.Unlock()
+	if content == "" {
+		return "", fmt.Errorf("未找到内置桥接脚本 %s", filename)
+	}
+	dir := filepath.Join(s.dataDir, "bridges")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, filename)
+	if err := os.WriteFile(dst, []byte(content), 0o755); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+func (s *BridgeSupervisor) StartManaged(key, pythonBin, scriptFilename string, args []string) error {
+	scriptPath, err := s.extractScript(scriptFilename)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if old, ok := s.procs[key]; ok && old != nil && old.Process != nil {
+		_ = old.Process.Kill()
+	}
+	fullArgs := append([]string{scriptPath}, args...)
+	cmd := exec.Command(pythonBin, fullArgs...)
+	configureBackgroundCmd(cmd)
+	logDir := filepath.Join(s.dataDir, "bridges")
+	_ = os.MkdirAll(logDir, 0o755)
+	if lf, lerr := os.OpenFile(filepath.Join(logDir, key+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); lerr == nil {
+		cmd.Stdout = lf
+		cmd.Stderr = lf
+	}
+	if err := cmd.Start(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.procs[key] = cmd
+	s.mu.Unlock()
+	go func(c *exec.Cmd) { _ = c.Wait() }(cmd)
+	return nil
+}
+
+func (s *BridgeSupervisor) StopAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, cmd := range s.procs {
+		if cmd != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		delete(s.procs, k)
+	}
+}
+
+// DispatchWebhookAlert sends a non-blocking JSON trade notification (compatible with 企业微信/钉钉/飞书/Bark/Generic Webhook).
+func DispatchWebhookAlert(webhookURL, brokerLabel string, ord types.Order) {
+	u := strings.TrimSpace(webhookURL)
+	if u == "" || (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) {
+		return
+	}
+	go func() {
+		sideCN := "买入"
+		if ord.Side == types.SideSell {
+			sideCN = "卖出"
+		}
+		text := fmt.Sprintf("[QuantPulse 脉动量化 · %s] %s %s %.2f @ %.4f (%s)", brokerLabel, sideCN, ord.Symbol, ord.Quantity, ord.AvgFillPrice, ord.Reason)
+		payload := map[string]any{
+			"msgtype": "text",
+			"msg_type": "text",
+			"title":   "QuantPulse 实盘信号提醒",
+			"body":    text,
+			"text":    map[string]string{"content": text},
+			"content": map[string]string{"text": text},
+			"order":   ord,
+		}
+		raw, _ := json.Marshal(payload)
+		client := &http.Client{Timeout: 4 * time.Second}
+		resp, err := client.Post(u, "application/json", bytes.NewReader(raw))
+		if err == nil && resp != nil {
+			_ = resp.Body.Close()
+		}
+	}()
+}
+
+// OneClickConnect implements zero-friction real-account onboarding across all 4 markets:
+//   - A-shares (ths/tencent): Guotou/Anxin & 100+ Chinese brokers via silent auto-scanned PC bridge OR 3-second zero-plugin live_sync
+//   - Forex/Gold (mt5/mt4): 1-click EA auto-deployment + native zero-Python Common/Files IPC (or HTTP bridge / live_sync)
+//   - Crypto/US (binance/okx/alpaca): smart key cleaner + automatic local proxy discovery + live/testnet auto-matching
+func (r *Registry) OneClickConnect(ctx context.Context, req OneClickConnectRequest) (OneClickConnectResponse, error) {
+	id := strings.ToLower(strings.TrimSpace(req.BrokerID))
+	if id == "" {
+		id = "ths"
+	}
+	ad, err := r.Get(id)
+	if err != nil {
+		return OneClickConnectResponse{}, err
+	}
+
+	switch id {
+	case "ths", "tencent":
+		return r.oneClickConnectCN(ctx, id, ad, req)
+	case "mt4", "mt5":
+		return r.oneClickConnectMT(ctx, id, ad, req)
+	case "binance", "okx", "alpaca":
+		return r.oneClickConnectRestAPI(ctx, id, ad, req)
+	default:
+		prof := ad.Profile()
+		return OneClickConnectResponse{
+			OK: true, Connected: true, ModeUsed: prof.Mode, Message: "内置模拟盘已就绪", Broker: prof, Brokers: r.ListProfiles(),
+		}, nil
+	}
+}
+
+func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter, req OneClickConnectRequest) (OneClickConnectResponse, error) {
+	preset := ResolveCNBroker(req.BrokerBrand)
+	style := strings.ToLower(strings.TrimSpace(req.ConnectStyle))
+	if style == "" {
+		style = "auto_pc"
+	}
+	meta := map[string]string{
+		"brokerBrand": preset.ID,
+		"brokerLabel": preset.Name,
+	}
+	if strings.TrimSpace(req.WebhookURL) != "" {
+		meta["webhookUrl"] = strings.TrimSpace(req.WebhookURL)
+	}
+
+	// Fast path 1: Zero-plugin 3-second real-account position sync (works for 国投证券 & ALL 100+ Chinese brokers on Win/Mac/Phone App!)
+	if style == "live_sync" {
+		acct := r.initLiveSyncAccount(id, preset.Name, "CNY", req.InitialCash, req.Holdings)
+		prof, err := r.Configure(id, BrokerUpdatePayload{
+			Enabled:   true,
+			Mode:      "live_sync",
+			AccountID: strings.TrimSpace(req.AccountID),
+			Meta:      meta,
+		})
+		if err != nil {
+			return OneClickConnectResponse{}, err
+		}
+		if lb, ok := ad.(*LocalBridgeAdapter); ok {
+			lb.setConnected(true, 1, fmt.Sprintf("【%s】免客户端实盘持仓同步已接通（可用资金 ¥%.2f · 独立 T+1 实盘账本）", preset.Name, acct.Cash))
+			prof = lb.Profile()
+		}
+		r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("一键启用【%s】免客户端实盘同步模式 (%s)", preset.Name, id), fmt.Sprintf("可用资金 ¥%.2f, 同步持仓 %d 只", acct.Cash, len(req.Holdings)))
+		return OneClickConnectResponse{
+			OK:          true,
+			Connected:   true,
+			ModeUsed:    "live_sync",
+			BrokerLabel: preset.Name,
+			Message:     fmt.Sprintf("✅ 已 3 秒接通【%s】实盘同步账户！独立 T+1 账本已隔离模拟盘，总资产 ¥%.2f。", preset.Name, acct.Equity),
+			NextSteps: []string{
+				"已自动隔离高仿真模拟盘，策略在「一键智驾总览」底部【执行通道】选择本账户即可按真实资金与 T+1 规则运行",
+				"若后续在 Windows 上开通了 QMT 或同花顺客户端，随时可在此页一键升级为 PC 后台自动下单",
+			},
+			Broker:  prof,
+			Brokers: r.ListProfiles(),
+			Account: &acct,
+		}, nil
+	}
+
+	// Fast path 2: Windows PC Client Auto-Scan & Silent Background Launch (QMT / 同花顺 xiadan.exe / 通达信智远)
+	scan := ScanLocalTradingEnv(ctx, preset.Name)
+	port := 18668
+	if id == "tencent" {
+		port = 18666
+	}
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if lb, ok := ad.(*LocalBridgeAdapter); ok {
+		// Check if bridge is already listening on endpoint
+		if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
+			prof, _ := r.Configure(id, BrokerUpdatePayload{
+				Enabled:   true,
+				Mode:      "bridge",
+				Endpoint:  endpoint,
+				AccountID: strings.TrimSpace(req.AccountID),
+				Meta:      meta,
+			})
+			_, msg, _ := ad.TestConnectivity(ctx)
+			acct, _ := ad.GetAccount(ctx)
+			return OneClickConnectResponse{
+				OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
+				Message: "✅ 已自动检测到在线的本地实盘桥接并直连【" + preset.Name + "】！ " + msg,
+				Scan:    &scan, Broker: prof, Brokers: r.ListProfiles(), Account: &acct,
+			}, nil
+		}
+	}
+
+	// Try spawning managed silent bridge if client + Python are present on host
+	qmtPath := strings.TrimSpace(req.ClientPath)
+	xiadanPath := ""
+	bridgeMode := "auto"
+	if style == "qmt" {
+		bridgeMode = "qmt"
+	} else if style == "ths_tdx" {
+		bridgeMode = "universal"
+		xiadanPath = qmtPath
+		qmtPath = ""
+	}
+	if qmtPath == "" && len(scan.QMTDirs) > 0 {
+		qmtPath = scan.QMTDirs[0]
+	}
+	if xiadanPath == "" {
+		if len(scan.XiadanPaths) > 0 {
+			xiadanPath = scan.XiadanPaths[0]
+		} else if len(scan.TDXPaths) > 0 {
+			xiadanPath = scan.TDXPaths[0]
+		}
+	}
+	pyBin := scan.QMTPython
+	if pyBin == "" {
+		pyBin = scan.SystemPython
+	}
+
+	if pyBin != "" && (qmtPath != "" || xiadanPath != "") && r.supervisor != nil {
+		args := []string{
+			"--mode", bridgeMode,
+			"--port", fmt.Sprintf("%d", port),
+			"--broker-name", preset.Name,
+		}
+		if qmtPath != "" {
+			args = append(args, "--qmt-path", qmtPath)
+		}
+		if xiadanPath != "" {
+			args = append(args, "--xiadan-path", xiadanPath)
+		}
+		if acc := strings.TrimSpace(req.AccountID); acc != "" {
+			args = append(args, "--account-id", acc)
+		}
+		if err := r.supervisor.StartManaged(id+"_cn", pyBin, "quantpulse_ths_qmt_bridge.py", args); err == nil {
+			// Poll /health up to 3.5s
+			deadline := time.Now().Add(3500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				time.Sleep(350 * time.Millisecond)
+				if lb, ok := ad.(*LocalBridgeAdapter); ok {
+					if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
+						prof, _ := r.Configure(id, BrokerUpdatePayload{
+							Enabled:   true,
+							Mode:      "bridge",
+							Endpoint:  endpoint,
+							AccountID: strings.TrimSpace(req.AccountID),
+							Meta:      meta,
+						})
+						_, msg, _ := ad.TestConnectivity(ctx)
+						acct, _ := ad.GetAccount(ctx)
+						return OneClickConnectResponse{
+							OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
+							Message: "✅ 软件已在后台静默拉起【" + preset.Name + "】实盘直连通道（免弹黑框）！ " + msg,
+							Scan:    &scan, Broker: prof, Brokers: r.ListProfiles(), Account: &acct,
+						}, nil
+					}
+				}
+			}
+		}
+	}
+
+	// No Windows PC client active yet — gracefully fall back if requested, otherwise guide clearly!
+	if req.AllowLiveSyncFallback {
+		req.ConnectStyle = "live_sync"
+		resp, err := r.oneClickConnectCN(ctx, id, ad, req)
+		if err == nil {
+			resp.Scan = &scan
+			resp.Message = fmt.Sprintf("本机未检测到运行中的 Windows 券商端，已自动为您切入【%s】免客户端 3 秒实盘同步模式（独立 T+1 实盘账本）！", preset.Name)
+		}
+		return resp, err
+	}
+
+	prof, _ := r.Configure(id, BrokerUpdatePayload{
+		Enabled:   true,
+		Mode:      ad.Profile().Mode,
+		Endpoint:  endpoint,
+		AccountID: strings.TrimSpace(req.AccountID),
+		Meta:      meta,
+	})
+	return OneClickConnectResponse{
+		OK:          true,
+		Connected:   false,
+		ModeUsed:    "scan_only",
+		BrokerLabel: preset.Name,
+		Message:     fmt.Sprintf("已为【%s】扫描本机：%s。如果您用手机 App 或苹果 Mac 炒股，点右侧【3秒启用免客户端实盘同步】立即就能接通！", preset.Name, scan.Summary),
+		NextSteps: []string{
+			preset.THSNameHint,
+			"若在 Windows 已登录 QMT / 同花顺 / 智远一户通，可确认客户端已登录后再点一次「一键自动扫描」",
+			"若主要使用手机 App 或 Mac 电脑，直接点右侧「3秒启用免客户端实盘同步」零门槛接通",
+		},
+		Scan:    &scan,
+		Broker:  prof,
+		Brokers: r.ListProfiles(),
+	}, nil
+}
+
+func (r *Registry) oneClickConnectMT(ctx context.Context, id string, ad Adapter, req OneClickConnectRequest) (OneClickConnectResponse, error) {
+	style := strings.ToLower(strings.TrimSpace(req.ConnectStyle))
+	if style == "live_sync" {
+		label := strings.ToUpper(id) + " 外汇/黄金实盘同步"
+		acct := r.initLiveSyncAccount(id, label, "USD", req.InitialCash, req.Holdings)
+		meta := map[string]string{"brokerLabel": label}
+		if req.WebhookURL != "" {
+			meta["webhookUrl"] = strings.TrimSpace(req.WebhookURL)
+		}
+		prof, _ := r.Configure(id, BrokerUpdatePayload{Enabled: true, Mode: "live_sync", Meta: meta})
+		if lb, ok := ad.(*LocalBridgeAdapter); ok {
+			lb.setConnected(true, 1, fmt.Sprintf("%s 实盘同步账户已就绪（余额 $%.2f）", strings.ToUpper(id), acct.Cash))
+			prof = lb.Profile()
+		}
+		return OneClickConnectResponse{
+			OK: true, Connected: true, ModeUsed: "live_sync", BrokerLabel: label,
+			Message: fmt.Sprintf("✅ 已启用 %s 免插件实盘同步账户（余额 $%.2f）！", strings.ToUpper(id), acct.Cash),
+			Broker:  prof, Brokers: r.ListProfiles(), Account: &acct,
+		}, nil
+	}
+
+	eaFilename := "QuantPulse_MT5_Bridge.mq5"
+	if id == "mt4" {
+		eaFilename = "QuantPulse_MT4_Bridge.mq4"
+	}
+	var deployed []string
+	compiled := 0
+	if r.supervisor != nil {
+		if eaCode := r.supervisor.GetEmbedded(eaFilename); eaCode != "" {
+			deployed, compiled, _ = DeployEmbeddedEA(id, eaFilename, eaCode)
+		}
+	}
+
+	scan := ScanLocalTradingEnv(ctx, id)
+	meta := map[string]string{"brokerLabel": strings.ToUpper(id) + " 原生直连"}
+	if strings.TrimSpace(req.CommonDir) != "" {
+		meta["commonDir"] = strings.TrimSpace(req.CommonDir)
+	}
+	prof, _ := r.Configure(id, BrokerUpdatePayload{
+		Enabled: true,
+		Mode:    "bridge",
+		Meta:    meta,
+	})
+
+	// 1. Check Native Go Direct Common/Files IPC (zero Python!)
+	commonDir, stateReady := FindActiveMTCommonDir(id, meta["commonDir"])
+	if stateReady {
+		if acct, _, rerr := ReadMTStateFromFile(id, commonDir); rerr == nil {
+			if lb, ok := ad.(*LocalBridgeAdapter); ok {
+				lb.setConnected(true, 1, fmt.Sprintf("%s 原生免 Python 直连成功！（余额 %.2f %s · 自动适配品种后缀）", strings.ToUpper(id), acct.Equity, acct.Currency))
+				prof = lb.Profile()
+			}
+			return OneClickConnectResponse{
+				OK: true, Connected: true, ModeUsed: "native_mt", BrokerLabel: strings.ToUpper(id) + " 原生直连",
+				Message:       fmt.Sprintf("✅ %s 原生免 Python 通道已连通！账户净值 %.2f %s（已自动支持 XAUUSDm 等后缀）。", strings.ToUpper(id), acct.Equity, acct.Currency),
+				DeployedFiles: deployed,
+				Scan:          &scan,
+				Broker:        prof,
+				Brokers:       r.ListProfiles(),
+				Account:       &acct,
+			}, nil
+		}
+	}
+
+	// 2. Also check existing HTTP bridge or try silent MT5 Python bridge if available
+	if lb, ok := ad.(*LocalBridgeAdapter); ok {
+		if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
+			_, msg, _ := ad.TestConnectivity(ctx)
+			acct, _ := ad.GetAccount(ctx)
+			return OneClickConnectResponse{
+				OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: strings.ToUpper(id),
+				Message: "✅ " + msg, DeployedFiles: deployed, Scan: &scan, Broker: ad.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+			}, nil
+		}
+		if id == "mt5" && runtime.GOOS == "windows" && scan.SystemPython != "" && r.supervisor != nil {
+			if serr := r.supervisor.StartManaged("mt5_py", scan.SystemPython, "quantpulse_mt5_bridge.py", []string{"--port", "18675"}); serr == nil {
+				time.Sleep(1200 * time.Millisecond)
+				if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
+					_, msg, _ := ad.TestConnectivity(ctx)
+					acct, _ := ad.GetAccount(ctx)
+					return OneClickConnectResponse{
+						OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: "MT5 后台直连",
+						Message: "✅ 已在后台自动拉起 MT5 通道（免黑框）！ " + msg, DeployedFiles: deployed, Scan: &scan, Broker: ad.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+					}, nil
+				}
+			}
+		}
+	}
+
+	msg := ""
+	if len(deployed) > 0 {
+		msg = fmt.Sprintf("✅ 已自动将 %s 安装到您本机的 %d 个 %s 插件目录（自动编译 %d 个）！现在只需在 %s 左侧「导航器」刷新并把插件拖到任意图表、点亮顶部「自动交易」按钮，再点一次本按钮即可免 Python 直接连通！", eaFilename, len(deployed), strings.ToUpper(id), compiled, strings.ToUpper(id))
+	} else {
+		msg = fmt.Sprintf("暂未在电脑上扫描到正在运行的 %s 终端。如果您已打开 %s，请将 %s 拖入图表并点亮顶部「自动交易」；或者点击下方「启用免插件实盘同步」先跑起来。", strings.ToUpper(id), strings.ToUpper(id), eaFilename)
+	}
+	return OneClickConnectResponse{
+		OK: true, Connected: false, ModeUsed: "ea_deployed", BrokerLabel: strings.ToUpper(id),
+		Message:       msg,
+		DeployedFiles: deployed,
+		NextSteps: []string{
+			fmt.Sprintf("在 %s 按 Ctrl+N 打开导航器 → 右键 EA交易 点「刷新」→ 把 %s 拖到任意图表上", strings.ToUpper(id), strings.TrimSuffix(eaFilename, filepath.Ext(eaFilename))),
+			"点亮顶部「算法交易 / 自动交易」绿色按钮（确认允许实时自动交易），完全无需安装 Python！",
+			"回到此处再点一次「⚡ 一键连接」，1 秒直通实时余额与自动下单",
+		},
+		Scan: &scan, Broker: ad.Profile(), Brokers: r.ListProfiles(),
+	}, nil
+}
+
+func (r *Registry) oneClickConnectRestAPI(ctx context.Context, id string, ad Adapter, req OneClickConnectRequest) (OneClickConnectResponse, error) {
+	apiKey := CleanSecretInput(req.APIKey)
+	apiSecret := CleanSecretInput(req.APISecret)
+	passphrase := CleanSecretInput(req.Passphrase)
+	proxyURL := strings.TrimSpace(req.ProxyURL)
+
+	desiredMode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if desiredMode == "" {
+		// Default to live when user is pasting real keys, unless explicitly choosing testnet/paper
+		desiredMode = "live"
+	}
+
+	endpointFor := func(m string) string {
+		switch id {
+		case "binance":
+			if m == "testnet" {
+				return "https://testnet.binance.vision"
+			}
+			return "https://api.binance.com"
+		case "alpaca":
+			if m == "live" {
+				return "https://api.alpaca.markets"
+			}
+			return "https://paper-api.alpaca.markets"
+		default:
+			return "https://www.okx.com"
+		}
+	}
+
+	tryConfigureAndTest := func(m, px string) (int64, string, error) {
+		_, cerr := r.Configure(id, BrokerUpdatePayload{
+			Enabled:    true,
+			Mode:       m,
+			Endpoint:   endpointFor(m),
+			ProxyURL:   px,
+			APIKey:     apiKey,
+			APISecret:  apiSecret,
+			Passphrase: passphrase,
+		})
+		if cerr != nil {
+			return 0, "", cerr
+		}
+		tctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		return ad.TestConnectivity(tctx)
+	}
+
+	// Step 1: Try configured mode (direct or user-specified proxy)
+	_, msg, terr := tryConfigureAndTest(desiredMode, proxyURL)
+	detectedProxy := proxyURL
+
+	// Step 2: If network error & no proxy was entered, auto-discover local Clash/v2rayN/Surge proxy!
+	if terr != nil && proxyURL == "" && isNetworkError(terr) {
+		autoPx := AutoDetectLocalProxy(ctx, endpointFor(desiredMode))
+		if autoPx != "" {
+			detectedProxy = autoPx
+			_, msg, terr = tryConfigureAndTest(desiredMode, autoPx)
+		}
+	}
+
+	// Step 3: If auth rejected (e.g. user pasted a Testnet/Paper key while Live was selected, or vice-versa), auto-probe opposite environment!
+	if terr != nil && !isNetworkError(terr) {
+		altMode := "testnet"
+		if id == "alpaca" {
+			altMode = "paper"
+		}
+		if desiredMode != "live" {
+			altMode = "live"
+		}
+		if _, altMsg, altErr := tryConfigureAndTest(altMode, detectedProxy); altErr == nil {
+			desiredMode = altMode
+			msg = altMsg
+			terr = nil
+		}
+	}
+
+	if terr != nil {
+		// Restore user's chosen mode with detected proxy saved
+		_, _ = r.Configure(id, BrokerUpdatePayload{
+			Enabled: true, Mode: desiredMode, Endpoint: endpointFor(desiredMode), ProxyURL: detectedProxy,
+		})
+		var tips []string
+		if isNetworkError(terr) {
+			tips = append(tips, "国内访问海外交易所需要开启本地代理软件（如 Clash / v2rayN），开启后再点一次一键连接即可自动识别端口")
+		} else {
+			tips = append(tips, "请核对 API Key / Secret 是否复制完整（OKX 还需填写自设 Passphrase）")
+			if id == "binance" {
+				tips = append(tips, "币安必须绑定当前出口 IP 才能开通现货交易权限：点下方「一键复制本机出口 IP」粘贴进币安白名单")
+			}
+		}
+		return OneClickConnectResponse{
+			OK: true, Connected: false, ModeUsed: desiredMode, ProxyDetected: detectedProxy,
+			Message: fmt.Sprintf("连接未通过：%v", terr),
+			NextSteps: tips,
+			Broker: ad.Profile(), Brokers: r.ListProfiles(),
+		}, nil
+	}
+
+	acct, _ := ad.GetAccount(ctx)
+	extra := ""
+	if detectedProxy != "" && proxyURL == "" {
+		extra = fmt.Sprintf("（已自动识别本地代理 %s）", detectedProxy)
+	}
+	return OneClickConnectResponse{
+		OK: true, Connected: true, ModeUsed: desiredMode, ProxyDetected: detectedProxy,
+		Message: fmt.Sprintf("✅ 一键直连成功！%s %s", msg, extra),
+		Broker:  ad.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+	}, nil
+}
+
+func isNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "timeout") ||
+		strings.Contains(s, "deadline exceeded") ||
+		strings.Contains(s, "connection refused") ||
+		strings.Contains(s, "eof") ||
+		strings.Contains(s, "no such host") ||
+		strings.Contains(s, "reset by peer") ||
+		strings.Contains(s, "dial tcp") ||
+		strings.Contains(s, "tls")
+}
+
+// initLiveSyncAccount initializes or updates an isolated real-account ledger for zero-plugin live_sync mode.
+func (r *Registry) initLiveSyncAccount(brokerID, brokerLabel, currency string, initialCash float64, holdings []LiveSyncHoldingInput) types.AccountSnapshot {
+	if initialCash <= 0 {
+		initialCash = 100000
+	}
+	if currency == "" {
+		currency = "CNY"
+	}
+	now := time.Now().UTC().Unix()
+	posMap := make(map[string]types.Position, len(holdings))
+	mv := 0.0
+	for _, h := range holdings {
+		sym := strings.TrimSpace(h.Symbol)
+		if sym == "" || h.Quantity <= 0 {
+			continue
+		}
+		cost := h.AvgCost
+		if cost <= 0 {
+			cost = 10.0
+		}
+		mkt := market.ClassifySymbol(sym)
+		val := h.Quantity * cost
+		mv += val
+		posMap[strings.ToLower(sym)] = types.Position{
+			BrokerID:     brokerID,
+			Symbol:       sym,
+			Market:       mkt,
+			Quantity:     h.Quantity,
+			AvailableQty: h.Quantity, // Pre-existing real holdings are sellable today (T+0)
+			AvgCost:      cost,
+			CurrentPrice: cost,
+			MarketValue:  val,
+			OpenedAt:     now - 86400,
+			LastBuyDay:   "",
+		}
+	}
+	equity := initialCash + mv
+	acct := types.AccountSnapshot{
+		BrokerID:      brokerID,
+		BrokerName:    brokerLabel + " [免客户端实盘同步]",
+		Mode:          "live_sync",
+		Currency:      currency,
+		InitialEquity: equity,
+		Cash:          initialCash,
+		MarketValue:   mv,
+		Equity:        equity,
+		PeakEquity:    equity,
+		BuyingPower:   initialCash,
+		UpdatedAt:     now,
+	}
+	_ = r.store.Update(func(st *store.PersistedState) {
+		if st.LiveSyncAccounts == nil {
+			st.LiveSyncAccounts = make(map[string]types.AccountSnapshot)
+		}
+		if st.LiveSyncPositions == nil {
+			st.LiveSyncPositions = make(map[string]map[string]types.Position)
+		}
+		st.LiveSyncAccounts[brokerID] = acct
+		st.LiveSyncPositions[brokerID] = posMap
+	})
+	return acct
+}

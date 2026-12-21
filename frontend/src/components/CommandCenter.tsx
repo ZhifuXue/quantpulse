@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type {
   AccountSnapshot,
   BotInstance,
+  BrokerProfile,
   EquityPoint,
   MarketFrequencyProfile,
   Position,
@@ -20,6 +21,7 @@ interface Props {
   bots: BotInstance[];
   quotes: Quote[];
   watchlist: WatchlistItem[];
+  brokers: BrokerProfile[];
   strategies: StrategyMeta[];
   marketPresets: MarketFrequencyProfile[];
   risk: RiskConfig;
@@ -41,6 +43,7 @@ export const CommandCenter: React.FC<Props> = ({
   bots,
   quotes,
   watchlist,
+  brokers,
   strategies,
   marketPresets,
   risk,
@@ -150,10 +153,12 @@ export const CommandCenter: React.FC<Props> = ({
       {/* Zero-Friction Beginner 3-Step Smart Autopilot Wizard */}
       <SmartAutopilotWizard
         watchlist={watchlist}
+        brokers={brokers}
         killSwitchActive={risk.killSwitchActive}
         onLaunched={onAutopilotLaunched}
         onNotify={onNotify}
         onOpenSymbol={onOpenSymbol}
+        onOpenConnectWizard={() => onJumpTab('brokers')}
       />
 
       {/* Main Split: Equity Curve + (Pro mode only) Manual Quick Deploy */}

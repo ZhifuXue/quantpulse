@@ -65,6 +65,15 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 	router := market.NewRouter("")
 	guardian := risk.NewGuardian(snap.RiskConfig)
 	brokers := broker.NewRegistry(st, v, router, guardian)
+	if len(bridges) > 0 {
+		emb := make(map[string]string, len(bridges))
+		for _, bf := range bridges {
+			if bf.Filename != "" && bf.Content != "" {
+				emb[bf.Filename] = bf.Content
+			}
+		}
+		brokers.SetEmbeddedBridges(emb)
+	}
 	brain := ai.NewBrain(snap.AIConfig, v)
 	upd := updater.NewManager(dataDir, onExitApp)
 
@@ -153,6 +162,7 @@ func (s *Server) StartBackground() {
 func (s *Server) StopBackground() {
 	s.Daemon.Stop()
 	s.Updater.Stop()
+	s.Brokers.StopManagedBridges()
 }
 
 func (s *Server) wsClientCount() int {
@@ -206,6 +216,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/brokers", s.handleBrokers)
 	mux.HandleFunc("/api/brokers/configure", s.handleBrokerConfigure)
 	mux.HandleFunc("/api/brokers/test", s.handleBrokerTest)
+	mux.HandleFunc("/api/brokers/cn-catalog", s.handleBrokerCNCatalog)
+	mux.HandleFunc("/api/brokers/scan", s.handleBrokerScan)
+	mux.HandleFunc("/api/brokers/one-click-connect", s.handleBrokerOneClickConnect)
+	mux.HandleFunc("/api/brokers/public-ip", s.handleBrokerPublicIP)
 	mux.HandleFunc("/api/bridges", s.handleBridges)
 
 	// Strategies, Backtesting, Multi-Batch Optimizer, Leaderboard & Custom Scripts
@@ -307,6 +321,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 	snap := s.Store.Snapshot()
 	positions, _ := s.Brokers.Paper.GetPositions(context.Background())
+	bridgeList := make([]BridgeFile, 0, len(s.bridges))
+	for _, bf := range s.bridges {
+		bridgeList = append(bridgeList, bf)
+	}
+	sort.Slice(bridgeList, func(i, j int) bool { return bridgeList[i].ID < bridgeList[j].ID })
 	writeJSON(w, http.StatusOK, map[string]any{
 		"preferences":   snap.Preferences,
 		"watchlist":     snap.Watchlist,
@@ -315,6 +334,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		"orders":        snap.Orders,
 		"equityHistory": snap.EquityHistory,
 		"brokers":       s.Brokers.ListProfiles(),
+		"cnBrokers":     broker.CNBrokerCatalog(),
+		"bridges":       bridgeList,
 		"strategies":    strategy.ListBuiltinMeta(),
 		"marketPresets": strategy.MarketFrequencyProfiles(),
 		"scripts":       snap.CustomScripts,
@@ -578,9 +599,22 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		acct, _ := s.Brokers.Paper.GetAccount(ctx)
+		acct, aerr := s.Brokers.Paper.GetAccount(ctx)
 		positions, _ := s.Brokers.Paper.GetPositions(ctx)
-		s.Broadcast("account", acct)
+		if req.BrokerID != "" && req.BrokerID != "paper" {
+			if targetAd, gerr := s.Brokers.Get(req.BrokerID); gerr == nil {
+				if ta, terr := targetAd.GetAccount(ctx); terr == nil {
+					acct = ta
+					aerr = nil
+				}
+				if tp, perr := targetAd.GetPositions(ctx); perr == nil {
+					positions = tp
+				}
+			}
+		}
+		if aerr == nil {
+			s.Broadcast("account", acct)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"order":     ord,
@@ -666,6 +700,72 @@ func (s *Server) handleBrokerTest(w http.ResponseWriter, r *http.Request) {
 		"latencyMs": lat,
 		"message":   msg,
 		"broker":    ad.Profile(),
+	})
+}
+
+func (s *Server) handleBrokerCNCatalog(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"brokers": broker.CNBrokerCatalog(),
+	})
+}
+
+func (s *Server) handleBrokerScan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BrokerHint string `json:"brokerHint"`
+	}
+	if r.Method == http.MethodPost {
+		_ = decodeBody(r, &req)
+	} else {
+		req.BrokerHint = r.URL.Query().Get("brokerHint")
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	scan := broker.ScanLocalTradingEnv(ctx, req.BrokerHint)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "scan": scan})
+}
+
+func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req broker.OneClickConnectRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	defer cancel()
+	resp, err := s.Brokers.OneClickConnect(ctx, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if resp.Account != nil {
+		s.Broadcast("account", *resp.Account)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleBrokerPublicIP(w http.ResponseWriter, r *http.Request) {
+	proxyURL := strings.TrimSpace(r.URL.Query().Get("proxyUrl"))
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	ip, usedProxy, err := broker.DetectPublicExitIP(ctx, proxyURL)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        false,
+			"ip":        "",
+			"proxyUsed": usedProxy,
+			"error":     err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"ip":        ip,
+		"proxyUsed": usedProxy,
 	})
 }
 
@@ -1603,6 +1703,13 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	}
 
 	acct, _ := s.Brokers.Paper.GetAccount(r.Context())
+	if req.BrokerID != "" && req.BrokerID != "paper" {
+		if targetAd, gerr := s.Brokers.Get(req.BrokerID); gerr == nil {
+			if ta, terr := targetAd.GetAccount(r.Context()); terr == nil {
+				acct = ta
+			}
+		}
+	}
 	summary := fmt.Sprintf("已为 %d 个交易品种完成 10 批次长周期真数据 + 5 大极端行情抗压寻优并自动启动全托管机器人（已自动配置日亏熔断 -%.1f%% / 最大回撤停机 -%.1f%%）",
 		len(createdBots), recRisk.MaxDailyLossPct, recRisk.MaxDrawdownPct)
 	if len(notes) > 0 {

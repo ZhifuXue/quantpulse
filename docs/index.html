@@ -47,6 +47,7 @@
       top: 0;
       z-index: 30;
     }
+    section[id] { scroll-margin-top: 76px; }
     .nav {
       min-height: 62px;
       display: flex;
@@ -550,11 +551,11 @@
     <section id="accounts">
       <div class="sec-head">
         <div>
-          <h2 class="sec-title">接自己的真实账户：各市场保姆级图文步骤</h2>
-          <p class="sec-sub">先看懂下面「通用 4 步总流程」，再点选你玩哪个市场，按<strong>每一格填空对照表</strong>照抄就能 100% 接通！</p>
+          <h2 class="sec-title">⚡ 30 秒极简接入真实账户（告别黑框命令行！）</h2>
+          <p class="sec-sub">不用下载独立桥接包、不用装 Python、不用手找代理！打开软件点左侧 <strong>「接入真实账户」</strong>，按下面对应市场点一下按钮即可。</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <a class="btn btn-sm bridges-dl-link" href="#downloads">下载一键连接小助手 (.zip)</a>
+          <a class="btn btn-sm bridges-dl-link" href="#downloads">离线桥接备用包 (.zip)</a>
           <button type="button" class="btn btn-sm" id="toggle-all-accts">展开全部市场对比</button>
         </div>
       </div>
@@ -562,241 +563,160 @@
       <!-- Universal 4-step flow from simulation to real money -->
       <div class="live-flow">
         <div class="live-flow-title">
-          <span>🧭 无论炒哪个市场，把「模拟盘」切到「自己真钱账户」总共就这 4 步：</span>
-          <span class="tag tag-blue">先看懂大流程，下面照抄填格</span>
+          <span>🧭 无论你用哪家券商或交易所，把「模拟盘」切到「自己真钱账户」现在只需 4 步：</span>
+          <span class="tag tag-green">软件内全自动完成 · 免敲命令</span>
         </div>
         <div class="live-flow-grid">
           <div class="live-flow-step">
-            <strong>第 ① 步 · 准备真钱凭据</strong>
-            A股/外汇打开你的交易软件并双击我们送的「连接小助手」；炒币/美股去官网建 API 钥匙（<strong>严禁勾提币</strong>）。
+            <strong>第 ① 步 · 点进「接入真实账户」</strong>
+            打开 QuantPulse（新手极简模式左侧菜单就有 <strong>「接入真实账户」</strong>，或直接点右上角 <strong>「⚡ 接入真实账户」</strong>）。
           </div>
           <div class="live-flow-step">
-            <strong>第 ② 步 · 进软件填格测通</strong>
-            点软件右上角 <strong>「接户与使用指南」</strong> 一秒直达配置页 → 点选你的接口照下方表填好 → 点 <strong>「加密保存配置」</strong> → 点 <strong>「立即测试连通」</strong> 看到绿色成功！
+            <strong>第 ② 步 · 选你的市场点「一键连接」</strong>
+            A股选 <strong>国投证券（原安信）</strong> 等全国 100+ 家券商一键扫描或 3 秒免客户端同步；MT5/MT4 一键免 Python 直连；币安/欧易/美股粘钥匙自动找代理！
           </div>
           <div class="live-flow-step">
-            <strong>第 ③ 步 · 下 1 笔最小试水单</strong>
-            点左侧 <strong>「行情与实盘」</strong> → 右侧「执行接口」选你的真钱户 → 先点 <strong>「风控预检」</strong>（不花钱），再买最小 1 笔（A股 100 股 ETF / 币 10U / 外汇 0.01 手 / 美股 1 股），去券商 App 确认已成交！
+            <strong>第 ③ 步 · 小额试水 1 单</strong>
+            点左侧 <strong>「实时行情看盘」</strong> → 右侧「执行接口」选你的真钱户 → 先点 <strong>「风控预检」</strong>，再试 1 笔最小单位确认无误。
           </div>
           <div class="live-flow-step">
             <strong>第 ④ 步 · 切真钱开全托管</strong>
-            先去左侧 <strong>「安全护盾与更新」</strong> 设好最大亏损熔断线 → 回左侧 <strong>「一键智驾总览」</strong> 把底部 <strong>「执行通道」</strong> 改成你的真钱账户 → 点 <strong>「一键寻优并启动全托管」</strong>！
+            去左侧 <strong>「安全护盾与更新」</strong> 设好止损红线 → 回 <strong>「一键智驾总览」</strong> 把底部 <strong>「执行通道」</strong> 改成你的真实券商名（如 <strong>国投证券</strong>）→ 启动！
           </div>
         </div>
       </div>
 
       <!-- 5-Market Visual Picker -->
       <div class="grid-5" aria-label="按市场快速选择教程">
-        <button type="button" class="market-pick active" data-jump="paper">
-          <span class="market-pick-title">🎯 先练手不花真钱</span>
-          <span class="market-pick-desc">所有小白第一步！零配置模拟盘，真实行情</span>
-        </button>
-        <button type="button" class="market-pick" data-jump="ths">
-          <span class="market-pick-title">🇨🇳 我炒 A 股 / 港股</span>
-          <span class="market-pick-desc">免翻墙！支持同花顺下单、券商 QMT、腾讯自选股</span>
+        <button type="button" class="market-pick active" data-jump="ths">
+          <span class="market-pick-title">🇨🇳 A 股全券商（含国投）</span>
+          <span class="market-pick-desc">支持国投(原安信)等全国 100+ 券商！Windows 自动扫描 / 手机 Mac 3 秒必通</span>
         </button>
         <button type="button" class="market-pick" data-jump="mt5">
-          <span class="market-pick-title">🥇 我做黄金 / 外汇</span>
-          <span class="market-pick-desc">支持 MT5（最简单推荐）与 MT4，双向做多做空</span>
+          <span class="market-pick-title">🥇 黄金 / 外汇 (MT5/MT4)</span>
+          <span class="market-pick-desc">原生 Go 引擎免装 Python、自动装插件、自动适配 XAUUSDm 后缀</span>
         </button>
         <button type="button" class="market-pick" data-jump="crypto">
-          <span class="market-pick-title">₿ 我炒比特币 / 加密</span>
-          <span class="market-pick-desc">币安 Binance / 欧易 OKX，复制钥匙 3 分钟连上</span>
+          <span class="market-pick-title">₿ 比特币 / 加密 (币安/欧易)</span>
+          <span class="market-pick-desc">粘贴钥匙自动找 Clash 代理 + 一键复制出口 IP 绑白名单</span>
         </button>
         <button type="button" class="market-pick" data-jump="alpaca">
-          <span class="market-pick-title">🇺🇸 我炒美股</span>
-          <span class="market-pick-desc">Alpaca 零佣金 T+0，自带 10 万美元免费模拟户</span>
+          <span class="market-pick-title">🇺🇸 美股 (Alpaca)</span>
+          <span class="market-pick-desc">自带 10 万美元免费模拟户，粘钥匙自动区分模拟与真钱</span>
+        </button>
+        <button type="button" class="market-pick" data-jump="paper">
+          <span class="market-pick-title">🎯 先练手不花真钱</span>
+          <span class="market-pick-desc">所有小白第一步！零配置高仿真模拟盘，真实实时行情</span>
         </button>
       </div>
 
       <div class="acct-shell" id="acct-shell">
         <div class="acct-toolbar">
           <div class="acct-tabs" role="tablist" aria-label="交易接口接入教程">
-            <button type="button" class="acct-tab active" role="tab" data-tab="paper">① 免费模拟盘</button>
+            <button type="button" class="acct-tab active" role="tab" data-tab="ths">① A股全券商(国投/同花顺)</button>
             <button type="button" class="acct-tab" role="tab" data-tab="tencent">② A股·腾讯/QMT</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="ths">③ A股·同花顺/QMT</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="mt5">④ 黄金外汇·MT5(推荐)</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="mt4">⑤ 黄金外汇·MT4</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="crypto">⑥ 炒币·币安/欧易</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="alpaca">⑦ 美股·Alpaca</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="mt5">③ 黄金外汇·MT5(推荐)</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="mt4">④ 黄金外汇·MT4</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="crypto">⑤ 炒币·币安/欧易</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="alpaca">⑥ 美股·Alpaca</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="paper">⑦ 免费模拟盘</button>
           </div>
-          <span class="tag tag-green">软件内点「接户与使用指南」直达</span>
+          <span class="tag tag-green">全部已内置进软件「接入真实账户」向导</span>
         </div>
 
-        <!-- 1. Paper -->
-        <div class="acct-panel active" data-panel="paper">
+        <!-- 1. THS / All 100+ CN Brokers (Featured: Guotou / Anxin) -->
+        <div class="acct-panel active" data-panel="ths">
           <div class="acct-head">
             <div class="acct-title">
-              <span>免费高仿真模拟盘（所有新手第一步）</span>
-              <span class="tag tag-green">0 门槛 · 不用填任何账号</span>
-              <span class="tag tag-blue mono">paper</span>
+              <span>A 股全国 100+ 券商一键接入（含国投证券[原安信] · 东财 · 华泰 · 中信 · 招行等）</span>
+              <span class="tag tag-green">国内免翻墙 · 手机/Mac/Win 全支持</span>
+              <span class="tag tag-blue mono">ths</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">刚下载软件、想先体验赚钱效果的所有新手</div></div>
-            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">A股/港股/黄金完全不用翻墙</div></div>
-            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">什么都不用准备，开箱即用</div></div>
-            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★☆☆☆☆（0 分钟，点一下就跑）</div></div>
+            <div class="kv-item"><div class="kv-label">支持哪些券商？</div><div class="kv-val"><strong>国投证券（原安信证券）</strong>、东财、华泰、中信、国泰君安、招商、广发、银河、海通、平安、国信、国金及任意中小券商（100% 通用）</div></div>
+            <div class="kv-item"><div class="kv-label">要不要翻墙 / 敲命令？</div><div class="kv-val">✅ <strong>完全不用翻墙、不用敲命令行、不用装 Python！</strong></div></div>
+            <div class="kv-item"><div class="kv-label">两种零门槛接法</div><div class="kv-val">① Windows 电脑后台自动扫描直连；② 手机 App / Mac <strong>3 秒免客户端实盘同步</strong></div></div>
+            <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★☆☆☆☆（30 秒内搞定！）</div></div>
+          </div>
+          <div class="callout callout-safe">
+            <strong>🌟 以「国投证券（原安信证券）」为例，为什么以前难接、现在 30 秒就能通？</strong><br/>
+            ① <strong>改名识别：</strong>安信证券已更名「国投证券」，老版同花顺里叫「安信证券」、新版叫「国投证券」、官方 PC 端叫「智远一户通」——软件现在全部自动识别，同一资金账号直接通用！<br/>
+            ② <strong>彻底免装 <code>xtquant</code> / Python：</strong>如果你在 Windows 装了国投/安信 QMT，软件直接调用 QMT 文件夹里自带的 Python 与 <code>xtquant</code>，在后台静默连接，<strong>不弹黑框、不用 pip 安装任何包</strong>！<br/>
+            ③ <strong>手机炒股 / 苹果 Mac 也能 3 秒接通：</strong>如果你平时只用国投安信手机 App 或苹果 Mac，直接点<strong>方式 B「免客户端 3 秒实盘同步」</strong>，立即建立独立 T+1 实盘账本（与模拟盘彻底隔离），还能绑微信/钉钉/飞书/Bark 推送买卖信号！
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>下载并打开 QuantPulse</strong>：软件默认已经帮你选好了「高仿真模拟盘」，一分真钱都不会动。</div></div>
-            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>选市场、选模拟金额，直接启动</strong>：A股、美股、港股、黄金、比特币都能测，用的都是<strong>真实实时价格</strong>，还会按真实规则扣印花税和手续费。</div></div>
-            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>练顺手后怎么切真钱？</strong>点击上方你对应的市场标签（A股 / 黄金外汇 / 炒币 / 美股），按保姆步骤接通真钱户即可！</div></div>
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>打开软件，点左侧「接入真实账户」→ 选「🇨🇳 A 股全券商」</strong>：直接点顶部券商按钮（如 <strong>★ 国投证券(原安信)</strong>；如果是其他冷门券商，在右上搜索框直接打名字）。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>按你的设备二选一（全都是点一下按钮！）</strong>：<br/>
+              • <strong>方式 A（Windows 电脑自动下单）</strong>：先在电脑上登录你的国投/安信 QMT、智远一户通或同花顺下单端 → 回 QuantPulse 点蓝色按钮 <strong>「⚡ 一键自动扫描并连接」</strong>，软件自动扫描本机并后台静默接通，不用找路径、不用开黑框！<br/>
+              • <strong>方式 B（手机 App / Mac / 冷门券商 3 秒必通）</strong>：在右侧卡片输入你的真实可用资金（比如 <code>200000</code>）和已有持仓（可选）→ 可选填入企业微信/钉钉/飞书/Bark 推送链接 → 点 <strong>「⚡ 3秒启用免客户端实盘同步」</strong>，立刻成功！</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>切到你的真实券商跑策略</strong>：回到左侧 <strong>「一键智驾总览」</strong>，底部「执行通道」下拉框现在已经显示 <strong>国投证券（原安信证券）</strong>，选中它点「一键寻优并启动全托管」即可！<em>（同花顺老用户还可在行情页一键导入 <code>.blk / .ebk</code> 自选股。）</em></div></div>
           </div>
+          <div class="callout callout-warn">
+            <strong>💡 小贴士：</strong>使用 Windows 同花顺 <code>xiadan.exe</code> 图形下单模式时，交易时段请勿最小化下单窗口或锁屏；使用 miniQMT 后台模式或方式 B 免客户端实盘同步则完全不受窗口影响。
+          </div>
+          <details class="tech-fold">
+            <summary>🔧 极客 / 手动端口与命令行参数（普通小白用软件内一键向导即可，不用看这里）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认免翻墙强制 <code>Proxy: nil</code>，本地桥接端口 <code>18668</code>，内置脚本 <code>quantpulse_ths_qmt_bridge.py</code>（支持 <code>--mode auto|qmt|universal|ths|tdx</code> 与自动注入 QMT <code>bin.x64/Lib/site-packages</code>），亦可离线双击 <code>一键启动实盘桥接-Windows.bat</code>。</p>
+            <div class="cmd-box">
+              <button type="button" class="copy-btn">复制命令</button>
+              <pre>python quantpulse_ths_qmt_bridge.py --mode auto --port 18668 --broker-name "国投证券"</pre>
+            </div>
+          </details>
         </div>
 
         <!-- 2. Tencent + QMT -->
         <div class="acct-panel" data-panel="tencent">
           <div class="acct-head">
             <div class="acct-title">
-              <span>A 股真钱接入方式一 · 腾讯行情（免翻墙）+ 券商 miniQMT（最稳推荐）</span>
-              <span class="tag tag-green">国内免翻墙 · 后台静默下单</span>
+              <span>A 股 / 港美股 · 腾讯自选股免翻墙行情 + 券商 miniQMT 专道</span>
+              <span class="tag tag-green">国内免翻墙 · 10年精确前复权</span>
               <span class="tag tag-blue mono">tencent</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">希望 A 股实盘最稳定、不占屏幕、不受弹窗干扰的用户</div></div>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">习惯用腾讯财经毫秒行情，或已向券商免费开通 miniQMT 的用户</div></div>
             <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">✅ 完全不用翻墙，关闭梯子也能飞快直连</div></div>
-            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">Windows 电脑 + 找券商免费开通「迅投 miniQMT」</div></div>
-            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★★☆☆（首次开通 QMT 后，5 分钟连好）</div></div>
-          </div>
-          <div class="callout callout-safe">
-            <strong>先说清楚一件事：</strong>腾讯自选股 App 本身只看行情不直接提供自动下单接口，所以 QuantPulse 里<strong>看行情和模拟托管已经自动连好，不用配</strong>。真钱自动买卖 A 股推荐接券商官方免费的 <strong>miniQMT</strong>（华泰、国金、国信、银河、东吴、海通、中金、招商等主流券商都支持）。<br/>
-            <strong>不会申请？直接复制这句话发给你的券商客户经理：</strong><code>您好，请帮我开通迅投 QMT 极简模式（miniQMT）个人量化交易权限，并发我客户端安装包。</code>
+            <div class="kv-item"><div class="kv-label">怎么开通 QMT？</div><div class="kv-val">直接发给券商客户经理：「帮我开通迅投 miniQMT 个人量化权限」</div></div>
+            <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★☆☆☆☆（看行情/模拟 0 秒；接 QMT 点一下自动扫描）</div></div>
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>登录券商 miniQMT 并找到 <code>userdata_mini</code> 文件夹路径</strong>：<br/>
-              ① 打开券商发你的 QMT 客户端，在登录框里勾选<strong>「独立交易 / 极简模式」</strong>登录你的股票账户。<br/>
-              ② 怎么找路径？右键桌面 QMT 图标 → 点<strong>「打开文件所在的位置」</strong> → 退回上一层文件夹，就能看到一个叫 <code>userdata_mini</code> 的文件夹 → 点进去，点一下顶部路径栏按 <code>Ctrl+C</code> 复制整段路径备用（例如 <code>C:\国金证券QMT交易端\userdata_mini</code>）。</div></div>
-            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>双击启动连接小助手（不用自己敲命令！）</strong>：<br/>
-              点页面上方「下载一键连接小助手 (.zip)」解压到桌面 → 双击 <code>一键启动实盘桥接-Windows.bat</code> → 输入 <code>1</code> 按回车 → 依次粘贴刚才复制的 <code>userdata_mini</code> 路径、输入你的券商资金账号、端口直接回车（默认 <code>18666</code>）、口令可随便设如 <code>888888</code>（也可回车留空）。看到 <code>Listening on http://127.0.0.1:18666</code> 后<strong>保持这个黑框开着不要关！</strong></div></div>
-            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>打开 QuantPulse 按下表照抄填入</strong>：点击软件右上角<strong>「接户与使用指南」</strong> → 左侧点选<strong>「腾讯自选股」</strong> → 右侧照着下面表格逐格填写，点<strong>「加密保存配置」</strong>再点<strong>「立即测试连通」</strong>。</div></div>
-            <div class="v-step"><div class="v-num">4</div><div class="v-body"><strong>小额试水 + 正式开启真钱全托管</strong>：看到绿色提示 <code>+ 本地 QMT 实盘桥接已在线</code> 后，先去左侧<strong>「行情与实盘」</strong>选 <code>腾讯自选股</code> 买 100 股几百块的沪深 300 ETF（<code>sh510300</code>）确认券商 App 里出现成交单；确认无误后回到<strong>「一键智驾总览」</strong>，把底部<strong>「执行通道」</strong>改为 <strong>腾讯自选股</strong> 即可！</div></div>
-          </div>
-          <div class="fill-box">
-            <div class="fill-box-title">📋 QuantPulse 软件右侧输入框「每一格填什么」对照表（腾讯 + QMT 真钱）</div>
-            <table class="fill-table">
-              <thead><tr><th>软件里的输入框名称</th><th>真钱实盘具体填什么</th><th>说明</th></tr></thead>
-              <tbody>
-                <tr><td><strong>运行模式</strong></td><td>选 <code>本地实盘桥接 (bridge)</code></td><td>默认是模拟盘 paper，切真钱必须改选这一项！</td></tr>
-                <tr><td><strong>接口地址 / 本地桥接 Endpoint</strong></td><td class="mono">http://127.0.0.1:18666</td><td>软件已默认填好，只要和小助手端口一致就行</td></tr>
-                <tr><td><strong>API Key / 本地桥接 Token</strong></td><td>填你在小助手里设的口令</td><td>如果刚在小助手里直接回车留空，这里也留空</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="callout callout-warn">
-            <strong>🔧 连不上怎么办？（1 分钟排雷）</strong><br/>
-            • 提示「本地实盘桥接未启动」：检查黑框小助手有没有被关掉，端口是不是都是 <code>18666</code>。<br/>
-            • 小助手报错 <code>miniQMT connect() failed</code>：确认 QMT 登录时勾选了「极简模式 / 独立交易」且已经登录成功，<code>userdata_mini</code> 路径不要多复制引号。
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>看行情 &amp; 模拟托管免配即用</strong>：腾讯财经实时 L5 五档与 10 年前复权历史线已开箱直连，覆盖 A 股、港股与美股（如 <code>sh600519</code>、<code>usAAPL</code>）。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>接真实券商 QMT（国投/华泰/国金/中信/银河/海通等）</strong>：在 Windows 登录 QMT「极简模式」，然后打开 QuantPulse 左侧 <strong>「接入真实账户」→ 选你的券商 → 点「⚡ 一键自动扫描并连接」</strong>，软件自动调用 QMT 内置环境静默连上，免安装任何 Python 包！</div></div>
           </div>
           <details class="tech-fold">
-            <summary>🔧 极客 / 手动命令行参数（普通小白双击小助手即可，不用看这里）</summary>
-            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认模式 <code>paper</code>（强制 <code>Proxy: nil</code> 免翻墙，含新浪 <code>qfq.js</code> 10 年前复权，A股/港美股如 <code>sh600519</code> / <code>usAAPL</code>）；实盘桥接端口 <code>18666</code>，桥接脚本 <code>quantpulse_ths_qmt_bridge.py</code>。</p>
+            <summary>🔧 极客 / 手动命令行参数（普通小白用软件内一键向导即可）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认模式 <code>paper</code>（强制 <code>Proxy: nil</code> 免翻墙，含新浪 <code>qfq.js</code> 10 年前复权）；实盘桥接端口 <code>18666</code>，桥接脚本 <code>quantpulse_ths_qmt_bridge.py</code>。</p>
             <div class="cmd-box">
               <button type="button" class="copy-btn">复制命令</button>
-              <pre>pip install xtquant &amp;&amp; python quantpulse_ths_qmt_bridge.py --mode qmt --port 18666 --qmt-path "C:\国金证券QMT交易端\userdata_mini" --account-id 你的资金账号 --token 你的口令</pre>
+              <pre>python quantpulse_ths_qmt_bridge.py --mode qmt --port 18666 --broker-name "国投证券" --account-id 你的资金账号</pre>
             </div>
           </details>
         </div>
 
-        <!-- 3. THS -->
-        <div class="acct-panel" data-panel="ths">
-          <div class="acct-head">
-            <div class="acct-title">
-              <span>A 股真钱接入方式二 · 同花顺独立下单 <code>xiadan.exe</code>（免开通权限 · 覆盖绝大部分券商）</span>
-              <span class="tag tag-green">免翻墙 · 普通散户账户直接用</span>
-              <span class="tag tag-blue mono">ths</span>
-            </div>
-          </div>
-          <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">暂时没开通 QMT、平时直接用同花顺电脑版交易的 A 股散户</div></div>
-            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">✅ 完全不用翻墙，国内直连</div></div>
-            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">Windows 电脑装好同花顺（含独立下单程序 xiadan.exe）</div></div>
-            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★★☆☆（约 5 分钟，无需向券商申请）</div></div>
-          </div>
-          <div class="callout">
-            <strong>顺带导入你原有的同花顺自选股：</strong>在同花顺电脑版点「自选股 → 导出板块」存成 <code>.blk</code> 或 <code>.ebk</code> 文件，在 QuantPulse「行情与实盘」页一键导入，自选股立刻全同步！（<em>如果你券商已开通 miniQMT，同样可以在本接口使用 QMT，更稳，小助手选 <code>1</code> 把端口改 <code>18668</code> 即可。</em>）
-          </div>
-          <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>找到电脑里的 <code>xiadan.exe</code> 并登录你的券商</strong>：<br/>
-              ① 右键 Windows 桌面上的<strong>「同花顺」图标 → 点「打开文件所在的位置」</strong>。<br/>
-              ② 在文件夹里找到叫 <code>xiadan.exe</code> 的文件（如果没找到，先打开同花顺点顶部「委托」，它会自动装好独立下单程序）。<br/>
-              ③ 按住键盘 <code>Shift</code> 键右键点 <code>xiadan.exe</code> → 点<strong>「复制文件地址」</strong>备用。<br/>
-              ④ <strong>双击打开 <code>xiadan.exe</code></strong> → 选你自己的券商 → 输入资金账号、交易密码和验证码登录成功（<strong>登录后把窗口留在屏幕上，千万不要最小化！</strong>）。</div></div>
-            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>双击启动连接小助手</strong>：<br/>
-              下载上方「一键连接小助手 (.zip)」解压到桌面 → 双击 <code>一键启动实盘桥接-Windows.bat</code> → 输入 <code>2</code>（同花顺下单）按回车 → 粘贴刚复制的 <code>xiadan.exe</code> 路径（如在默认 <code>C:\同花顺软件\同花顺\xiadan.exe</code> 直接按回车）→ 口令可随便设或留空。看到 <code>Listening on http://127.0.0.1:18668</code> 后<strong>保持黑框别关！</strong></div></div>
-            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>在 QuantPulse 照下表填好并测速</strong>：点软件右上角<strong>「接户与使用指南」</strong> → 左侧点选<strong>「同花顺」</strong> → 对照下方表格填好 → 点<strong>「加密保存配置」</strong> → 点<strong>「立即测试连通」</strong>。</div></div>
-            <div class="v-step"><div class="v-num">4</div><div class="v-body"><strong>首单验证 + 切真钱全托管</strong>：看到绿色提示 <code>+ 同花顺 xiadan/QMT 实盘桥接已在线</code> 后，先到左侧<strong>「行情与实盘」</strong>选 <code>同花顺</code> 买 100 股低价 ETF（如 <code>sh510300</code>），看着 <code>xiadan.exe</code> 窗口自动帮你填单成交；确认正常后回到<strong>「一键智驾总览」</strong>把底部<strong>「执行通道」</strong>改成 <strong>同花顺 / QMT</strong> 启动！</div></div>
-          </div>
-          <div class="fill-box">
-            <div class="fill-box-title">📋 QuantPulse 软件右侧输入框「每一格填什么」对照表（同花顺真钱）</div>
-            <table class="fill-table">
-              <thead><tr><th>软件里的输入框名称</th><th>真钱实盘具体填什么</th><th>说明</th></tr></thead>
-              <tbody>
-                <tr><td><strong>运行模式</strong></td><td>选 <code>本地实盘桥接 (bridge)</code></td><td>必须从 paper 切换成 bridge 才会走真实券商下单</td></tr>
-                <tr><td><strong>接口地址 / 本地桥接 Endpoint</strong></td><td class="mono">http://127.0.0.1:18668</td><td>软件默认就是这个地址，核对端口为 18668</td></tr>
-                <tr><td><strong>API Key / 本地桥接 Token</strong></td><td>填小助手里设的口令</td><td>没设口令就留空</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="callout callout-warn">
-            <strong>⚠️ 同花顺下单 3 条必看防坑铁律：</strong><br/>
-            ① <code>xiadan.exe</code> 是通过模拟人工操作帮你填价格下单的，<strong>交易时间绝对不要把同花顺下单窗口最小化，电脑也不要锁屏</strong>；<br/>
-            ② 登录后如果同花顺弹出公告/风险确认弹窗，请先手动点掉，否则会挡住自动点击；<br/>
-            ③ 资金 ≥ 10 万且追求 100% 稳定后台无人值守的用户，建议优先找券商免费开通 <strong>miniQMT</strong>（见左侧标签②）。
-          </div>
-          <details class="tech-fold">
-            <summary>🔧 极客 / 手动命令行参数（普通小白双击小助手即可，不用看这里）</summary>
-            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认监听 <code>http://127.0.0.1:18668</code>，桥接文件 <code>quantpulse_ths_qmt_bridge.py</code>（支持 <code>--mode ths</code> / <code>--mode qmt</code>，强制 <code>Proxy: nil</code>）。</p>
-            <div class="cmd-box">
-              <button type="button" class="copy-btn">复制命令</button>
-              <pre>pip install easytrader &amp;&amp; python quantpulse_ths_qmt_bridge.py --mode ths --port 18668 --xiadan-path "C:\同花顺软件\同花顺\xiadan.exe" --token 你的口令</pre>
-            </div>
-          </details>
-        </div>
-
-        <!-- 4. MT5 -->
+        <!-- 3. MT5 -->
         <div class="acct-panel" data-panel="mt5">
           <div class="acct-head">
             <div class="acct-title">
-              <span>黄金 / 外汇真钱接入 · MetaTrader 5（最简单推荐！）</span>
-              <span class="tag tag-blue">不用手装 EA · 比 MT4 简单一半</span>
+              <span>黄金 / 外汇真钱接入 · MetaTrader 5（纯 Go 原生直连 · 免装 Python！）</span>
+              <span class="tag tag-green">软件一键自动装插件 · 自动适配 XAUUSDm 后缀</span>
               <span class="tag tag-blue mono">mt5</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">怎么确认自己是 MT5</div><div class="kv-val">看软件窗口最左上角标题写着 <code>MetaTrader 5</code></div></div>
-            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">只要你电脑 MT5 能正常登录出报价就行，不用额外配代理</div></div>
-            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">Windows 电脑登录好 MT5 真实账户（建议先用免费 Demo 户测通！）</div></div>
-            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★☆☆☆（3 分钟，全自动装好连接组件）</div></div>
+            <div class="kv-item"><div class="kv-label">最大进化</div><div class="kv-val">✅ <strong>彻底免装 Python、免弹黑框！</strong>软件直接读写 MT5 原生通道</div></div>
+            <div class="kv-item"><div class="kv-label">后缀自动识别</div><div class="kv-val">自动把 <code>XAUUSD</code> 匹配成经纪商的 <code>XAUUSDm / XAUUSD.pro / GOLD</code></div></div>
+            <div class="kv-item"><div class="kv-label">手机 MT5 也能用？</div><div class="kv-val">支持！向导内提供 3 秒「免插件实盘同步」通道</div></div>
+            <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★★☆☆☆（约 1 分钟，只需拖一次插件）</div></div>
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>在 MT5 里打开两处「允许自动交易」开关（最关键一步！）</strong>：<br/>
-              ① 打开 MT5 登录你的真钱/Demo 经纪商账户，确认右下角网速数字是绿色跳动的。<br/>
-              ② 点顶部菜单 <strong>「工具 → 选项 → EA交易」</strong> → 勾选 <strong>「允许算法交易」</strong> 点确定。<br/>
-              ③ 看 MT5 顶部那一排按钮，点一下 <strong>「算法交易 (Algo Trading)」</strong> 让它变成<strong>绿色小三角 ▶</strong>（红色方块绝对下不了单！）。</div></div>
-            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>核对一下经纪商的品种代码有没有后缀</strong>：<br/>
-              看 MT5 左侧「市场报价」栏里黄金写的是 <code>XAUUSD</code> 还是带后缀的 <code>XAUUSDm</code> / <code>XAUUSD.pro</code> / <code>GOLD</code>。如果带后缀，记得在 MT5 市场报价里把它显示出来，下单时填经纪商实际显示的品种代码！</div></div>
-            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>双击启动小助手</strong>：下载上方「一键连接小助手 (.zip)」解压 → 双击 <code>一键启动实盘桥接-Windows.bat</code> → 输入 <code>3</code> 回车 → 自动安装官方 <code>MetaTrader5</code> 连接组件 → 看到 <code>Listening on http://127.0.0.1:18675</code> 后<strong>保持黑框别关！</strong></div></div>
-            <div class="v-step"><div class="v-num">4</div><div class="v-body"><strong>回 QuantPulse 填格测通 + 试 0.01 手切全托管</strong>：点右上角<strong>「接户与使用指南」</strong> → 选 <strong>MetaTrader 5</strong> → 照下表填好点<strong>「加密保存配置」→「立即测试连通」</strong> → 看到绿色连通后，先在左侧<strong>「行情与实盘」</strong>试买最小 <code>0.01</code> 手确认 MT5 出现订单，再回总览把<strong>「执行通道」</strong>选成 <strong>MetaTrader 5</strong>！</div></div>
-          </div>
-          <div class="fill-box">
-            <div class="fill-box-title">📋 QuantPulse 软件右侧输入框「每一格填什么」对照表（MT5 真钱）</div>
-            <table class="fill-table">
-              <thead><tr><th>软件里的输入框名称</th><th>真钱实盘具体填什么</th><th>说明</th></tr></thead>
-              <tbody>
-                <tr><td><strong>运行模式</strong></td><td>选 <code>本地实盘桥接 (bridge)</code></td><td>MT5 默认就是 bridge</td></tr>
-                <tr><td><strong>接口地址 / 本地桥接 Endpoint</strong></td><td class="mono">http://127.0.0.1:18675</td><td>默认已填好，保持不变</td></tr>
-                <tr><td><strong>API Key / 本地桥接 Token</strong></td><td>填小助手里设的口令</td><td>没设口令就留空</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="callout callout-safe">
-            <strong>放心贴士 &amp; 排雷：</strong>软件下的每一笔自动单都带专属魔术码 <code>202615</code>，<strong>绝不会动你自己手动开的仓</strong>。若报 <code>MT5 terminal not connected</code> 请检查 MT5 是否已登录在线；若报 <code>symbol not found</code> 请核对第 2 步的品种后缀。
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>打开 QuantPulse 点「接入真实账户 → 🥇 黄金/外汇 → MT5」</strong>：点击蓝色按钮 <strong>「⚡ 一键自动安装 MT5 插件并免 Python 直连」</strong>，软件会自动把 <code>QuantPulse_MT5_Bridge.mq5</code> 写入您电脑的 MT5 插件目录并尝试静默编译！</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>在 MT5 里拖上图表并点亮绿灯</strong>：在 MT5 按 <code>Ctrl+N</code> 右键「EA交易 → 刷新」→ 把 <code>QuantPulse_MT5_Bridge</code> 拖到任意图表上 → 点亮顶部绿色 ▶ <strong>「算法交易 (Algo Trading)」</strong>按钮。</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>回软件再点一下一键连接</strong>：1 秒直通真实余额与双向多空自动下单（专属魔术码 <code>202615</code> 绝不动你的手动仓）！</div></div>
           </div>
           <details class="tech-fold">
-            <summary>🔧 极客 / 手动命令行与 MQL5 EA 参数（普通小白双击小助手即可，不用看这里）</summary>
-            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">端口 <code>18675</code>，魔术码 <code>202615</code>；包含 Python 桥接 <code>quantpulse_mt5_bridge.py</code> 及可选 MQL5 EA <code>QuantPulse_MT5_Bridge.mq5</code>（放 <code>MQL5/Experts</code>）。</p>
+            <summary>🔧 极客 / 手动 Python 桥接与端口参数（免 Python 原生直连已默认启用）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">原生 Go 通道通过 <code>Common/Files</code>（<code>quantpulse_mt5_state.json</code> / <code>cmd.txt</code> / <code>reply.json</code>）直连 <code>QuantPulse_MT5_Bridge.mq5</code>；亦兼容传统 HTTP 端口 <code>18675</code> 与 <code>quantpulse_mt5_bridge.py</code>。</p>
             <div class="cmd-box">
               <button type="button" class="copy-btn">复制命令</button>
               <pre>pip install MetaTrader5 &amp;&amp; python quantpulse_mt5_bridge.py --port 18675 --token 你的口令</pre>
@@ -804,47 +724,29 @@
           </details>
         </div>
 
-        <!-- 5. MT4 -->
+        <!-- 4. MT4 -->
         <div class="acct-panel" data-panel="mt4">
           <div class="acct-head">
             <div class="acct-title">
-              <span>黄金 / 外汇真钱接入 · MetaTrader 4（零依赖，Win &amp; Mac 均支持）</span>
-              <span class="tag tag-blue">只需放进 1 个文件 + 看到笑脸 🙂</span>
+              <span>黄金 / 外汇真钱接入 · MetaTrader 4（纯 Go 原生直连 · 免装 Python！）</span>
+              <span class="tag tag-green">Win &amp; Mac 均支持 · 一键装插件</span>
               <span class="tag tag-blue mono">mt4</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">怎么确认自己是 MT4</div><div class="kv-val">看软件窗口最左上角标题写着 <code>MetaTrader 4</code></div></div>
-            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">MT4 能正常登录出报价即可，无需额外配置</div></div>
-            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">电脑打开 MT4 并登录真实/Demo 账户 + 解压小助手包</div></div>
-            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★★☆☆（约 5 分钟，按步骤拖一下就行）</div></div>
+            <div class="kv-item"><div class="kv-label">最大进化</div><div class="kv-val">✅ <strong>免装 Python、免开命令行窗口！</strong>软件自动把插件放进 MT4</div></div>
+            <div class="kv-item"><div class="kv-label">后缀自动识别</div><div class="kv-val">自动把 <code>XAUUSD</code> 匹配到 <code>XAUUSDm / XAUUSD.pro / GOLD</code></div></div>
+            <div class="kv-item"><div class="kv-label">隔离手动单</div><div class="kv-val">专属魔术码 <code>202612</code>，绝不误平你自己手动开的仓</div></div>
+            <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★★☆☆☆（约 2 分钟，看到右上角笑脸 🙂 即通）</div></div>
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>把接单文件放进 MT4 文件夹</strong>：解压「一键连接小助手 (.zip)」，打开 <code>mt4</code> 文件夹复制 <code>QuantPulse_MT4_Bridge.mq4</code> → 打开 MT4 点左上角<strong>「文件 → 打开数据文件夹」</strong> → 依次点进 <code>MQL4</code> → <code>Experts</code> → 把文件粘贴进去。</div></div>
-            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>点一下编译（让 MT4 认出它）</strong>：在 MT4 界面按键盘 <strong><code>F4</code></strong> 键打开编辑器（MetaEditor）→ 左侧展开 <code>Experts</code> 双击打开 <code>QuantPulse_MT4_Bridge.mq4</code> → 点顶部<strong>「编写 / Compile」</strong>（或直接按 <strong><code>F7</code></strong>）→ 看到最下方显示 <code>0 error(s)</code> 就可以关掉编辑器。</div></div>
-            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>拖到图表上，看到右上角「微笑小脸 🙂」</strong>：回到 MT4 按 <strong><code>Ctrl+N</code></strong> 打开左侧「导航器」→ 右键「EA交易」点<strong>「刷新」</strong> → 把 <code>QuantPulse_MT4_Bridge</code> 用鼠标<strong>拖到任意一个行情图表上</strong>（如黄金 <code>XAUUSD</code>）→ 在弹出窗口切到「常用」页勾选<strong>「允许实时自动交易」</strong>点确定 → 点亮 MT4 顶部<strong>「自动交易」</strong>绿灯 → <strong>确认图表右上角变成微笑的小脸 🙂！</strong></div></div>
-            <div class="v-step"><div class="v-num">4</div><div class="v-body"><strong>双击启动零依赖小助手</strong>：Windows 双击 <code>一键启动实盘桥接-Windows.bat</code> 选 <code>4</code>；苹果 Mac 双击 <code>一键启动MT4连接助手-macOS.command</code>（纯自带功能，无需安装任何库！保持窗口开着别关）。</div></div>
-            <div class="v-step"><div class="v-num">5</div><div class="v-body"><strong>回 QuantPulse 填格测通 + 切全托管</strong>：点右上角<strong>「接户与使用指南」</strong> → 选 <strong>MetaTrader 4</strong> → 照下表填好点<strong>「加密保存配置」→「立即测试连通」</strong> → 看到连通后可先试 <code>0.01</code> 手验证，再回总览把<strong>「执行通道」</strong>选成 <strong>MetaTrader 4</strong>！</div></div>
-          </div>
-          <div class="fill-box">
-            <div class="fill-box-title">📋 QuantPulse 软件右侧输入框「每一格填什么」对照表（MT4 真钱）</div>
-            <table class="fill-table">
-              <thead><tr><th>软件里的输入框名称</th><th>真钱实盘具体填什么</th><th>说明</th></tr></thead>
-              <tbody>
-                <tr><td><strong>运行模式</strong></td><td>选 <code>本地实盘桥接 (bridge)</code></td><td>MT4 默认就是 bridge</td></tr>
-                <tr><td><strong>接口地址 / 本地桥接 Endpoint</strong></td><td class="mono">http://127.0.0.1:18674</td><td>默认已填好，保持不变</td></tr>
-                <tr><td><strong>API Key / 本地桥接 Token</strong></td><td>填小助手里设的口令</td><td>没设口令就留空</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="callout callout-warn">
-            <strong>🔧 连不上 / 图表右上角是哭脸 🙁 怎么办？</strong><br/>
-            ① 看到哭脸 🙁：先检查 MT4 顶部「自动交易」是否亮绿灯，再双击右上角小脸在「常用」页勾选「允许实时自动交易」；<br/>
-            ② 提示未检测到 <code>quantpulse_mt4_state.json</code>：说明 EA 还没成功挂在图表上（请完成第 2、3 步直到小脸微笑且保持该图表窗口不要关闭）。魔术码 <code>202612</code> 自动隔离手动单。
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>在 QuantPulse 一键把插件装进 MT4</strong>：打开左侧 <strong>「接入真实账户 → 🥇 黄金/外汇 → 选 MT4」</strong> → 点 <strong>「⚡ 一键自动安装 MT4 插件并免 Python 直连」</strong>（软件自动把 <code>QuantPulse_MT4_Bridge.mq4</code> 放进你的 MT4 <code>MQL4/Experts</code> 并尝试静默编译）。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>在 MT4 拖上图表，确认右上角出现微笑小脸 🙂</strong>：按 <code>Ctrl+N</code> 右键「EA交易 → 刷新」→ 把 <code>QuantPulse_MT4_Bridge</code> 拖到任意图表 → 弹窗勾「允许实时自动交易」→ 点亮顶部绿色「自动交易」按钮。<em>（若没编译过可按 <code>F4</code> 打开双击按 <code>F7</code>。）</em></div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>回 QuantPulse 再点一下「⚡ 一键连接」</strong>：1 秒看到真实账户净值即彻底连通，无需运行任何额外程序！</div></div>
           </div>
           <details class="tech-fold">
-            <summary>🔧 极客 / 手动命令行参数（普通小白双击小助手即可，不用看这里）</summary>
-            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">端口 <code>18674</code>，魔术码 <code>202612</code>；纯 Python 3 标准库网关 <code>quantpulse_mt4_bridge.py</code> 自动读写 MT4 <code>Common/Files</code>（<code>quantpulse_mt4_cmd.json</code> / <code>reply.json</code> / <code>state.json</code>），兼容 Win 与 Mac Wine，也支持 <code>--common-dir</code> 手动指定。</p>
+            <summary>🔧 极客 / 手动命令行参数（原生免 Python 直连已默认生效）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">原生 Go 通道直读 <code>Common/Files</code>（<code>quantpulse_mt4_state.json</code> / <code>cmd.json</code> / <code>reply.json</code>）；亦保留零依赖 Python HTTP 网关 <code>quantpulse_mt4_bridge.py</code>（端口 <code>18674</code>）与 Mac <code>一键启动MT4连接助手-macOS.command</code>。</p>
             <div class="cmd-box">
               <button type="button" class="copy-btn">复制命令</button>
               <pre>python3 quantpulse_mt4_bridge.py --port 18674 --token 你的口令</pre>
@@ -852,132 +754,103 @@
           </details>
         </div>
 
-        <!-- 6. Crypto -->
+        <!-- 5. Crypto -->
         <div class="acct-panel" data-panel="crypto">
           <div class="acct-head">
             <div class="acct-title">
-              <span>比特币 / 加密货币真钱接入 · 币安 Binance &amp; 欧易 OKX</span>
+              <span>比特币 / 加密货币真钱接入 · 币安 Binance &amp; 欧易 OKX（自动找代理！）</span>
               <span class="tag tag-red">安全铁律：绝对不要勾「提币」</span>
               <span class="tag tag-blue mono">binance</span>
               <span class="tag tag-blue mono">okx</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">做 BTC / ETH / SOL / BNB 24 小时全自动波段的币圈用户</div></div>
-            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">国内通常需代理，填进软件「可选代理地址」即可（不影响 A 股！）</div></div>
-            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">币安或欧易账号 + 现货账户里放好 USDT</div></div>
-            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★☆☆☆（3 分钟复制粘贴，不用开小助手）</div></div>
+            <div class="kv-item"><div class="kv-label">不用自己找端口！</div><div class="kv-val">✅ 自动扫描本机 Clash / v2rayN / Surge 代理端口并自动配置</div></div>
+            <div class="kv-item"><div class="kv-label">不怕填错模拟/实盘！</div><div class="kv-val">✅ 自动清理多余空格、支持多行粘贴拆分、自动识别实盘或测试网</div></div>
+            <div class="kv-item"><div class="kv-label">一键解币安 IP 卡点</div><div class="kv-val">✅ 软件内置「📋 一键复制本机出口 IP」，直接粘进币安白名单！</div></div>
+            <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★★☆☆☆（2 分钟粘贴钥匙即可）</div></div>
           </div>
-
           <div class="callout callout-danger">
-            <strong>🛡️ 实盘两大必看铁律（新手千万别踩坑）：</strong><br/>
-            ① <strong>严禁勾选「提币 / 划转」</strong>：建 API 钥匙时只勾「读取 + 现货交易」，哪怕别人拿到钥匙也一分钱转不出你的账户！<br/>
-            ② <strong>测试网钥匙和真钱正式站钥匙不通用！</strong>如果你之前在测试网 (<code>testnet</code>) 练过手，正式切真钱必须去<strong>正式官网</strong>重新建一把真钱钥匙，并把软件里的运行模式改成 <strong>实盘生产交易 (Live)</strong>！
+            <strong>🛡️ 安全红线：</strong>在币安/欧易建 API Key 时，<strong>只勾选「读取 + 交易」，绝对不要勾选「提币 / 划转」</strong>！这样即使钥匙外泄，黑客也一分钱转不出你的交易所账户。
           </div>
-
           <div class="grid-2" style="margin-top:12px;">
             <div class="card" style="background:#f8fafc;">
-              <h3>币安 Binance 真钱 4 步（解决 IP 白名单卡点！）</h3>
+              <h3>币安 Binance（3 步极速连通）</h3>
               <ol class="step-list">
-                <li>登录<strong>币安正式官网</strong> → 点右上角头像 → 点<strong>「API 管理」→「创建 API」→「系统生成」</strong>（先练手可先用 <code>testnet.binance.vision</code> 免费测试网）。</li>
-                <li><strong>关键一步（解决无法勾选现货交易！）</strong>：币安规定必须绑定 IP 才能开交易权限！打开网页 <code>https://api.ipify.org</code> 复制页面显示的 IP 地址（<em>开着梯子查到的就是梯子出口 IP，建议选固定节点</em>）→ 在币安 API 页选<strong>「限制仅受信任的 IP 访问」</strong>粘进去点确认。</li>
-                <li>现在勾选<strong>「允许读取」+「允许现货及杠杆交易」</strong>（<strong>绝不勾「允许提现」</strong>）→ 点保存通过短信/邮箱验证 → <strong>立刻复制 <code>API Key</code> 和 <code>Secret Key</code></strong>（Secret 刷新页面就看不到了！）。</li>
-                <li>打开 QuantPulse 点右上角<strong>「接户与使用指南」</strong> → 选<strong>币安</strong> → 照下方表填好（选 <code>Live</code> 时软件会自动把地址切到 <code>https://api.binance.com</code>）→ 点<strong>「加密保存配置」→「立即测试连通」</strong>看到真钱 USDT 余额即成功！</li>
+                <li>先在 QuantPulse「接入真实账户 → ₿ 炒币」点 <strong>「📋 一键复制本机出口 IP」</strong>（软件自动连上你的代理并把 IP 复制到剪贴板）。</li>
+                <li>登录币安官网 → 头像 →「API 管理 → 创建 API → 系统生成」→ 在 IP 限制栏选「限制仅受信任 IP」粘贴刚复制的 IP → <strong>只勾「读取 + 现货交易」（禁勾提现）</strong> → 复制 <code>API Key</code> 和 <code>Secret Key</code>。</li>
+                <li>粘贴到 QuantPulse → 点 <strong>「⚡ 一键自动找代理 + 自动识别环境并连接」</strong>，软件自动匹配代理与 <code>live / testnet</code> 立即通！</li>
               </ol>
             </div>
             <div class="card" style="background:#f8fafc;">
-              <h3>欧易 OKX 真钱 4 步（注意填满 3 项！）</h3>
+              <h3>欧易 OKX（3 步极速连通）</h3>
               <ol class="step-list">
-                <li>登录<strong>欧易正式官网</strong> → 点右上角头像 → 点<strong>「API」→「申请 V5 API」</strong>（<em>注意：如果右上角还停留在「模拟交易」里建的是模拟盘钥匙，切真钱请先退回正常实盘模式再建！</em>）。</li>
-                <li>在「用途」选「API 交易」，自己设一个好记的<strong>口令 (Passphrase)</strong>（字母+数字组合，记下来后面要填！），建议同时绑定当前出口 IP 更安全。</li>
-                <li>权限页<strong>只勾选「读取」+「交易」</strong>，<strong>绝对不要勾选「提币」</strong> → 完成验证后马上复制 <strong>3 样东西</strong>：<code>API Key</code>、<code>Secret Key</code>、以及你刚设的 <code>Passphrase</code>。</li>
-                <li>打开 QuantPulse 点右上角<strong>「接户与使用指南」</strong> → 选<strong>欧易 OKX</strong> → 运行模式选<strong>实盘生产交易 (Live)</strong> → 依次粘入 3 样（国内需填代理）→ 点<strong>「加密保存配置」→「立即测试连通」</strong>看到真钱余额即成功！</li>
+                <li>登录欧易官网 → 头像 →「API → 申请 V5 API」（练手可先切右上角「模拟交易」再建模拟钥匙）。</li>
+                <li>自己设一个好记的 <strong>Passphrase 口令</strong>，权限<strong>只勾「读取 + 交易」，绝不勾「提币」</strong> → 复制 <code>API Key</code>、<code>Secret Key</code> 和 <code>Passphrase</code>。</li>
+                <li>粘贴到 QuantPulse → 点 <strong>「⚡ 一键自动找代理 + 自动识别环境并连接」</strong>，无需手填端口和地址，看到余额即成功！</li>
               </ol>
             </div>
           </div>
-
-          <div class="fill-box">
-            <div class="fill-box-title">📋 QuantPulse 软件右侧输入框「每一格填什么」对照表（币安 / 欧易真钱）</div>
-            <table class="fill-table">
-              <thead><tr><th>软件里的输入框名称</th><th>币安真钱填什么</th><th>欧易 OKX 真钱填什么</th></tr></thead>
-              <tbody>
-                <tr><td><strong>运行模式</strong></td><td>选 <code>实盘生产交易 (Live)</code>（练手选 testnet）</td><td>选 <code>实盘生产交易 (Live)</code>（模拟选 testnet）</td></tr>
-                <tr><td><strong>接口地址 / Endpoint</strong></td><td class="mono">https://api.binance.com（切 Live 自动填）</td><td class="mono">https://www.okx.com（默认已填好）</td></tr>
-                <tr><td><strong>可选代理地址</strong></td><td colspan="2">海外可留空；国内填你梯子本地 HTTP 端口：<strong>Clash</strong> 填 <code>http://127.0.0.1:7890</code>（或 <code>7897</code>），<strong>v2rayN</strong> 填 <code>http://127.0.0.1:10809</code>，<strong>Surge</strong> 填 <code>http://127.0.0.1:6152</code></td></tr>
-                <tr><td><strong>API Key</strong></td><td>粘贴币安正式站 API Key</td><td>粘贴欧易正式站 API Key</td></tr>
-                <tr><td><strong>API Secret</strong></td><td>粘贴币安正式站 Secret Key</td><td>粘贴欧易正式站 Secret Key</td></tr>
-                <tr><td><strong>OKX Passphrase</strong></td><td>（币安无此格）</td><td>粘贴你建 OKX API 时自己设的口令</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div class="callout callout-warn">
-            <strong>🔧 测速失败 3 秒自查：</strong>① <code>timeout / connection refused</code> → 检查梯子开了没、端口号是不是看准了 Clash 主页的「混合端口」；② <code>Invalid API-key / IP</code> → 检查是不是把测试网钥匙填进 Live 了，或者梯子切换了节点导致出口 IP 变了；③ OKX 报 <code>Invalid Passphrase</code> → 核对口令大小写。测通后先去「行情与实盘」试买 <code>10 USDT</code> 确认成交，再回总览把「执行通道」选成币安/欧易！
-          </div>
-
           <details class="tech-fold">
-            <summary>🔧 极客 / API 端点与签名细节（普通小白不用看，点此展开）</summary>
+            <summary>🔧 极客 / API 端点与签名细节（软件已自动处理，普通小白不用看）</summary>
             <p style="font-size:12.5px;color:var(--muted);margin:0;">
               <strong>binance</strong>：<code>testnet</code> → <code>https://testnet.binance.vision</code>，<code>live</code> → <code>https://api.binance.com</code>；HMAC-SHA256 + 自动 <code>/api/v3/time</code> 校偏彻底杜绝 <code>-1021</code> 报错。<br/>
-              <strong>okx</strong>：统一域名 <code>https://www.okx.com</code>，<code>testnet</code> 自动附加 <code>x-simulated-trading: 1</code> 请求头，V5 HMAC-SHA256 Base64 签名。两者均支持独立 <code>proxyUrl</code>。
+              <strong>okx</strong>：统一域名 <code>https://www.okx.com</code>，<code>testnet</code> 自动附加 <code>x-simulated-trading: 1</code> 请求头，V5 HMAC-SHA256 Base64 签名。两者独立代理绝不影响国内 A 股免翻墙。
             </p>
           </details>
         </div>
 
-        <!-- 7. Alpaca -->
+        <!-- 6. Alpaca -->
         <div class="acct-panel" data-panel="alpaca">
           <div class="acct-head">
             <div class="acct-title">
-              <span>美股真钱 &amp; 免费模拟盘接入 · Alpaca（美国持牌 · 零佣金 T+0）</span>
-              <span class="tag tag-green">Paper 模拟 &amp; Live 真钱自由切</span>
+              <span>美股真钱 &amp; 免费模拟盘 · Alpaca（自动找代理 + 自动认模拟/真钱）</span>
+              <span class="tag tag-green">邮箱注册送 10 万美元免费模拟户</span>
               <span class="tag tag-blue mono">alpaca</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">想全自动交易英伟达 NVDA、苹果 AAPL、特斯拉 TSLA、纳指 QQQ 的用户</div></div>
-            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">国内打开官网/连接口通常需代理，填进「可选代理地址」即可</div></div>
-            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">邮箱注册即送 10 万美元模拟户；真钱需提交护照审核并入金</div></div>
-            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★☆☆☆（3 分钟复制粘贴，不用开小助手）</div></div>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">全自动交易 NVDA / AAPL / TSLA / QQQ 等美股零佣金 T+0</div></div>
+            <div class="kv-item"><div class="kv-label">要不要手填地址/代理？</div><div class="kv-val">✅ <strong>不用！</strong>软件自动找本地代理并自动识别 Paper 模拟 / Live 真钱钥匙</div></div>
+            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">打开 <code>alpaca.markets</code> 免费注册即送 10 万美元模拟金（真钱需护照审核入金）</div></div>
+            <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★★☆☆☆（2 分钟粘贴钥匙即可）</div></div>
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>先用免费 10 万美元模拟盘跑顺</strong>：打开 <code>alpaca.markets</code> 邮箱注册登录 → 左侧选 <strong>Paper Trading</strong> → 右侧 <strong>API Keys</strong> 点 <strong>Generate New Key</strong> → 立刻复制 <strong>Key ID</strong>（<code>APCA-API-KEY-ID</code>）和 <strong>Secret Key</strong>。</div></div>
-            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>准备切真钱美股实盘时</strong>：在 Alpaca 左侧点 <strong>Live Account → Open Live Account</strong>，按页面提示提交身份证明（支持中国大陆护照与地址证明）审核并通过电汇等方式入金 → 审核通过后<strong>切到 Live Account 页面重新点 Generate New Key</strong>（<em>注意：Paper 钥匙和 Live 钥匙不通用！</em>）。</div></div>
-            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>在 QuantPulse 照下表填好并测通</strong>：点右上角<strong>「接户与使用指南」</strong> → 选 <strong>Alpaca</strong> → 切换运行模式时软件会自动帮你把地址改对（模拟 <code>paper</code> / 真钱 <code>live</code>）→ 粘入对应钥匙（国内需代理填本地端口如 <code>http://127.0.0.1:7890</code>）→ 点<strong>「加密保存配置」→「立即测试连通」</strong>！</div></div>
-            <div class="v-step"><div class="v-num">4</div><div class="v-body"><strong>首单试水 + 切真钱全托管</strong>：测通看到美元购买力后，先在左侧<strong>「行情与实盘」</strong>买 1 股（或碎股）确认 Alpaca 网页持仓同步，再回<strong>「一键智驾总览」</strong>把底部<strong>「执行通道」</strong>选成 <strong>美股 Alpaca</strong> 即可全自动托管！</div></div>
-          </div>
-          <div class="fill-box">
-            <div class="fill-box-title">📋 QuantPulse 软件右侧输入框「每一格填什么」对照表（Alpaca 模拟 / 真钱）</div>
-            <table class="fill-table">
-              <thead><tr><th>软件里的输入框名称</th><th>免费模拟盘 (Paper)</th><th>美股真钱实盘 (Live)</th></tr></thead>
-              <tbody>
-                <tr><td><strong>运行模式</strong></td><td>选 <code>托管仿真模拟盘 (Paper)</code></td><td>选 <code>实盘生产交易 (Live)</code></td></tr>
-                <tr><td><strong>接口地址 / Endpoint</strong></td><td class="mono">https://paper-api.alpaca.markets</td><td class="mono">https://api.alpaca.markets（切 Live 自动换）</td></tr>
-                <tr><td><strong>可选代理地址</strong></td><td colspan="2">海外留空；国内填本地代理（如 Clash <code>http://127.0.0.1:7890</code>）</td></tr>
-                <tr><td><strong>API Key</strong></td><td>粘贴 Paper 页生成的 Key ID</td><td>粘贴 Live 页重新生成的 Key ID</td></tr>
-                <tr><td><strong>API Secret</strong></td><td>粘贴 Paper 页生成的 Secret Key</td><td>粘贴 Live 页重新生成的 Secret Key</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="callout callout-warn">
-            <strong>🔧 测速失败 3 秒自查：</strong>① 报 <code>401 / forbidden</code> → 99% 是把 <code>Paper</code> 模拟钥匙填进了 <code>Live</code>（或反过来），请确认运行模式与生成钥匙的页面一致；② 连接超时 → 检查国内代理是否开启并填准了「可选代理地址」端口；③ 美股盘前/盘后不成交 → 请在美股常规交易时段（北京时间 21:30–04:00 / 冬令时 22:30–05:00）验证首单。
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>生成两串钥匙</strong>：登录 <code>alpaca.markets</code> → 练手选左侧 <strong>Paper Trading</strong>（真钱审核入金后切到 <strong>Live Account</strong>）→ 右侧点 <strong>Generate New Key</strong> 复制 <code>APCA-API-KEY-ID</code> 和 <code>Secret Key</code>。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>粘进 QuantPulse 点一下一键连接</strong>：打开软件左侧 <strong>「接入真实账户 → 🇺🇸 美股直连」</strong> → 粘入两串钥匙 → 点 <strong>「⚡ 一键自动找代理 + 自动识别环境并连接」</strong>，软件自动辨别这是模拟钥匙还是真钱钥匙并自动切对官方端点！</div></div>
           </div>
           <details class="tech-fold">
-            <summary>🔧 极客 / 官方端点参数（普通小白不用看，点此展开）</summary>
+            <summary>🔧 极客 / 官方端点参数（软件已自动切换）</summary>
             <p style="font-size:12.5px;color:var(--muted);margin:0;">
-              Paper 端点：<code>https://paper-api.alpaca.markets</code>；Live 端点：<code>https://api.alpaca.markets</code>；鉴权头：<code>APCA-API-KEY-ID</code> + Secret Key；支持独立 <code>proxyUrl</code>。
+              Paper 端点：<code>https://paper-api.alpaca.markets</code>；Live 端点：<code>https://api.alpaca.markets</code>；鉴权头：<code>APCA-API-KEY-ID</code> + Secret Key；支持自动探测本地代理。
             </p>
           </details>
+        </div>
+
+        <!-- 7. Paper -->
+        <div class="acct-panel" data-panel="paper">
+          <div class="acct-head">
+            <div class="acct-title">
+              <span>免费高仿真模拟盘（所有新手第一步 · 0 配置）</span>
+              <span class="tag tag-green">开箱即用 · 一分真钱不扣</span>
+              <span class="tag tag-blue mono">paper</span>
+            </div>
+          </div>
+          <div class="visual-steps">
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>不用填任何账号钥匙</strong>：软件启动默认已处于高仿真模拟盘，连接的是 100% 真实实时行情（自动按真实 A 股 T+1、手续费与印花税扣费）。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>练顺手后随时 30 秒切真钱</strong>：点软件左侧「接入真实账户」，按上述任意市场点一下按钮即可切换！</div></div>
+          </div>
         </div>
       </div>
 
       <!-- Universal pre-live safety checklist -->
       <div class="live-checklist">
-        <h3>✅ 正式用真钱跑全托管前，花 30 秒核对这 4 件事（稳赚不踩雷）</h3>
+        <h3>✅ 正式用真钱跑全托管前，花 20 秒核对这 4 件事</h3>
         <div class="check-grid">
-          <div class="check-item"><strong>1. 先设好硬止损红线：</strong>点软件左侧「安全护盾与更新」，把你能接受的「最大回撤熔断」和「单日最大亏损」设好，跌到红线软件自动停机锁单保护本金。</div>
-          <div class="check-item"><strong>2. 务必用小钱试完第 1 单：</strong>去左侧「行情与实盘」先点「风控预检」，再用最小单位（100 股 ETF / 10 USDT / 0.01 手 / 1 股）实测买入一次，确认券商或交易所 App 收到单子再开全托管。</div>
-          <div class="check-item"><strong>3. 交易时段别休眠、别关小助手：</strong>A 股工作日 9:30–15:00 电脑保持不休眠；用 A 股 / MT4 / MT5 小助手的不要关黑色窗口；用同花顺 <code>xiadan.exe</code> 不要最小化下单窗口。</div>
-          <div class="check-item"><strong>4. 记住急停按钮位置：</strong>无论任何页面，顶部右上角永远有红色<strong>「紧急一键全停」</strong>按钮，遇到黑天鹅或想临时接管，点一下 1 秒内冻结全部策略发单。</div>
+          <div class="check-item"><strong>1. 设好硬止损红线：</strong>左侧「安全护盾与更新」已设好你能接受的「最大回撤熔断」和「单日最大亏损」，触发自动停机锁单保护本金。</div>
+          <div class="check-item"><strong>2. 小钱试完第 1 单：</strong>去左侧「实时行情看盘」先点「风控预检」，再用最小单位（100 股 ETF / 10 USDT / 0.01 手 / 1 股）实测买入一次确认同步正常。</div>
+          <div class="check-item"><strong>3. 交易时段别休眠：</strong>A 股工作日 9:30–15:00 电脑保持不休眠；同花顺 <code>xiadan.exe</code> 图形下单勿最小化（QMT 后台与免客户端实盘同步不受影响）。</div>
+          <div class="check-item"><strong>4. 记住大红急停按钮：</strong>顶部右上角永远有红色<strong>「紧急一键全停」</strong>按钮，遇到极端黑天鹅 1 秒冻结全部策略发单。</div>
         </div>
       </div>
     </section>
@@ -1049,24 +922,24 @@
       </div>
       <div class="faq-grid">
         <details class="faq-item" open>
-          <summary>Q1：安装时 Windows 弹“未知发布者”或 Mac 弹“无法验证开发者”，是病毒吗？</summary>
-          <p><strong>不是病毒！</strong>QuantPulse 是开源免费软件，没有花几千元去买苹果/微软的商业签名证书，所以系统会默认提醒一下。Windows 点「更多信息 → 仍要运行」，Mac 双击压缩包里的 <code>Install-macOS.command</code> 即可安全放行；所有安装包下方都附有 SHA-256 指纹，源码也在 GitHub 公开可查。</p>
+          <summary>Q1：我用的是国投证券（原安信证券）/ 中小券商，或者只用苹果 Mac / 手机 App 炒股，也能接进来吗？</summary>
+          <p><strong>100% 可以，30 秒就搞定！</strong>打开软件左侧<strong>「接入真实账户 → 🇨🇳 A 股全券商」</strong>，点选<strong>★ 国投证券(原安信)</strong>（或直接输入任意券商名）：① Windows 电脑已登录国投/安信 QMT、智远一户通或同花顺（老版里选「安信证券」同账号通用）→ 点「⚡ 一键自动扫描并连接」，免装 Python、免弹黑框；② 只用手机 App 或苹果 Mac → 点右侧「⚡ 3秒启用免客户端实盘同步」，立刻建立独立 T+1 实盘账本并支持微信/钉钉/飞书/Bark 推送信号！</p>
         </details>
         <details class="faq-item" open>
-          <summary>Q2：我只有 1 万～5 万元，买不起一手茅台（15 万）怎么办？</summary>
+          <summary>Q2：安装时 Windows 弹“未知发布者”或 Mac 弹“无法验证开发者”，是病毒吗？</summary>
+          <p><strong>不是病毒！</strong>QuantPulse 是开源免费软件，没有花几千元去买苹果/微软的商业签名证书，所以系统会默认提醒一下。Windows 点「更多信息 → 仍要运行」，Mac 双击压缩包里的 <code>Install-macOS.command</code> 即可安全放行；所有安装包下方都附有 SHA-256 指纹，源码也在 GitHub 公开可查。</p>
+        </details>
+        <details class="faq-item">
+          <summary>Q3：我只有 1 万～5 万元，买不起一手茅台（15 万）怎么办？</summary>
           <p><strong>软件已经替你想好了！</strong>A 股规定至少买 100 股（1 手），如果检测到你填的金额买不起一手茅台，启动向导会自动提醒并帮你替换成几百块钱就能买一手的<strong>沪深 300 ETF（<code>sh510300</code>）</strong>，小资金照样能稳稳跑策略。</p>
         </details>
         <details class="faq-item">
-          <summary>Q3：我关掉电脑或者笔记本合盖休眠了，它还会继续帮我买卖吗？</summary>
+          <summary>Q4：我关掉电脑或者笔记本合盖休眠了，它还会继续帮我买卖吗？</summary>
           <p><strong>不会。</strong>为了保护你的账号钥匙绝对安全，软件 100% 装在你自己的电脑上运行，不依赖任何云端服务器。所以交易时段需要保持电脑开机不休眠（A 股只需工作日 9:30–15:00 开着；24 小时炒币/外汇可以装在家里闲置旧电脑或几十元一个月的云电脑上）。</p>
         </details>
         <details class="faq-item">
-          <summary>Q4：连了真钱账户，怎么防止它把钱亏光或瞎买乱卖？</summary>
+          <summary>Q5：连了真钱账户，怎么防止它把钱亏光或瞎买乱卖？</summary>
           <p>软件内置三道死锁：① <strong>绝不给提币权限</strong>，钱永远只能留在你的券商/交易所户头里；② <strong>本地硬风控防火墙</strong>：任何策略和 AI 发出的单子都要先过风控（A 股强制 T+1、100 股整手、偏离市价 ±5% 乌龙指拒单、跌到最大回撤上限自动熔断停机）；③ 顶部永远有一个大红色<strong>「紧急一键全停」</strong>按钮，点一下立刻全停。</p>
-        </details>
-        <details class="faq-item">
-          <summary>Q5：为什么我填了币安 / 欧易，点「测试连通」一直失败？</summary>
-          <p>99% 是这 3 个原因之一：① <strong>国内没填代理</strong>：在「可选代理地址」填上你科学上网软件的 HTTP 代理（常见 Clash 为 <code>http://127.0.0.1:7890</code>）；② <strong>选错了模式</strong>：在测试网建的钥匙必须选 <code>testnet</code>，正式站建的选 <code>live</code>；③ <strong>复制多了空格</strong>或欧易漏填了 <code>Passphrase</code> 口令。</p>
         </details>
         <details class="faq-item">
           <summary>Q6：以后更新软件，我存的钥匙和策略会丢吗？会不会越更新越占硬盘？</summary>

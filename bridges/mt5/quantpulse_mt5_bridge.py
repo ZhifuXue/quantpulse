@@ -15,6 +15,23 @@ except ImportError:
     mt5 = None
 
 
+def resolve_mt5_symbol(sym: str) -> str:
+    """Resolve broker-specific suffixes like XAUUSD -> XAUUSDm / XAUUSD.pro / GOLD."""
+    if mt5 is None:
+        return sym
+    if mt5.symbol_select(sym, True) and mt5.symbol_info_tick(sym) is not None:
+        return sym
+    upper = sym.upper()
+    all_syms = mt5.symbols_get() or []
+    for info in all_syms:
+        name = getattr(info, "name", "")
+        u = name.upper()
+        if u == upper or u.startswith(upper) or (upper == "XAUUSD" and (u.startswith("GOLD") or u.startswith("XAUUSD"))):
+            if mt5.symbol_select(name, True) and mt5.symbol_info_tick(name) is not None:
+                return name
+    return sym
+
+
 class MT5BridgeHandler(BaseHTTPRequestHandler):
     auth_token = ""
 
@@ -74,7 +91,7 @@ class MT5BridgeHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
         if self.path == "/order":
-            sym = payload["symbol"]
+            sym = resolve_mt5_symbol(payload["symbol"])
             side = payload["side"].upper()
             vol = round(float(payload["quantity"]), 2)
             tick = mt5.symbol_info_tick(sym)

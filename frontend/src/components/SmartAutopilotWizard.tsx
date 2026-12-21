@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import type {
   AccountSnapshot,
   BotInstance,
+  BrokerProfile,
   MultiBatchReport,
   RiskConfig,
   WatchlistItem,
@@ -10,10 +11,12 @@ import type {
 
 interface Props {
   watchlist: WatchlistItem[];
+  brokers?: BrokerProfile[];
   killSwitchActive: boolean;
   onLaunched: (bots: BotInstance[], risk: RiskConfig, account: AccountSnapshot, message: string) => void;
   onNotify: (msg: string) => void;
   onOpenSymbol: (sym: string) => void;
+  onOpenConnectWizard?: () => void;
 }
 
 interface MarketBundle {
@@ -107,10 +110,12 @@ const REGIME_SHORT: Record<string, string> = {
 
 export const SmartAutopilotWizard: React.FC<Props> = ({
   watchlist,
+  brokers = [],
   killSwitchActive,
   onLaunched,
   onNotify,
   onOpenSymbol,
+  onOpenConnectWizard,
 }) => {
   const [bundleId, setBundleId] = useState<string>('cn_flagship');
   const [singleMode, setSingleMode] = useState(false);
@@ -303,22 +308,52 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
             ))}
           </div>
 
-          <select
-            className="qp-select"
-            style={{ width: 175, height: 34 }}
-            value={brokerId}
-            aria-label="执行通道"
-            onChange={(e) => setBrokerId(e.target.value)}
-          >
-            <option value="paper">高仿真模拟盘 (默认)</option>
-            <option value="tencent">腾讯自选股 (免翻墙)</option>
-            <option value="ths">同花顺 / QMT (免翻墙)</option>
-            <option value="mt5">MetaTrader 5</option>
-            <option value="mt4">MetaTrader 4</option>
-            <option value="binance">币安 Binance</option>
-            <option value="okx">欧易 OKX</option>
-            <option value="alpaca">美股 Alpaca</option>
-          </select>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <select
+              className="qp-select"
+              style={{ width: 205, height: 34 }}
+              value={brokerId}
+              aria-label="执行通道"
+              onChange={(e) => setBrokerId(e.target.value)}
+            >
+              {(() => {
+                const labelFor = (id: string, fallback: string) => {
+                  const found = brokers.find((b) => b.id === id);
+                  const custom = found?.meta?.brokerLabel;
+                  if (custom) {
+                    return `${custom} (${found?.mode === 'live_sync' ? '实盘同步' : '已接通'})`;
+                  }
+                  if (found && found.mode !== 'paper' && found.connected) {
+                    return `${fallback} · 已接通`;
+                  }
+                  return fallback;
+                };
+                return (
+                  <>
+                    <option value="paper">高仿真模拟盘 (默认)</option>
+                    <option value="ths">{labelFor('ths', 'A股全券商 / 同花顺 (免翻墙)')}</option>
+                    <option value="tencent">{labelFor('tencent', '腾讯自选股 / QMT (免翻墙)')}</option>
+                    <option value="mt5">{labelFor('mt5', 'MetaTrader 5')}</option>
+                    <option value="mt4">{labelFor('mt4', 'MetaTrader 4')}</option>
+                    <option value="binance">{labelFor('binance', '币安 Binance')}</option>
+                    <option value="okx">{labelFor('okx', '欧易 OKX')}</option>
+                    <option value="alpaca">{labelFor('alpaca', '美股 Alpaca')}</option>
+                  </>
+                );
+              })()}
+            </select>
+            {onOpenConnectWizard && (
+              <button
+                type="button"
+                className="qp-btn qp-btn-sm"
+                style={{ height: 34, whiteSpace: 'nowrap' }}
+                onClick={onOpenConnectWizard}
+                title="30秒一键接入国投证券等全国100+券商、MT4/MT5、币安/欧易、美股账户"
+              >
+                ⚡ 30秒接真钱户
+              </button>
+            )}
+          </div>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

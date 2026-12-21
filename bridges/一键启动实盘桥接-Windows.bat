@@ -1,150 +1,131 @@
 @echo off
 chcp 65001 >nul
-title QuantPulse 脉动量化 — 一键实盘连接小助手 (Windows)
+title QuantPulse 脉动量化 — 全国券商/外汇一键实盘连接小助手 (Windows)
 color 0B
 setlocal EnableDelayedExpansion
 
 set "BASE_DIR=%~dp0"
 
 echo ================================================================
-echo     QuantPulse 脉动量化 — 小白一键实盘连接小助手 (Windows)
+echo   QuantPulse 脉动量化 — 小白一键实盘连接小助手 (Windows)
+echo   支持国投证券(原安信)/同花顺/全国100+券商 QMT 与 MT4/MT5
 echo ================================================================
 echo.
-echo   这个小助手只在您自己电脑里运行 (127.0.0.1)，绝不上传任何密码。
-echo   运行成功后，请保持这个窗口打开，回到 QuantPulse 点「测试连通」即可！
+echo   小提示：最新版 QuantPulse 软件内「接入真实账户」已支持
+echo   【一键自动扫描并后台直连】和【免客户端3秒实盘同步】，
+echo   大多数用户直接在软件里点一下就行，无需手动开本窗口！
 echo.
 
-REM 1. 检测 Python 3
-set "PY_CMD="
-where py >nul 2>&1 && (
-  py -3 --version >nul 2>&1 && set "PY_CMD=py -3"
+REM 1. 优先自动查找 QMT 自带 Python（内置 xtquant，免装任何包！）
+set "QMT_PY="
+for %%D in (C D E F) do (
+  for /d %%P in ("%%D:\*QMT*" "%%D:\*国投*" "%%D:\*安信*" "%%D:\*国金*" "%%D:\*华泰*" "%%D:\*银河*" "%%D:\*国信*" "%%D:\*中信*" "%%D:\*招商*" "%%D:\*海通*") do (
+    if exist "%%~P\bin.x64\python.exe" set "QMT_PY=%%~P\bin.x64\python.exe"
+  )
 )
-if not defined PY_CMD (
-  where python >nul 2>&1 && (
-    python --version >nul 2>&1 && set "PY_CMD=python"
+
+set "PY_CMD="
+if defined QMT_PY (
+  set "PY_CMD="%QMT_PY%""
+) else (
+  where py >nul 2>&1 && (
+    py -3 --version >nul 2>&1 && set "PY_CMD=py -3"
+  )
+  if not defined PY_CMD (
+    where python >nul 2>&1 && (
+      python --version >nul 2>&1 && set "PY_CMD=python"
+    )
   )
 )
 
 if not defined PY_CMD (
-  echo [提示] 检测到您的电脑还没有安装 Python 3（只需要装一次，1 分钟搞定）：
-  echo.
-  echo   1. 打开浏览器下载安装：https://www.python.org/downloads/
-  echo   2. 安装第一页底部，务必勾选 "Add python.exe to PATH"！
-  echo   3. 安装完成后，重新双击本文件即可。
+  echo [提示] 检测到您电脑尚未安装 Python 3，也未检测到券商 QMT 自带 Python：
+  echo   1. 若仅使用 MT4/MT5：在 QuantPulse 里直接点「一键自动安装插件并原生直连」即可，完全免 Python！
+  echo   2. 若需本助手：下载安装 https://www.python.org/downloads/ 并勾选 "Add python.exe to PATH"。
   echo.
   pause
   exit /b 1
 )
 
-echo [就绪] 已检测到 Python 环境：%PY_CMD%
+echo [就绪] 已自动匹配 Python 环境：%PY_CMD%
 echo.
 echo 请选择您要连接的真实交易软件（输入数字后按回车）：
 echo.
-echo   [1] A股 - 券商 miniQMT（华泰/国金/国信/银河等，最稳推荐，端口 18666）
-echo   [2] A股 - 同花顺独立下单 xiadan.exe（端口 18668）
-echo   [3] 黄金/外汇 - MetaTrader 5（最简单推荐，端口 18675）
-echo   [4] 黄金/外汇 - MetaTrader 4（无需装依赖，需先拖入 EA，端口 18674）
+echo   [1] A股 - 全自动扫描（自动识别国投证券/原安信/华泰/同花顺/QMT，推荐）
+echo   [2] A股 - 指定券商 miniQMT（支持国投证券/安信/国金/华泰等，自动加载内置 xtquant）
+echo   [3] A股 - 同花顺 / 通用券商客户端（xiadan.exe / 智远一户通 Tc.exe，端口 18668）
+echo   [4] 黄金/外汇 - MetaTrader 5（端口 18675）
+echo   [5] 黄金/外汇 - MetaTrader 4（零依赖，端口 18674）
 echo   [0] 退出
 echo.
-set /p "CHOICE=请输入数字 [1/2/3/4/0] 并按回车: "
+set /p "CHOICE=请输入数字 [1/2/3/4/5/0] 并按回车: "
 
-if "%CHOICE%"=="1" goto MODE_QMT
-if "%CHOICE%"=="2" goto MODE_THS
-if "%CHOICE%"=="3" goto MODE_MT5
-if "%CHOICE%"=="4" goto MODE_MT4
+if "%CHOICE%"=="1" goto MODE_AUTO
+if "%CHOICE%"=="2" goto MODE_QMT
+if "%CHOICE%"=="3" goto MODE_THS
+if "%CHOICE%"=="4" goto MODE_MT5
+if "%CHOICE%"=="5" goto MODE_MT4
 if "%CHOICE%"=="0" exit /b 0
-echo.
-echo 输入无效，请重新双击本文件并输入 1、2、3 或 4。
+echo 输入无效，请重新运行。
 pause
 exit /b 1
 
+:MODE_AUTO
+echo.
+echo --- [1] 全自动识别本机 A 股券商客户端（国投证券/安信/同花顺/QMT 通用） ---
+set /p "BROKER_NAME=请输入您的券商名称（如 国投证券，直接回车默认 通用A股券商）: "
+if "%BROKER_NAME%"=="" set "BROKER_NAME=通用A股券商"
+set /p "ACC_ID=如使用 QMT 请输入资金账号（用同花顺/智远一户通可直接回车留空）: "
+set /p "TOKEN_IN=请设置连接口令（也可直接回车留空）: "
+echo [启动中] 正在自动扫描本机客户端并启动本地服务 http://127.0.0.1:18668 ...
+if "%TOKEN_IN%"=="" (
+  %PY_CMD% "%BASE_DIR%ths\quantpulse_ths_qmt_bridge.py" --mode auto --port 18668 --broker-name "%BROKER_NAME%" --account-id "%ACC_ID%"
+) else (
+  %PY_CMD% "%BASE_DIR%ths\quantpulse_ths_qmt_bridge.py" --mode auto --port 18668 --broker-name "%BROKER_NAME%" --account-id "%ACC_ID%" --token "%TOKEN_IN%"
+)
+pause
+exit /b 0
+
 :MODE_QMT
 echo.
-echo --- [1] 连接券商 miniQMT（请先登录您的券商 QMT 极简交易端） ---
-echo 正在检查并自动安装必要组件 xtquant ...
-%PY_CMD% -m pip install --quiet xtquant
-set "QMT_PATH=C:\国金证券QMT交易端\userdata_mini"
-set /p "IN_QMT=请输入 QMT 的 userdata_mini 文件夹路径（直接回车使用默认 %QMT_PATH%）: "
-if not "%IN_QMT%"=="" set "QMT_PATH=%IN_QMT%"
-set /p "ACC_ID=请输入您的券商资金账号: "
-set /p "PORT_IN=请输入本地端口（连腾讯选 18666，连同花顺选 18668，直接回车默认 18666）: "
-if "%PORT_IN%"=="" set "PORT_IN=18666"
-set /p "TOKEN_IN=请设置一个连接口令（可随便填如 123456，也可直接回车留空）: "
-echo.
-echo [启动中] 正在连接 miniQMT，成功后请保持本窗口不要关闭！
-echo 回到 QuantPulse - 交易接口与AI - 模式选「bridge」- 填 http://127.0.0.1:%PORT_IN% 点「测试连通」即可。
-echo.
-if "%TOKEN_IN%"=="" (
-  %PY_CMD% "%BASE_DIR%ths\quantpulse_ths_qmt_bridge.py" --mode qmt --port %PORT_IN% --qmt-path "%QMT_PATH%" --account-id "%ACC_ID%"
-) else (
-  %PY_CMD% "%BASE_DIR%ths\quantpulse_ths_qmt_bridge.py" --mode qmt --port %PORT_IN% --qmt-path "%QMT_PATH%" --account-id "%ACC_ID%" --token "%TOKEN_IN%"
-)
-echo.
-echo [已停止] 如果报错，请检查 miniQMT 是否已登录、路径与资金账号是否正确。
+echo --- [2] 连接券商 miniQMT（国投/安信/国金/华泰等，自动加载 QMT 内置 xtquant） ---
+set /p "BROKER_NAME=请输入券商名称（如 国投证券，直接回车跳过）: "
+set /p "IN_QMT=请输入 QMT 目录或 userdata_mini 路径（直接回车自动扫描本机）: "
+set /p "ACC_ID=请输入您的券商资金账号（留空尝试自动识别）: "
+set /p "PORT_IN=请输入本地端口（连同花顺/全券商选 18668，连腾讯选 18666，默认 18668）: "
+if "%PORT_IN%"=="" set "PORT_IN=18668"
+set /p "TOKEN_IN=请设置连接口令（也可直接回车留空）: "
+echo [启动中] 正在连接 miniQMT，成功后保持本窗口别关，回 QuantPulse 点「立即测试连通」！
+%PY_CMD% "%BASE_DIR%ths\quantpulse_ths_qmt_bridge.py" --mode qmt --port %PORT_IN% --broker-name "%BROKER_NAME%" --qmt-path "%IN_QMT%" --account-id "%ACC_ID%" --token "%TOKEN_IN%"
 pause
 exit /b 0
 
 :MODE_THS
 echo.
-echo --- [2] 连接同花顺独立下单 xiadan.exe ---
-echo [重要提醒] 请先打开同花顺下单软件并登录券商，交易期间千万不要最小化下单窗口！
-echo 正在检查并自动安装必要组件 easytrader ...
-%PY_CMD% -m pip install --quiet easytrader
-set "XIADAN_PATH=C:\同花顺软件\同花顺\xiadan.exe"
-set /p "IN_XD=请输入 xiadan.exe 完整路径（直接回车使用默认 %XIADAN_PATH%）: "
-if not "%IN_XD%"=="" set "XIADAN_PATH=%IN_XD%"
-set /p "TOKEN_IN=请设置一个连接口令（也可直接回车留空）: "
-echo.
-echo [启动中] 正在连接同花顺下单客户端，成功后请保持本窗口不要关闭！
-echo 回到 QuantPulse - 交易接口与AI - 同花顺 - 模式选「bridge」- 填 http://127.0.0.1:18668 点「测试连通」。
-echo.
-if "%TOKEN_IN%"=="" (
-  %PY_CMD% "%BASE_DIR%ths\quantpulse_ths_qmt_bridge.py" --mode ths --port 18668 --xiadan-path "%XIADAN_PATH%"
-) else (
-  %PY_CMD% "%BASE_DIR%ths\quantpulse_ths_qmt_bridge.py" --mode ths --port 18668 --xiadan-path "%XIADAN_PATH%" --token "%TOKEN_IN%"
-)
-echo.
-echo [已停止] 如果报错，请确认同花顺独立下单软件已打开并完成登录。
+echo --- [3] 连接同花顺 / 通用券商独立下单（覆盖国投证券[老版安信]及全国 100+ 券商） ---
+echo [重要提醒] 请先打开同花顺 xiadan.exe 或券商独立下单软件并登录，交易期间不要最小化窗口！
+%PY_CMD% -m pip install --quiet easytrader 2>nul
+set /p "BROKER_NAME=请输入券商名称（如 国投证券，直接回车跳过）: "
+set /p "IN_XD=请输入 xiadan.exe 或 Tc.exe 路径（直接回车自动扫描本机）: "
+set /p "TOKEN_IN=请设置连接口令（也可直接回车留空）: "
+echo [启动中] 正在连接客户端 http://127.0.0.1:18668 ...
+%PY_CMD% "%BASE_DIR%ths\quantpulse_ths_qmt_bridge.py" --mode universal --port 18668 --broker-name "%BROKER_NAME%" --xiadan-path "%IN_XD%" --token "%TOKEN_IN%"
 pause
 exit /b 0
 
 :MODE_MT5
 echo.
-echo --- [3] 连接 MetaTrader 5（外汇 / 黄金） ---
-echo [重要提醒] 请先打开 MT5 电脑端并点亮顶部「算法交易 (Algo Trading)」绿色开关！
-echo 正在检查并自动安装官方组件 MetaTrader5 ...
+echo --- [4] 连接 MetaTrader 5（外汇 / 黄金 · 提示：软件内已支持免 Python 原生直连！） ---
 %PY_CMD% -m pip install --quiet MetaTrader5
-set /p "TOKEN_IN=请设置一个连接口令（也可直接回车留空）: "
-echo.
-echo [启动中] 正在连接 MT5，成功后请保持本窗口不要关闭！
-echo 回到 QuantPulse - 交易接口与AI - MetaTrader 5 - 确认地址 http://127.0.0.1:18675 点「测试连通」。
-echo.
-if "%TOKEN_IN%"=="" (
-  %PY_CMD% "%BASE_DIR%mt5\quantpulse_mt5_bridge.py" --port 18675
-) else (
-  %PY_CMD% "%BASE_DIR%mt5\quantpulse_mt5_bridge.py" --port 18675 --token "%TOKEN_IN%"
-)
-echo.
-echo [已停止] 如果报错，请确认 MT5 桌面端已经打开并登录了账户。
+set /p "TOKEN_IN=请设置连接口令（也可直接回车留空）: "
+%PY_CMD% "%BASE_DIR%mt5\quantpulse_mt5_bridge.py" --port 18675 --token "%TOKEN_IN%"
 pause
 exit /b 0
 
 :MODE_MT4
 echo.
-echo --- [4] 连接 MetaTrader 4（外汇 / 黄金 · 零依赖） ---
-echo [重要提醒] 请先将 mt4\QuantPulse_MT4_Bridge.mq4 放入 MT4 的 MQL4\Experts 并拖到图表上，
-echo            勾选「允许实时自动交易」并点亮顶部「自动交易」（图表右上角出现笑脸）。
-set /p "TOKEN_IN=请设置一个连接口令（也可直接回车留空）: "
-echo.
-echo [启动中] 正在启动 MT4 零依赖连接助手，成功后请保持本窗口不要关闭！
-echo 回到 QuantPulse - 交易接口与AI - MetaTrader 4 - 确认地址 http://127.0.0.1:18674 点「测试连通」。
-echo.
-if "%TOKEN_IN%"=="" (
-  %PY_CMD% "%BASE_DIR%mt4\quantpulse_mt4_bridge.py" --port 18674
-) else (
-  %PY_CMD% "%BASE_DIR%mt4\quantpulse_mt4_bridge.py" --port 18674 --token "%TOKEN_IN%"
-)
-echo.
-echo [已停止] 按任意键关闭窗口。
+echo --- [5] 连接 MetaTrader 4（提示：软件内已支持免 Python 原生直连！） ---
+set /p "TOKEN_IN=请设置连接口令（也可直接回车留空）: "
+%PY_CMD% "%BASE_DIR%mt4\quantpulse_mt4_bridge.py" --port 18674 --token "%TOKEN_IN%"
 pause
 exit /b 0

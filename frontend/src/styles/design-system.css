@@ -291,8 +291,13 @@ body,
 .qp-header-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
+  overflow: hidden;
+}
+
+.qp-header-left .qp-tag {
+  flex-shrink: 0;
 }
 
 .qp-page-title {
@@ -302,6 +307,8 @@ body,
   letter-spacing: -0.015em;
   color: var(--text-primary);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .qp-header-right {

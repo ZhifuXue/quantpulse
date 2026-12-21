@@ -4,7 +4,7 @@
 //|                                     https://github.com/ZhifuXue  |
 //+------------------------------------------------------------------+
 #property copyright "QuantPulse Open Source (MIT)"
-#property version   "1.00"
+#property version   "1.10"
 #property strict
 
 input string BridgePollFile   = "quantpulse_mt4_cmd.json";
@@ -14,10 +14,37 @@ input int    MagicNumber      = 202612;
 input int    MaxSlippagePts   = 25;
 input int    TimerMs          = 250;
 
+// Auto-resolve broker symbol suffixes such as XAUUSD -> XAUUSDm / XAUUSD.pro / GOLD
+string ResolveBrokerSymbol(string reqSym)
+{
+   if(MarketInfo(reqSym, MODE_BID) > 0) return reqSym;
+   string upperReq = reqSym;
+   StringToUpper(upperReq);
+
+   for(int pass = 0; pass < 2; pass++)
+   {
+      bool selectedOnly = (pass == 0);
+      int total = SymbolsTotal(selectedOnly);
+      for(int i = 0; i < total; i++)
+      {
+         string cand = SymbolName(i, selectedOnly);
+         string upperCand = cand;
+         StringToUpper(upperCand);
+         if(upperCand == upperReq || StringFind(upperCand, upperReq) == 0 ||
+            (upperReq == "XAUUSD" && (StringFind(upperCand, "GOLD") == 0 || StringFind(upperCand, "XAUUSD") == 0)))
+         {
+            SymbolSelect(cand, true);
+            if(MarketInfo(cand, MODE_BID) > 0) return cand;
+         }
+      }
+   }
+   return reqSym;
+}
+
 int OnInit()
 {
    EventSetMillisecondTimer(TimerMs);
-   Print("[QuantPulse MT4 Bridge] Initialized (Magic=", MagicNumber, "). Waiting for QuantPulse commands...");
+   Print("[QuantPulse MT4 Bridge] Initialized (Magic=", MagicNumber, "). Native Go & HTTP bridge ready...");
    WriteAccountState();
    return(INIT_SUCCEEDED);
 }
@@ -86,7 +113,7 @@ void ProcessPendingCommand()
    if(n < 3) return;
 
    string side = parts[0];
-   string sym  = parts[1];
+   string sym  = ResolveBrokerSymbol(parts[1]);
    double lots = NormalizeDouble(StrToDouble(parts[2]), 2);
    double sl   = (n > 3) ? StrToDouble(parts[3]) : 0.0;
    double tp   = (n > 4) ? StrToDouble(parts[4]) : 0.0;
@@ -99,9 +126,9 @@ void ProcessPendingCommand()
    if(rh != INVALID_HANDLE)
    {
       if(ticket > 0)
-         FileWriteString(rh, "{\"ok\":true,\"id\":\"" + IntegerToString(ticket) + "\",\"avgFillPrice\":" + DoubleToString(px, 5) + "}");
+         FileWriteString(rh, "{\"ok\":true,\"id\":\"" + IntegerToString(ticket) + "\",\"symbol\":\"" + sym + "\",\"avgFillPrice\":" + DoubleToString(px, 5) + "}");
       else
-         FileWriteString(rh, "{\"ok\":false,\"error\":\"MT4 OrderSend failed err=" + IntegerToString(GetLastError()) + "\"}");
+         FileWriteString(rh, "{\"ok\":false,\"error\":\"MT4 OrderSend failed (" + sym + ") err=" + IntegerToString(GetLastError()) + "\"}");
       FileClose(rh);
    }
 }
