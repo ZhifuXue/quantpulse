@@ -235,6 +235,17 @@ export default function App() {
               <span>版本 / 缓存</span>
               <span className="mono">v{data.updater.localVersion} · {data.updater.updateCacheBytes}B</span>
             </div>
+            <div className="qp-health-row" style={{ marginTop: 4 }}>
+              <span>使用与接户说明</span>
+              <a
+                href="https://zhifuxue.github.io/quantpulse/#quickstart"
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'none' }}
+              >
+                官网教程 ↗
+              </a>
+            </div>
           </div>
         </div>
       </aside>
@@ -268,6 +279,23 @@ export default function App() {
                 专业极客终端
               </button>
             </div>
+            <button
+              id="btn-quick-guide"
+              className="qp-btn qp-btn-sm"
+              onClick={async () => {
+                if (tab === 'brokers') {
+                  window.open('https://zhifuxue.github.io/quantpulse/#quickstart', '_blank', 'noopener,noreferrer');
+                  return;
+                }
+                if (uiMode !== 'pro') {
+                  await setUIMode('pro');
+                }
+                setTab('brokers');
+              }}
+              title="查看各市场实盘账户接入步骤与官方教程"
+            >
+              接户与使用指南
+            </button>
             <button
               id="btn-color-scheme"
               className="qp-btn qp-btn-sm"

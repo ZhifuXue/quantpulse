@@ -41,6 +41,13 @@ func loadEmbeddedBridges() map[string]server.BridgeFile {
 			Description: "MT4 官方 EA 桥接脚本：放入 MQL4/Experts 目录并开启自动交易，即可实现双向行情与全托管下单",
 			Content:     read("embedded_bridges/QuantPulse_MT4_Bridge.mq4"),
 		},
+		"mt4_python": {
+			ID:          "mt4_python",
+			Filename:    "quantpulse_mt4_bridge.py",
+			Platform:    "MetaTrader 4 Python Gateway (Win / Mac)",
+			Description: "MT4 零依赖本地 HTTP 网关 (127.0.0.1:18674)：自动桥接 QuantPulse_MT4_Bridge.mq4 读写 Common/Files",
+			Content:     read("embedded_bridges/quantpulse_mt4_bridge.py"),
+		},
 		"mt5_ea": {
 			ID:          "mt5_ea",
 			Filename:    "QuantPulse_MT5_Bridge.mq5",

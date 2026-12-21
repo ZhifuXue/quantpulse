@@ -68,17 +68,48 @@ for key, fname in pkg_specs.items():
         }
     packages[key] = entry
 
+build_iso = datetime.fromtimestamp(BUILD_TS, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+portal_base = "https://zhifuxue.github.io/quantpulse/"
+
+# Pull authoritative counts directly from Go backend via sync-portal-docs.py
+usage_counts = {"brokersSupported": 8, "bridgeFiles": 5, "strategiesCount": 8, "specialistsCount": 12, "aiProvidersCount": 12}
+try:
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sync_portal_docs", os.path.join(ROOT, "scripts", "sync-portal-docs.py"))
+    if spec and spec.loader:
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        facts = mod.parse_facts()
+        usage_counts = {
+            "brokersSupported": len(facts["brokers"]),
+            "bridgeFiles": len(facts["bridge_files"]),
+            "strategiesCount": facts["strategies_count"],
+            "specialistsCount": facts["specialists_count"],
+            "aiProvidersCount": len(facts["ai_providers"]),
+        }
+except Exception:
+    pass
+
 manifest = {
     "app": "QuantPulse",
     "version": VERSION,
     "buildTimestamp": BUILD_TS,
-    "buildTimeISO": datetime.fromtimestamp(BUILD_TS, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "buildTimeISO": build_iso,
     "commit": COMMIT,
-    "portalUrl": "https://zhifuxue.github.io/quantpulse/",
+    "portalUrl": portal_base,
     "githubUrl": "https://github.com/ZhifuXue/quantpulse",
     "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
     "preserveUserData": True,
-    "notes": "QuantPulse 脉动量化跨周期巅峰升级：新增第 12 原生专核【bear_phoenix 熊市浴火凤凰】（2.35σ / RSI3≤6.5 两阶段衰竭反转 + 熊市诱多拦截）与近新高 (<3.0% DD) House-Money 凸性浮盈加速；默认进取最高收益（风险 88）+ 极简双区一键托管界面（6 大市场组合与 10万/50万/100万筹码 + 熊市抗跌/逆势赚明细）。真数据验证：12 只 A 股 10 年前复权零除权跳空，symbol_apex_fusion 稳居 #1（均收 +60.30% / 均撤 -13.45% / 极端存活 97.9% / 12/12 盈利）；全球 28 标的 28/28 全实盘、0/28 超过 18% 回撤、均收升至 +68.24%、均撤降至 -11.64%、危机 Alpha +15.52%、BTCUSDT +165.06%、熊市批次盈利 29/77 (37.7%) 且亏损批次零增加。",
+    "usageGuide": {
+        "portalQuickstartUrl": f"{portal_base}#quickstart",
+        "portalAccountsUrl": f"{portal_base}#accounts",
+        "portalAiUrl": f"{portal_base}#ai-brain",
+        "portalOtaUrl": f"{portal_base}#ota-update",
+        "lastSyncedISO": build_iso,
+        **usage_counts,
+    },
+    "notes": "QuantPulse 脉动量化跨周期巅峰升级：新增第 12 原生专核【bear_phoenix 熊市浴火凤凰】（2.35σ / RSI3≤6.5 两阶段衰竭反转 + 熊市诱多拦截）与近新高 (<3.0% DD) House-Money 凸性浮盈加速；默认进取最高收益（风险 88）+ 极简双区一键托管界面（6 大市场组合与 10万/50万/100万筹码 + 熊市抗跌/逆势赚明细）；官网主页新增完整 3 分钟使用说明、8 大交易接口账户接入教程（含零依赖 MT4 Python 网关）、12 大 AI 模型表与零残留原地更新指南。真数据验证：12 只 A 股 10 年前复权零除权跳空，symbol_apex_fusion 稳居 #1（均收 +60.30% / 均撤 -13.45% / 极端存活 97.9% / 12/12 盈利）；全球 28 标的 28/28 全实盘、0/28 超过 18% 回撤、均收升至 +68.24%、均撤降至 -11.64%、危机 Alpha +15.52%、BTCUSDT +165.06%、熊市批次盈利 29/77 (37.7%) 且亏损批次零增加。",
     "packages": packages,
 }
 

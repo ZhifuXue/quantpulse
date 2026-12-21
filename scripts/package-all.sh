@@ -15,6 +15,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+echo "==> [QuantPulse v${VERSION}] Syncing & verifying portal/README usage & account guides..."
+QP_VERSION="$VERSION" python3 "$ROOT/scripts/sync-portal-docs.py"
+
 echo "==> [QuantPulse v${VERSION}] Building production frontend (Vite + TypeScript)..."
 (cd "$ROOT/frontend" && npm run build)
 
@@ -25,6 +28,7 @@ touch "$ROOT/backend/embedded_web/.gitkeep"
 
 mkdir -p "$ROOT/backend/embedded_bridges"
 cp "$ROOT/bridges/mt4/QuantPulse_MT4_Bridge.mq4" \
+   "$ROOT/bridges/mt4/quantpulse_mt4_bridge.py" \
    "$ROOT/bridges/mt5/QuantPulse_MT5_Bridge.mq5" \
    "$ROOT/bridges/mt5/quantpulse_mt5_bridge.py" \
    "$ROOT/bridges/ths/quantpulse_ths_qmt_bridge.py" \

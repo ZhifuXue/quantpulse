@@ -65,6 +65,13 @@ assert any(s["id"] == "tpl_aggressive_extreme_alpha" for s in boot["scripts"]), 
 assert len(boot["brokers"]) >= 8, "expected 8 brokers"
 assert boot["updater"]["updateCacheBytes"] == 0, "update cache must start at 0 B"
 
+st, br = req("/api/bridges")
+bridge_list = br.get("bridges", []) if isinstance(br, dict) else []
+bridge_names = [b.get("filename", "") for b in bridge_list]
+assert st == 200 and len(bridge_list) >= 5, f"expected >= 5 embedded bridges, got {len(bridge_list)}: {bridge_names}"
+assert "quantpulse_mt4_bridge.py" in bridge_names, f"missing quantpulse_mt4_bridge.py in /api/bridges: {bridge_names}"
+print(f"  [PASS] Embedded bridges verified ({len(bridge_list)} files): {', '.join(bridge_names)}")
+
 # Test Zero-VPN Tencent live connectivity probe
 st, t_res = req("/api/brokers/test", "POST", {"id": "tencent"})
 assert st == 200 and t_res["ok"], f"Tencent zero-VPN probe failed: {t_res}"
@@ -156,11 +163,12 @@ echo "==> [4/5] Cross-platform Go compile check (Windows x64/arm64 + macOS arm64
   CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -o /tmp/qp-check-mac64 . && \
   rm -f /tmp/qp-check-*)
 
-echo "==> [5/5] Verifying Git hygiene (zero committed binaries)..."
+echo "==> [5/5] Verifying Git hygiene (zero committed binaries) & portal/README usage docs..."
 if git -C "$ROOT" ls-files | grep -E '\.(exe|dmg|zip|tar\.gz)$'; then
   echo "ERROR: Binary artifacts detected in git index!"
   exit 1
 fi
+python3 "$ROOT/scripts/sync-portal-docs.py" --verify
 
 echo "=================================================================="
 echo "  ALL 5 REGRESSION GATES PASSED WITH ZERO BUGS!"

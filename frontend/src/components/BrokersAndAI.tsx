@@ -11,6 +11,69 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
+const BROKER_SETUP_GUIDES: Record<string, { badge: string; steps: string[]; cmd?: string }> = {
+  paper: {
+    badge: '零门槛首选',
+    steps: [
+      '无需填写任何密钥，开箱即享毫秒级真实行情撮合。',
+      '内置复式记账、A股 T+1/印花税与滑点仿真，支持一键重置仿真资金。',
+    ],
+  },
+  tencent: {
+    badge: '国内免翻墙',
+    steps: [
+      '行情已强制 Proxy: nil 国内直连（含新浪 qfq.js 10年前复权），模拟托管免配即用。',
+      '实盘可运行券商 miniQMT 桥接服务，下方模式选「bridge」填 http://127.0.0.1:18666 与 Token 后测速。',
+    ],
+    cmd: 'pip install xtquant && python quantpulse_ths_qmt_bridge.py --mode qmt --port 18666 --qmt-path "C:\\国金证券QMT交易端\\userdata_mini" --account-id 你的资金账号 --token 你的口令',
+  },
+  ths: {
+    badge: '国内免翻墙',
+    steps: [
+      '支持在行情终端一键导入同花顺 .blk / .ebk 自选股板块。',
+      '实盘推荐 --mode qmt，或用 --mode ths 对接 xiadan.exe，下方填 http://127.0.0.1:18668 并测试连通。',
+    ],
+    cmd: 'pip install easytrader && python quantpulse_ths_qmt_bridge.py --mode ths --port 18668 --xiadan-path "C:\\同花顺软件\\同花顺\\xiadan.exe" --token 你的口令',
+  },
+  mt5: {
+    badge: '外汇/黄金推荐',
+    steps: [
+      '打开 MT5 桌面端并点亮顶部「算法交易 (Algo Trading)」开关（魔术码 202615）。',
+      'Windows 安装 MetaTrader5 包后启动 Python HTTP 桥接；下方填 http://127.0.0.1:18675 测速。',
+    ],
+    cmd: 'pip install MetaTrader5 && python quantpulse_mt5_bridge.py --port 18675 --token 你的口令',
+  },
+  mt4: {
+    badge: 'EA + 零依赖网关',
+    steps: [
+      '将 QuantPulse_MT4_Bridge.mq4 放入 MQL4/Experts，拖入图表并勾选「允许实时自动交易」（魔术码 202612）。',
+      '运行零依赖 quantpulse_mt4_bridge.py 自动读写 Common/Files；下方填 http://127.0.0.1:18674 测速。',
+    ],
+    cmd: 'python3 quantpulse_mt4_bridge.py --port 18674 --token 你的口令',
+  },
+  binance: {
+    badge: '仅开读取+交易',
+    steps: [
+      '强烈建议先在「testnet」使用 https://testnet.binance.vision 验证；实盘使用 https://api.binance.com。',
+      '创建 API Key 时严禁开启「提币」权限；内建 /api/v3/time 自动校时防 -1021，代理仅影响海外通道。',
+    ],
+  },
+  okx: {
+    badge: 'V5 三要素',
+    steps: [
+      '切至「testnet」即自动附加 x-simulated-trading: 1 连接 OKX Demo 模拟盘；实盘用 https://www.okx.com。',
+      '填入 API Key、API Secret 与 Passphrase（仅开读取+交易权限，禁开提币），保存至本地加密保险库。',
+    ],
+  },
+  alpaca: {
+    badge: '美股 T+0 免佣',
+    steps: [
+      'Paper 模拟盘填 https://paper-api.alpaca.markets，Live 实盘填 https://api.alpaca.markets。',
+      '在 Alpaca 后台复制 APCA-API-KEY-ID（填入 API Key）与 Secret Key，保存后测速即可全托管。',
+    ],
+  },
+};
+
 export const BrokersAndAI: React.FC<Props> = ({
   brokers,
   aiConfig,
@@ -120,6 +183,7 @@ export const BrokersAndAI: React.FC<Props> = ({
   };
 
   const activeBrokerObj = brokers.find((b) => b.id === editingBroker);
+  const activeGuide = BROKER_SETUP_GUIDES[editingBroker] || BROKER_SETUP_GUIDES.paper;
   const activePreset = aiProviders.find((p) => p.id === aiForm.provider);
 
   return (
@@ -195,9 +259,70 @@ export const BrokersAndAI: React.FC<Props> = ({
                 <h3 className="qp-card-title">配置接口：{activeBrokerObj?.name}</h3>
                 <div className="qp-card-sub">所有 API Key / Secret 均使用本地 AES-256-GCM 加密存储，绝不上传云端</div>
               </div>
+              <a
+                href="https://zhifuxue.github.io/quantpulse/#accounts"
+                target="_blank"
+                rel="noreferrer"
+                className="qp-btn qp-btn-sm"
+                style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
+              >
+                查看完整图文主页教程 ↗
+              </a>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div
+                style={{
+                  background: 'var(--bg-canvas)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 9,
+                  padding: '10px 12px',
+                  fontSize: 12,
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
+                  <strong style={{ color: 'var(--text-primary)' }}>当前账户接入步骤</strong>
+                  <span className="qp-tag blue" style={{ fontSize: 10 }}>{activeGuide.badge}</span>
+                </div>
+                <ol style={{ margin: '0 0 0 16px', padding: 0, lineHeight: 1.55 }}>
+                  {activeGuide.steps.map((st, idx) => (
+                    <li key={idx}>{st}</li>
+                  ))}
+                </ol>
+                {activeGuide.cmd && (
+                  <div style={{ marginTop: 7, display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <code
+                      className="mono"
+                      style={{
+                        flex: 1,
+                        fontSize: 10.5,
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        background: 'var(--bg-subtle)',
+                        overflowX: 'auto',
+                        whiteSpace: 'nowrap',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      {activeGuide.cmd}
+                    </code>
+                    <button
+                      type="button"
+                      className="qp-btn qp-btn-sm"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(activeGuide.cmd || '').then(
+                          () => onNotify('已复制桥接启动命令'),
+                          () => onNotify('复制失败，请手动选中命令复制'),
+                        );
+                      }}
+                    >
+                      复制
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>运行模式</label>
                 <select className="qp-select" value={mode} onChange={(e) => setMode(e.target.value)}>

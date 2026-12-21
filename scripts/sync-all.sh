@@ -5,18 +5,93 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${QP_VERSION:-1.0.0}"
 DRIVE_FOLDER_ID="${QP_DRIVE_FOLDER_ID:-13uFeZvwZIYKsNkZW3O8yDGEvyWHZDpvS}"
+DOCS_ONLY=0
+if [ "${1:-}" = "--docs-only" ]; then
+  DOCS_ONLY=1
+  shift
+fi
 COMMIT_MSG="${1:-release: QuantPulse v${VERSION} Win/Mac native packages & portal}"
 DRIVE_MAP="$ROOT/dist/drive-file-ids.json"
 
 cd "$ROOT"
 
-echo "==> [1/5] Running 5-Stage Zero-Bug Regression Gate..."
-bash "$ROOT/scripts/run-regression-suite.sh"
+echo "==> [0] Syncing & verifying portal/README usage & account guides..."
+QP_VERSION="$VERSION" python3 "$ROOT/scripts/sync-portal-docs.py"
 
-echo "==> [2/5] Packaging Windows & macOS native installers..."
-BUILD_TS="$(date -u +%s)"
-export QP_VERSION="$VERSION" QP_BUILD_TS="$BUILD_TS" QP_DRIVE_FOLDER_ID="$DRIVE_FOLDER_ID"
-bash "$ROOT/scripts/package-all.sh"
+if [ "$DOCS_ONLY" = "1" ]; then
+  echo "==> [DOCS-ONLY] Refreshing manifest usageGuide metadata (preserving package checksums)..."
+  BUILD_TS="$(date -u +%s)"
+  COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo 'main')"
+  python3 - "$ROOT" "$VERSION" "$BUILD_TS" "$COMMIT" "$DRIVE_FOLDER_ID" <<'PY'
+import importlib.util, json, os, sys
+from datetime import datetime, timezone
+
+root, version, build_ts, commit, folder_id = sys.argv[1:6]
+build_ts_i = int(build_ts)
+build_iso = datetime.fromtimestamp(build_ts_i, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+portal_base = "https://zhifuxue.github.io/quantpulse/"
+
+spec = importlib.util.spec_from_file_location("sync_portal_docs", os.path.join(root, "scripts", "sync-portal-docs.py"))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+facts = mod.parse_facts()
+
+mf_path = os.path.join(root, "release-manifest.json")
+mf = json.load(open(mf_path, "r", encoding="utf-8"))
+mf["commit"] = commit
+mf["usageGuide"] = {
+    "portalQuickstartUrl": f"{portal_base}#quickstart",
+    "portalAccountsUrl": f"{portal_base}#accounts",
+    "portalAiUrl": f"{portal_base}#ai-brain",
+    "portalOtaUrl": f"{portal_base}#ota-update",
+    "lastSyncedISO": build_iso,
+    "brokersSupported": len(facts["brokers"]),
+    "bridgeFiles": len(facts["bridge_files"]),
+    "strategiesCount": facts["strategies_count"],
+    "specialistsCount": facts["specialists_count"],
+    "aiProvidersCount": len(facts["ai_providers"]),
+}
+for target in [
+    os.path.join(root, "release-manifest.json"),
+    os.path.join(root, "docs", "manifest.json"),
+    os.path.join(root, "dist", "release", "release-manifest.json"),
+]:
+    if target.startswith(os.path.join(root, "dist", "release")) and not os.path.isdir(os.path.dirname(target)):
+        continue
+    with open(target, "w", encoding="utf-8") as f:
+        json.dump(mf, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+print(f"  -> Updated manifests usageGuide metadata (lastSyncedISO={build_iso})")
+PY
+  echo "==> [DOCS-ONLY] Updating README.md & release-manifest.json in-place on Google Drive..."
+  python3 - "$ROOT" "$DRIVE_FOLDER_ID" "$DRIVE_MAP" <<'PY'
+import json, os, subprocess, sys
+root, folder_id, map_path = sys.argv[1:4]
+id_map = json.load(open(map_path, "r", encoding="utf-8")) if os.path.exists(map_path) else {}
+if not id_map:
+    raw = subprocess.check_output(["gdrive", "readonly", "ls", folder_id, "--json"], text=True)
+    items = json.loads(raw)
+    if isinstance(items, dict):
+        items = items.get("files", items.get("items", []))
+    id_map = {it["name"]: it["id"] for it in items if isinstance(it, dict) and it.get("name") and it.get("id")}
+for fname, fpath in [
+    ("README.md", os.path.join(root, "README.md")),
+    ("release-manifest.json", os.path.join(root, "release-manifest.json")),
+]:
+    fid = id_map.get(fname)
+    if not fid:
+        raise RuntimeError(f"Drive file ID not found for {fname}")
+    print(f"  -> Updating in-place on Drive: {fname} ({fid})")
+    subprocess.run(["gdrive", "mutate", "update", fid, fpath], check=True)
+PY
+else
+  echo "==> [1/5] Running 5-Stage Zero-Bug Regression Gate..."
+  bash "$ROOT/scripts/run-regression-suite.sh"
+
+  echo "==> [2/5] Packaging Windows & macOS native installers..."
+  BUILD_TS="$(date -u +%s)"
+  export QP_VERSION="$VERSION" QP_BUILD_TS="$BUILD_TS" QP_DRIVE_FOLDER_ID="$DRIVE_FOLDER_ID"
+  bash "$ROOT/scripts/package-all.sh"
 
 echo "==> [3/5] Syncing deliverables to dedicated Google Drive folder ($DRIVE_FOLDER_ID)..."
 mkdir -p "$ROOT/dist"
@@ -79,6 +154,7 @@ MANIFEST_FID="$(python3 -c "import json; d=json.load(open('$DRIVE_MAP')); print(
 if [ -n "$MANIFEST_FID" ]; then
   gdrive mutate update "$MANIFEST_FID" "$ROOT/dist/release/release-manifest.json"
 fi
+fi
 
 echo "==> [4/5] Committing & pushing clean source + GitHub Pages portal to GitHub..."
 git add .
@@ -135,10 +211,13 @@ body = "\n".join([
     f"### QuantPulse 脉动量化 v{version}（全市场原生桌面终端）",
     "",
     f"- **官方智能下载与原地热更新门户**：{mf.get('portalUrl', 'https://zhifuxue.github.io/quantpulse/')}",
+    f"- **使用说明（3分钟极简上手）**：https://zhifuxue.github.io/quantpulse/#quickstart",
+    f"- **全市场 8 大账户接入教程**：https://zhifuxue.github.io/quantpulse/#accounts",
+    f"- **12 大 AI 模型接入表**：https://zhifuxue.github.io/quantpulse/#ai-brain",
     f"- **Google 云盘同步镜像**：{mf.get('driveFolderUrl', '')}",
     "",
     "#### 核心亮点",
-    "- **免翻墙国内直连 + 全球双向接口**：腾讯自选股 / 同花顺 (`Proxy: nil` 国内直连 + 新浪精确 `qfq.js` 10 年前复权，2,400 根 A 股日线零跳空断层)、港股/外汇黄金 Yahoo 全周期容灾杜绝模拟回退、MT4 / MT5、币安 Binance、欧易 OKX、Alpaca 美股",
+    "- **免翻墙国内直连 + 全球双向接口**：腾讯自选股 / 同花顺 (`Proxy: nil` 国内直连 + 新浪精确 `qfq.js` 10 年前复权，2,400 根 A 股日线零跳空断层)、港股/外汇黄金 Yahoo 全周期容灾杜绝模拟回退、MT4（新增零依赖 `quantpulse_mt4_bridge.py` 网关） / MT5、币安 Binance、欧易 OKX、Alpaca 美股",
     "- **8 大原创反机构超额掠食与 12 专核跨周期基因融合王牌**：升级 **一品种一策 (`symbol_apex_fusion`)** 至 **12 大原生专核**（新增 `bear_phoenix` 熊市浴火凤凰 `2.35σ / RSI3≤6.5` 两阶段衰竭反转 + 诱多追高拦截）、浮盈金字塔加仓与近新高 `<3.0%` 回撤 **House-Money 凸性加速**；12 只 A 股 10 年联赛稳居 `#1`（均收 **`+60.30%`** / 均撤 `-13.45%` / 存活 `97.9%` / `12/12` 盈利），全球 28 标的均收 **`+68.24%`** / 均撤 **`-11.64%`** / 危机 Alpha **`+15.52%`** / `0/28` 超 18% 回撤（`BTCUSDT +165.06%`、`sz300750 +139.32%`、`sh600519 +125.46%`、`usNVDA +117.82%`），熊市批次（`<-5%`）逆势赚 `29/77`",
     "- **默认进取最高收益 + 极简双区一键智驾界面**：开箱即选 **`进取最高收益`（风险 `88`）** 与 **`A股最强蓝筹旗舰`（茅台 · 宁德 · 比亚迪，`50万` 快捷筹码）**，双区极简操作并直出 10 批次、熊市抗跌/逆势赚与 5 大极端窗口成绩单",
     "- **可选 12 大主流 AI 决策大脑**：DeepSeek、Qwen、GLM、Kimi、豆包（免翻墙）及 OpenAI、Claude、Gemini、Grok、OpenRouter、本地 Ollama",
