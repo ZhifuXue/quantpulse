@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b192e'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Arial,sans-serif' font-weight='800' font-size='26' fill='%2338bdf8'%3EQP%3C/text%3E%3C/svg%3E" />
-  <title>QuantPulse 脉动量化 — 使用说明、全市场账户接入教程与原生下载门户</title>
-  <meta name="description" content="QuantPulse 脉动量化官方使用说明、全市场账户接入教程与下载门户：免翻墙腾讯自选股/同花顺A股（新浪 qfq.js 10年精确前复权）、MT4/MT5外汇黄金（含零依赖 Python 网关）、币安/OKX加密与 Alpaca 美股全托管接入，12 大可选 AI 大脑与零残留原地无感热更新。" />
+  <title>QuantPulse 脉动量化 — 小白零门槛使用教程、各市场接户指南与原生下载</title>
+  <meta name="description" content="QuantPulse 脉动量化官方小白教程与下载页：不用写代码、A股免翻墙、自带免费模拟盘练手；手把手教你接入 A股（腾讯自选股/同花顺/券商QMT）、美股（Alpaca）、黄金外汇（MT5/MT4）与比特币加密（币安/欧易）以及可选 AI 大脑。" />
   <style>
     :root {
       --bg: #f6f8fb;
@@ -34,13 +34,13 @@
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
       background: var(--bg);
       color: var(--text);
-      line-height: 1.6;
+      line-height: 1.65;
       -webkit-font-smoothing: antialiased;
     }
     .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
     .container { max-width: 1140px; margin: 0 auto; padding: 0 24px; }
     header {
-      background: rgba(255,255,255,0.94);
+      background: rgba(255,255,255,0.95);
       backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
       position: sticky;
@@ -52,15 +52,15 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       padding: 8px 0;
       flex-wrap: wrap;
     }
-    .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--text); font-weight: 750; font-size: 15.5px; letter-spacing: -0.02em; white-space: nowrap; }
+    .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--text); font-weight: 760; font-size: 15.5px; letter-spacing: -0.02em; white-space: nowrap; }
     .brand-icon { width: 32px; height: 32px; border-radius: 9px; background: linear-gradient(135deg, #0b192e, #133566); display: grid; place-items: center; color: #38bdf8; font-weight: 800; font-size: 13px; flex-shrink: 0; }
-    .nav-links { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .nav-links { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
     .nav-anchor {
-      padding: 6px 11px;
+      padding: 6px 10px;
       border-radius: 8px;
       font-size: 13px;
       font-weight: 600;
@@ -91,18 +91,18 @@
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     .btn-primary:hover { background: var(--accent-dark); border-color: var(--accent-dark); }
     .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
-    .hero { padding: 44px 0 26px; text-align: center; }
+    .hero { padding: 40px 0 22px; text-align: center; }
     h1 {
       margin: 0 auto 12px;
-      max-width: 840px;
+      max-width: 820px;
       font-size: clamp(28px, 4vw, 42px);
-      line-height: 1.18;
+      line-height: 1.2;
       letter-spacing: -0.03em;
       font-weight: 800;
     }
-    .lead { max-width: 760px; margin: 0 auto 24px; font-size: 15.5px; color: var(--muted); }
+    .lead { max-width: 720px; margin: 0 auto 22px; font-size: 15.5px; color: var(--muted); }
     .cta-box {
-      max-width: 780px;
+      max-width: 800px;
       margin: 0 auto;
       background: var(--surface);
       border: 1px solid var(--border);
@@ -113,8 +113,8 @@
     .cta-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; text-align: left; }
     .sync-strip {
       max-width: 960px;
-      margin: 16px auto 0;
-      padding: 9px 14px;
+      margin: 14px auto 0;
+      padding: 8px 14px;
       border-radius: 10px;
       background: var(--surface);
       border: 1px solid var(--border);
@@ -123,7 +123,7 @@
       justify-content: center;
       gap: 10px;
       flex-wrap: wrap;
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--muted);
     }
     .tag { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 650; background: var(--subtle); color: var(--muted); white-space: nowrap; }
@@ -131,13 +131,14 @@
     .tag-blue { background: var(--accent-soft); color: var(--accent); }
     .tag-amber { background: var(--amber-soft); color: var(--amber); }
     .tag-red { background: var(--danger-soft); color: var(--danger); }
-    section { padding: 28px 0; scroll-margin-top: 74px; }
+    section { padding: 26px 0; scroll-margin-top: 74px; }
     .sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
     .sec-title { font-size: 22px; font-weight: 760; letter-spacing: -0.02em; margin: 0 0 4px; }
-    .sec-sub { font-size: 13.5px; color: var(--muted); margin: 0; }
+    .sec-sub { font-size: 13.8px; color: var(--muted); margin: 0; }
+    .grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 11px; margin-bottom: 16px; }
     .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -145,22 +146,70 @@
       padding: 18px 20px;
       box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
     }
-    .card h3 { margin: 0 0 7px; font-size: 15px; font-weight: 720; line-height: 1.35; }
-    .card p { margin: 0; font-size: 13px; color: var(--muted); }
+    .card h3 { margin: 0 0 7px; font-size: 15.2px; font-weight: 740; line-height: 1.35; }
+    .card p { margin: 0; font-size: 13.2px; color: var(--muted); }
+    .promise-card {
+      background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+      border: 1px solid #dbe7ff;
+    }
     .step-badge {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 26px;
-      height: 26px;
-      border-radius: 8px;
+      padding: 3px 10px;
+      border-radius: 99px;
       background: var(--accent-soft);
       color: var(--accent);
-      font-weight: 800;
-      font-size: 12.5px;
+      font-weight: 760;
+      font-size: 12px;
       margin-bottom: 10px;
     }
-    .step-list { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: #334155; }
+    /* Market picker cards */
+    .market-pick {
+      text-align: left;
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 13px;
+      padding: 13px 14px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-family: inherit;
+    }
+    .market-pick:hover { border-color: #93b4ff; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(29, 91, 255, 0.08); }
+    .market-pick.active { border-color: var(--accent); background: var(--accent-soft); }
+    .market-pick-title { font-size: 14px; font-weight: 760; color: var(--text); }
+    .market-pick-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
+    /* Beginner step blocks */
+    .visual-steps { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .v-step {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px 14px;
+    }
+    .v-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 800;
+      font-size: 13px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .v-body { flex: 1; font-size: 13.5px; color: #1e293b; }
+    .v-body strong { color: var(--text); }
+    .v-body code { background: #e2e8f0; padding: 1px 6px; border-radius: 5px; font-size: 12px; color: #0f172a; }
+    .step-list { margin: 8px 0 0; padding-left: 18px; font-size: 13.2px; color: #334155; }
     .step-list li { margin-bottom: 6px; }
     .step-list code { background: var(--subtle); padding: 1px 5px; border-radius: 5px; font-size: 12px; color: #0f172a; }
     /* Account tabs */
@@ -175,21 +224,21 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 12px 14px;
+      gap: 8px;
+      padding: 11px 14px;
       background: #f8fafc;
       border-bottom: 1px solid var(--border);
       flex-wrap: wrap;
     }
-    .acct-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .acct-tabs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
     .acct-tab {
       padding: 6px 10px;
       border-radius: 8px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--muted);
-      font-size: 12.2px;
-      font-weight: 650;
+      font-size: 12.4px;
+      font-weight: 660;
       cursor: pointer;
       white-space: nowrap;
       transition: all 0.14s ease;
@@ -200,20 +249,52 @@
     .acct-panel:last-child { border-bottom: none; }
     .acct-panel.active { display: block; }
     .acct-shell.show-all .acct-panel { display: block; }
-    .acct-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-    .acct-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16.5px; font-weight: 760; }
+    .acct-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+    .acct-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 17px; font-weight: 780; }
     .acct-kv { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0 14px; }
-    .kv-item { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; }
-    .kv-label { font-size: 11px; color: var(--muted); font-weight: 600; margin-bottom: 2px; }
-    .kv-val { font-size: 12.2px; font-weight: 680; color: var(--text); overflow-wrap: break-word; }
+    .kv-item { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .kv-label { font-size: 11.5px; color: var(--muted); font-weight: 620; margin-bottom: 3px; }
+    .kv-val { font-size: 12.8px; font-weight: 700; color: var(--text); overflow-wrap: break-word; line-height: 1.4; }
+    .callout {
+      margin-top: 12px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: #334155;
+    }
+    .callout-warn { background: var(--amber-soft); border-color: #fde68a; color: #78350f; }
+    .callout-safe { background: var(--emerald-soft); border-color: #a7f3d0; color: #065f46; }
+    .callout-danger { background: var(--danger-soft); border-color: #fecaca; color: #991b1b; }
+    /* Collapsible technical details (hidden by default so beginners aren't intimidated!) */
+    details.tech-fold {
+      margin-top: 12px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+      background: #fbfdff;
+      padding: 9px 13px;
+    }
+    details.tech-fold summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--muted);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    details.tech-fold summary::-webkit-details-marker { display: none; }
+    details.tech-fold[open] summary { color: var(--accent); margin-bottom: 10px; }
     .cmd-box {
       position: relative;
-      margin-top: 12px;
+      margin-top: 8px;
       background: var(--code-bg);
       color: var(--code-fg);
-      border-radius: 11px;
-      padding: 13px 14px;
-      padding-right: 92px;
+      border-radius: 10px;
+      padding: 12px 14px;
+      padding-right: 90px;
       overflow-x: auto;
       font-size: 12px;
       line-height: 1.55;
@@ -222,10 +303,10 @@
     .cmd-box pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
     .copy-btn {
       position: absolute;
-      top: 9px;
-      right: 9px;
-      background: rgba(255,255,255,0.12);
-      border: 1px solid rgba(255,255,255,0.2);
+      top: 8px;
+      right: 8px;
+      background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.22);
       color: #f8fafc;
       font-size: 11.5px;
       font-weight: 600;
@@ -233,31 +314,41 @@
       border-radius: 6px;
       cursor: pointer;
     }
-    .copy-btn:hover { background: rgba(255,255,255,0.22); }
-    .callout {
-      margin-top: 12px;
-      padding: 10px 13px;
-      border-radius: 10px;
-      font-size: 12.5px;
+    .copy-btn:hover { background: rgba(255,255,255,0.24); }
+    /* FAQ accordion */
+    .faq-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    details.faq-item {
+      background: var(--surface);
       border: 1px solid var(--border);
-      background: #f8fafc;
-      color: #334155;
+      border-radius: 12px;
+      padding: 14px 16px;
     }
-    .callout-warn { background: var(--amber-soft); border-color: #fde68a; color: #78350f; }
-    .callout-safe { background: var(--emerald-soft); border-color: #a7f3d0; color: #065f46; }
+    details.faq-item summary {
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 720;
+      color: var(--text);
+      line-height: 1.45;
+    }
+    details.faq-item p {
+      margin: 9px 0 0;
+      font-size: 13.2px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
     table { width: 100%; border-collapse: collapse; font-size: 12.8px; background: var(--surface); border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
     th, td { padding: 10px 13px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
-    th { background: #f8fafc; font-size: 11.8px; color: var(--muted); font-weight: 680; white-space: nowrap; }
+    th { background: #f8fafc; font-size: 12px; color: var(--muted); font-weight: 680; white-space: nowrap; }
     tr:last-child td { border-bottom: none; }
-    .inline-code { background: var(--subtle); padding: 1px 6px; border-radius: 5px; font-size: 12px; }
-    footer { padding: 32px 0 44px; color: var(--muted); font-size: 12.8px; border-top: 1px solid var(--border); margin-top: 30px; text-align: center; }
-    @media (max-width: 1024px) {
+    footer { padding: 30px 0 42px; color: var(--muted); font-size: 12.8px; border-top: 1px solid var(--border); margin-top: 28px; text-align: center; }
+    @media (max-width: 1040px) {
+      .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .acct-kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 820px) {
-      .grid-4, .grid-3, .grid-2, .acct-kv { grid-template-columns: 1fr; }
-      .cmd-box { padding-right: 14px; padding-top: 40px; }
+      .grid-5, .grid-4, .grid-3, .grid-2, .acct-kv, .faq-grid { grid-template-columns: 1fr; }
+      .cmd-box { padding-right: 14px; padding-top: 38px; }
     }
   </style>
 </head>
@@ -269,9 +360,10 @@
         <span>QuantPulse 脉动量化</span>
       </a>
       <nav class="nav-links" aria-label="主导航">
-        <a class="nav-anchor" href="#quickstart">快速上手</a>
-        <a class="nav-anchor" href="#accounts">账户接入教程</a>
-        <a class="nav-anchor" href="#ai-brain">AI大脑</a>
+        <a class="nav-anchor" href="#quickstart">小白3分钟上手</a>
+        <a class="nav-anchor" href="#accounts">按市场接账户</a>
+        <a class="nav-anchor" href="#ai-brain">AI大脑(可选)</a>
+        <a class="nav-anchor" href="#faq">小白问答</a>
         <a class="nav-anchor" href="#downloads">安装包下载</a>
         <a class="nav-anchor" href="#ota-update">原地更新</a>
         <a class="btn btn-sm" href="https://github.com/ZhifuXue/quantpulse" target="_blank" rel="noreferrer">GitHub</a>
@@ -282,9 +374,9 @@
 
   <main class="container">
     <div class="hero">
-      <h1>全市场本地量化交易终端<br/>使用说明 · 账户接入 · 原生下载</h1>
+      <h1>会点鼠标就能用的本地量化软件<br/>A股 · 美股 · 黄金外汇 · 炒币全自动托管</h1>
       <p class="lead">
-        纯 Go 高频核心 + 60fps Canvas K 线引擎，单文件轻量级 Windows / macOS 原生桌面端。A 股腾讯自选股 / 同花顺国内免翻墙直连并叠加新浪精确 <span class="mono">qfq.js</span> 10 年前复权，同时覆盖美股、MT4 / MT5 外汇黄金与币安 / OKX 加密双向实盘，内置 8 大原创与 12 专核跨周期巅峰融合王牌（默认进取最高收益）、12 大可选 AI 大脑与零残留原地无感热更新。
+        <strong>不用懂代码、不用装复杂环境、A 股国内免翻墙直接用。</strong>下载打开后自带免费模拟金，点一下按钮就能用真实行情先练手赚钱；满意后再照着下方各市场小白步骤，3 分钟接上你的真实账户。
       </p>
 
       <div class="cta-box">
@@ -292,17 +384,17 @@
           <div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
               <span class="tag tag-blue mono" id="ver-badge">v1.0.0</span>
-              <span class="tag tag-green">零残留原地热更新</span>
-              <span class="tag" id="detected-os">正在识别您的操作系统...</span>
+              <span class="tag tag-green">零门槛 · 自带免费模拟盘</span>
+              <span class="tag" id="detected-os">正在识别您的电脑系统...</span>
             </div>
-            <div style="font-weight:700; font-size:15.5px;" id="primary-title">推荐下载：Windows / macOS 原生安装包</div>
+            <div style="font-weight:740; font-size:15.5px;" id="primary-title">推荐下载：Windows / macOS 原生安装包</div>
             <div style="font-size:12.5px; color:var(--muted); margin-top:3px;" id="primary-meta">
-              100% 本地运行 · AES-256-GCM 加密保险库 · 更新后自动清除旧包与缓存
+              100% 装在你自己电脑里运行 · 账号钥匙加密存在本机 · 升级自动清理旧包零膨胀
             </div>
           </div>
           <div style="display:flex; gap:9px; flex-wrap:wrap;">
             <a id="primary-dl" class="btn btn-primary" href="#downloads" style="padding:10px 18px; font-size:14px;">立即下载安装包</a>
-            <a class="btn" href="#accounts" style="padding:10px 16px; font-size:14px;">看账户接入教程</a>
+            <a class="btn" href="#accounts" style="padding:10px 16px; font-size:14px;">怎么接我的账户 ↓</a>
             <a id="primary-mirror" class="btn" href="https://drive.google.com/drive/folders/13uFeZvwZIYKsNkZW3O8yDGEvyWHZDpvS" target="_blank" rel="noreferrer">云盘镜像</a>
           </div>
         </div>
@@ -317,347 +409,494 @@
       <!-- QP-DOC-STAMP-END -->
     </div>
 
+    <!-- 3-sentence reassurance for total beginners -->
+    <section style="padding-top:6px;">
+      <div class="grid-3">
+        <div class="card promise-card">
+          <h3>① 完全不会？先用自带免费模拟金！</h3>
+          <p>装好打开就能直接跑，软件送你虚拟资金，连的是<strong>真实实时行情</strong>，先看它自动买卖赚不赚钱，<strong>一分真钱都不会扣</strong>，零心理压力。</p>
+        </div>
+        <div class="card promise-card">
+          <h3>② 接真钱账户，其实就分这两种</h3>
+          <p><strong>炒币（币安/欧易）和美股（Alpaca）</strong>：去网站复制两串钥匙粘贴进来就行；<strong>A 股（同花顺/QMT）和外汇黄金（MT5/MT4）</strong>：开着炒股/MT软件，双击我们送的小助手连上就行。</p>
+        </div>
+        <div class="card promise-card">
+          <h3>③ 密码不上传，随时大红按钮急停</h3>
+          <p>所有钥匙只加密保存在你自己电脑里；万一行情不对劲，点软件右上角大红色<strong>「紧急一键全停」</strong>，1 秒钟停掉全部买卖，把主动权牢牢攥在手里。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quickstart -->
     <section id="quickstart">
       <div class="sec-head">
         <div>
-          <h2 class="sec-title">使用说明 · 3 分钟极简上手</h2>
-          <p class="sec-sub">开箱默认「新手极简智驾 + 进取最高收益（风险 88）」，不用配环境、不写代码即可全自动寻优与托管</p>
+          <h2 class="sec-title">小白 3 分钟上手：从下载到自动交易</h2>
+          <p class="sec-sub">什么参数都不用调！照着下面 4 步点鼠标，3 分钟内就能看到机器人自动跑起来</p>
         </div>
-        <a class="btn btn-sm" href="#downloads">直达安装包 ↓</a>
+        <a class="btn btn-sm" href="#downloads">直接去下载安装包 ↓</a>
       </div>
       <div class="grid-4">
         <div class="card">
-          <div class="step-badge">1</div>
-          <h3>下载与零依赖启动</h3>
+          <div class="step-badge">第 1 步 · 安装打开</div>
+          <h3>下载安装，弹窗拦住别慌</h3>
           <ul class="step-list">
-            <li><strong>Windows</strong>：推荐 <code>Setup.exe</code> 安装向导（支持静默覆盖热更新），或免安装 <code>Portable.exe</code> 单文件即开即用。</li>
-            <li><strong>macOS</strong>：打开 <code>Universal.dmg</code> 拖入应用程序；若提示未验证开发者，双击内置 <code>Install-macOS.command</code> 自动解除隔离并完成 ad-hoc 签名。</li>
-            <li><strong>Linux</strong>：解压 <code>.tar.gz</code> 运行 <code>./quantpulse</code> 即可。数据统一存放在 <code>~/.quantpulse</code> / <code>%USERPROFILE%\.quantpulse</code>。</li>
+            <li><strong>Windows</strong>：下 <code>Setup.exe</code> 一路点「下一步」。若弹出蓝色「Windows 已保护你的电脑」，点<strong>「更多信息 → 仍要运行」</strong>（开源免费软件未购买商业签名，绝非病毒）。</li>
+            <li><strong>苹果 Mac</strong>：下 <code>Universal.dmg</code> 拖进「应用程序」。若提示「无法验证开发者」，双击安装包里的 <code>Install-macOS.command</code> 按回车自动放行。</li>
+            <li><strong>Linux</strong>：解压 <code>.tar.gz</code> 运行 <code>./quantpulse</code>。</li>
           </ul>
         </div>
         <div class="card">
-          <div class="step-badge">2</div>
-          <h3>新手极简智驾（默认进取）</h3>
+          <div class="step-badge">第 2 步 · 模拟练手</div>
+          <h3>直接点启动，看它自动跑</h3>
           <ul class="step-list">
-            <li>启动即默认 <strong>新手极简智驾</strong> + <strong>进取最高收益（风险 88）</strong> + <strong>A股最强蓝筹旗舰</strong>（<code>sh600519 · sz300750 · sz002594</code>）。</li>
-            <li>点选 <code>10万 / 50万 / 100万</code> 快捷筹码，若小资金买不起一手茅台（约 15 万），软件自动提示/替换为低门槛蓝筹 <code>sh510300</code>。</li>
-            <li>点击「一键寻优并启动全托管」，自动跑完 <strong>10 批次零重叠盲测 + 5 大极端窗口压测</strong>，直接展示熊市抗跌与逆势盈利批次。</li>
+            <li>打开软件后<strong>什么都不用改</strong>！默认已经帮你选好了最省心的「新手极简智驾」+ 收益最高的「进取模式」+ A股龙头组合（茅台、宁德、比亚迪）。</li>
+            <li>点选一下模拟本金（10万 / 50万 / 100万），点蓝色大按钮<strong>「一键寻优并启动全托管」</strong>。</li>
+            <li><strong>小资金贴心保护</strong>：如果你只填 1 万～5 万买不起一手茅台，软件会自动帮你换成几百元一手的<strong>沪深300 ETF (<code>sh510300</code>)</strong>！</li>
           </ul>
         </div>
         <div class="card">
-          <div class="step-badge">3</div>
-          <h3>专业终端与脚本工坊</h3>
+          <div class="step-badge">第 3 步 · 看懂成绩单</div>
+          <h3>满意后再接自己的真钱户</h3>
           <ul class="step-list">
-            <li>顶部一键切换 <strong>专业极客终端</strong>，查看 60fps K 线、L5 盘口、交易接口、策略榜单与实盘审计日志。</li>
-            <li>内置 8 套原创策略（含 <strong>12 专核跨周期基因融合王牌</strong> <code>symbol_apex_fusion</code>），默认按品种微观结构自动匹配周期（A 股 1d/60m、外汇 1h/1d、加密 4h/1h）。</li>
-            <li>脚本工坊支持 <strong>一品种一策 JS 专属生成器</strong> 与 Python 模板，纯 Go 沙箱 <code>120ms</code> 防死循环熔断、<code>220</code> 根因果滑窗零未来函数。</li>
+            <li>启动前软件会自动拿过去 10 年真实行情分 10 段 + 5 次大暴跌给策略「考试」，成绩单直接告诉你<strong>总共赚多少、最惨跌多少、熊市能不能逆势赚</strong>。</li>
+            <li>在模拟盘观察几天觉得靠谱后，点顶部<strong>「专业极客终端 → 交易接口与 AI」</strong>，照着下面对应市场的傻瓜步骤接上真钱账户。</li>
           </ul>
         </div>
         <div class="card">
-          <div class="step-badge" style="background:var(--danger-soft);color:var(--danger);">4</div>
-          <h3>硬风控护盾与紧急全停</h3>
+          <div class="step-badge" style="background:var(--danger-soft);color:var(--danger);">第 4 步 · 安全习惯</div>
+          <h3>记住这 2 件事稳稳当当</h3>
           <ul class="step-list">
-            <li>所有委托（模拟/实盘/AI）均强制经过不可绕过的本地风控网关：A 股 <strong>T+1 锁仓</strong>、<strong>100 股整手</strong>、<strong>±5% 乌龙指偏离拦截</strong>。</li>
-            <li>支持最大回撤与单日亏损硬熔断上限，触发后自动拒单止损保护本金。</li>
-            <li>异常行情下点击顶部红色 <strong>「紧急一键全停」</strong>（Kill-Switch），毫秒级冻结全部机器人并拦截后续一切买/卖发单。</li>
+            <li><strong>交易时段别关电脑</strong>：软件跑在你自己电脑里，开盘时保持开机不休眠即可（A 股只需工作日 9:30–15:00 开着，炒币/外汇可放闲置旧电脑）。</li>
+            <li><strong>自带硬刹车防亏惨</strong>：自动遵守 A 股 T+1、100股整手、防手滑乌龙指与最大亏损自动停机；随时可点顶部红色<strong>「紧急一键全停」</strong>立刻全停。</li>
           </ul>
         </div>
       </div>
     </section>
 
+    <!-- Market-by-market beginner account guides -->
     <section id="accounts">
       <div class="sec-head">
         <div>
-          <h2 class="sec-title">全市场账户接入教程（8 大接口逐一拆解）</h2>
-          <p class="sec-sub">点击下方标签查看对应账户配置、本地桥接命令与安全提示；也可一键展开全部对照。所有密钥仅存于本机 AES-256-GCM 保险库 <span class="mono">vault.enc</span>。</p>
+          <h2 class="sec-title">按你的市场，手把手接入账户（小白保姆级教程）</h2>
+          <p class="sec-sub">先点一下你平时玩的市场，直接跳到对应的保姆级步骤！不需要懂专业术语，照着一步步点就行。</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <a class="btn btn-sm bridges-dl-link" href="#downloads">下载官方桥接合集 (.zip)</a>
-          <button type="button" class="btn btn-sm" id="toggle-all-accts">展开全部对比</button>
+          <a class="btn btn-sm bridges-dl-link" href="#downloads">下载一键连接小助手 (.zip)</a>
+          <button type="button" class="btn btn-sm" id="toggle-all-accts">展开全部市场对比</button>
         </div>
+      </div>
+
+      <!-- 5-Market Visual Picker -->
+      <div class="grid-5" aria-label="按市场快速选择教程">
+        <button type="button" class="market-pick active" data-jump="paper">
+          <span class="market-pick-title">🎯 先练手不花真钱</span>
+          <span class="market-pick-desc">所有小白第一步！零配置模拟盘，真实行情</span>
+        </button>
+        <button type="button" class="market-pick" data-jump="ths">
+          <span class="market-pick-title">🇨🇳 我炒 A 股 / 港股</span>
+          <span class="market-pick-desc">免翻墙！支持腾讯自选股、同花顺、券商 QMT</span>
+        </button>
+        <button type="button" class="market-pick" data-jump="mt5">
+          <span class="market-pick-title">🥇 我做黄金 / 外汇</span>
+          <span class="market-pick-desc">支持 MT5（最简单推荐）与 MT4，双向做多做空</span>
+        </button>
+        <button type="button" class="market-pick" data-jump="crypto">
+          <span class="market-pick-title">₿ 我炒比特币 / 加密</span>
+          <span class="market-pick-desc">币安 Binance / 欧易 OKX，复制钥匙 3 分钟连上</span>
+        </button>
+        <button type="button" class="market-pick" data-jump="alpaca">
+          <span class="market-pick-title">🇺🇸 我炒美股</span>
+          <span class="market-pick-desc">Alpaca 零佣金 T+0，自带 10 万美元免费模拟户</span>
+        </button>
       </div>
 
       <div class="acct-shell" id="acct-shell">
         <div class="acct-toolbar">
           <div class="acct-tabs" role="tablist" aria-label="交易接口接入教程">
-            <button type="button" class="acct-tab active" role="tab" data-tab="paper">模拟盘 (paper)</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="tencent">腾讯自选股 (免翻墙)</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="ths">同花顺 / QMT (免翻墙)</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="mt5">MT5 外汇/黄金</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="mt4">MT4 外汇/黄金</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="crypto">币安 / OKX 加密</button>
-            <button type="button" class="acct-tab" role="tab" data-tab="alpaca">Alpaca 美股</button>
+            <button type="button" class="acct-tab active" role="tab" data-tab="paper">① 免费模拟盘</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="tencent">② A股·腾讯自选股</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="ths">③ A股·同花顺/QMT</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="mt5">④ 黄金外汇·MT5(推荐)</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="mt4">⑤ 黄金外汇·MT4</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="crypto">⑥ 炒币·币安/欧易</button>
+            <button type="button" class="acct-tab" role="tab" data-tab="alpaca">⑦ 美股·Alpaca</button>
           </div>
-          <span class="tag tag-green">软件内亦内置一键复制</span>
+          <span class="tag tag-green">软件里也有同步简版引导</span>
         </div>
 
         <!-- 1. Paper -->
         <div class="acct-panel active" data-panel="paper">
           <div class="acct-head">
             <div class="acct-title">
-              <span>内置高仿真模拟托管盘</span>
+              <span>免费高仿真模拟盘（所有新手第一步）</span>
+              <span class="tag tag-green">0 门槛 · 不用填任何账号</span>
               <span class="tag tag-blue mono">paper</span>
-              <span class="tag tag-green">零门槛首选 · 开箱即用</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">适用市场</div><div class="kv-val">A股 / 港股 / 美股 / 外汇黄金 / 加密</div></div>
-            <div class="kv-item"><div class="kv-label">所需密钥</div><div class="kv-val">无需任何密钥或账号</div></div>
-            <div class="kv-item"><div class="kv-label">仿真精度</div><div class="kv-val">实时行情 + 滑点/手续费/印花税</div></div>
-            <div class="kv-item"><div class="kv-label">默认风控</div><div class="kv-val">A股 T+1 / 100股 / 熔断全启用</div></div>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">刚下载软件、想先体验赚钱效果的所有新手</div></div>
+            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">A股/港股/黄金完全不用翻墙</div></div>
+            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">什么都不用准备，开箱即用</div></div>
+            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★☆☆☆☆（0 分钟，点一下就跑）</div></div>
           </div>
-          <ol class="step-list">
-            <li>首次启动默认即处于 <code>paper</code> 高仿真模拟托管模式，无需填任何 API Key 或启动桥接程序。</li>
-            <li>所有策略寻优、10 批次盲测与机器人自动交易均直接调用真实实盘行情，并在本地复式账本中模拟成交与盈亏。</li>
-            <li>随时可在顶部账户/极简向导中调整模拟资金或一键重置模拟盘；<strong>建议任何新策略先在 paper 跑通后再切实盘</strong>。</li>
-          </ol>
+          <div class="visual-steps">
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>下载并打开 QuantPulse</strong>：软件默认已经帮你选好了「模拟托管盘」，一分真钱都不会动。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>选市场、选模拟金额，直接启动</strong>：A股、美股、港股、黄金、比特币都能测，用的都是<strong>真实实时价格</strong>，还会按真实规则扣印花税和手续费，结果非常贴近实盘。</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>随时清零重来</strong>：如果练手时调乱了，随时可以在软件里一键重置模拟资金。确认跑顺了，再看下面对应市场的真钱接入教程！</div></div>
+          </div>
         </div>
 
         <!-- 2. Tencent -->
         <div class="acct-panel" data-panel="tencent">
           <div class="acct-head">
             <div class="acct-title">
-              <span>腾讯自选股 / 腾讯财经 + QMT 实盘桥接</span>
+              <span>A 股 / 港美股 · 腾讯自选股（免翻墙）+ 券商 QMT 实盘</span>
+              <span class="tag tag-green">国内免翻墙直连</span>
               <span class="tag tag-blue mono">tencent</span>
-              <span class="tag tag-green">国内免翻墙 Proxy: nil</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">默认模式</div><div class="kv-val mono">paper（或 bridge 实盘）</div></div>
-            <div class="kv-item"><div class="kv-label">本地桥接地址</div><div class="kv-val mono">http://127.0.0.1:18666</div></div>
-            <div class="kv-item"><div class="kv-label">前复权数据源</div><div class="kv-val">新浪 qfq.js 10年精确前复权</div></div>
-            <div class="kv-item"><div class="kv-label">实盘桥接脚本</div><div class="kv-val mono">quantpulse_ths_qmt_bridge.py</div></div>
-          </div>
-          <ol class="step-list">
-            <li><strong>仅看行情 / 模拟托管</strong>：默认已开启免翻墙直连（强制 <code>Proxy: nil</code>，不受海外代理影响），毫秒级拉取 A股 L5 五档、港美股行情（如 <code>sh600519</code>、<code>usAAPL</code>）。</li>
-            <li><strong>接入真实 A股券商账户（推荐迅投 miniQMT）</strong>：先登录券商 QMT 极简交易端，下载桥接脚本并运行下方命令（将路径与资金账号替换为你的真实值）。</li>
-            <li>回到软件「专业终端 → 交易接口与 AI → 腾讯自选股」：模式选 <code>bridge</code>，端点填 <code>http://127.0.0.1:18666</code>，API Key 填入启动时的 <code>--token</code> 口令，点击「保存并测试连通」。</li>
-          </ol>
-          <div class="cmd-box">
-            <button type="button" class="copy-btn">复制命令</button>
-            <pre>pip install xtquant &amp;&amp; python quantpulse_ths_qmt_bridge.py --mode qmt --port 18666 --qmt-path "C:\国金证券QMT交易端\userdata_mini" --account-id 你的资金账号 --token 你的口令</pre>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">想看免翻墙 A/港/美股行情，或用券商 QMT 做 A 股真钱托管</div></div>
+            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">✅ 完全不用翻墙，关闭梯子也能飞快连上</div></div>
+            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">模拟盘无需准备；真钱需向券商免费申请 miniQMT</div></div>
+            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">看行情/模拟 ★☆☆☆☆ · 接真钱 ★★★☆☆</div></div>
           </div>
           <div class="callout callout-safe">
-            提示：国内行情请求绝不会经过您配置的海外代理，关闭 VPN 亦可稳定毫秒级直连；本地桥接仅监听 <code>127.0.0.1</code>，外部网络无法访问。
+            <strong>先给小白说句大实话：</strong>腾讯自选股 App 本身只是看盘软件，不直接帮人买卖股票。所以在 QuantPulse 里，<strong>看行情 + 模拟托管已经自动连好，什么都不用配</strong>；如果你想用真钱自动买 A 股，按下面 4 步接上你的券商 <strong>miniQMT</strong>（华泰、国金、国信、银河、东吴等主流券商找客户经理都能免费开通，门槛通常 10 万左右，也有低门槛渠道）。
           </div>
+          <div class="visual-steps">
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>下载「一键连接小助手」</strong>：点击上方「下载一键连接小助手 (.zip)」并把压缩包解压到桌面一个文件夹里。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>打开并登录券商 QMT</strong>：在 Windows 电脑上打开券商发给你的 QMT 客户端，勾选「极简模式（miniQMT）」登录你的股票账户。</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>双击启动小助手（不用写代码！）</strong>：在刚解压的文件夹里双击 <code>一键启动实盘桥接-Windows.bat</code>，看到菜单后输入 <code>1</code> 按回车，照中文提示填一下你的资金账号，然后<strong>保持这个黑框开着别关</strong>。</div></div>
+            <div class="v-step"><div class="v-num">4</div><div class="v-body"><strong>回到 QuantPulse 点一下连通</strong>：打开顶部「专业终端 → 交易接口与 AI → 点选腾讯自选股」→ 运行模式选 <strong>本地实盘桥接 (bridge)</strong> → 地址确认是 <code>http://127.0.0.1:18666</code> → 点<strong>「保存并测试连通」</strong>，看到绿色延迟提示就彻底通了！</div></div>
+          </div>
+          <details class="tech-fold">
+            <summary>🔧 极客 / 手动命令行参数（普通小白不用看，点此展开）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认模式 <code>paper</code>（强制 <code>Proxy: nil</code> 免翻墙，含新浪 <code>qfq.js</code> 10 年前复权，A股/港美股如 <code>sh600519</code> / <code>usAAPL</code>）；实盘桥接端口 <code>18666</code>，桥接脚本 <code>quantpulse_ths_qmt_bridge.py</code>。</p>
+            <div class="cmd-box">
+              <button type="button" class="copy-btn">复制命令</button>
+              <pre>pip install xtquant &amp;&amp; python quantpulse_ths_qmt_bridge.py --mode qmt --port 18666 --qmt-path "C:\国金证券QMT交易端\userdata_mini" --account-id 你的资金账号 --token 你的口令</pre>
+            </div>
+          </details>
         </div>
 
         <!-- 3. THS -->
         <div class="acct-panel" data-panel="ths">
           <div class="acct-head">
             <div class="acct-title">
-              <span>同花顺 / 券商独立下单 &amp; miniQMT</span>
+              <span>A 股 · 同花顺下单 / 券商 QMT（免翻墙 · 支持导入自选股）</span>
+              <span class="tag tag-green">国内免翻墙 · A股老用户首选</span>
               <span class="tag tag-blue mono">ths</span>
-              <span class="tag tag-green">国内免翻墙 · .blk/.ebk 导入</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">默认模式</div><div class="kv-val mono">paper（或 bridge 实盘）</div></div>
-            <div class="kv-item"><div class="kv-label">本地桥接地址</div><div class="kv-val mono">http://127.0.0.1:18668</div></div>
-            <div class="kv-item"><div class="kv-label">自选股导入</div><div class="kv-val">支持同花顺 .blk / .ebk 板块</div></div>
-            <div class="kv-item"><div class="kv-label">实盘桥接脚本</div><div class="kv-val mono">quantpulse_ths_qmt_bridge.py</div></div>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">平时用同花顺电脑版炒 A 股、不想换券商的散户</div></div>
+            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">✅ 完全不用翻墙，国内直连</div></div>
+            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">Windows 电脑装好同花顺下单软件（xiadan.exe）或券商 miniQMT</div></div>
+            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★★☆☆（约 5 分钟，有双击向导）</div></div>
           </div>
-          <ol class="step-list">
-            <li>国内东财 / 新浪 / 同花顺双路冗余行情同样强制 <code>Proxy: nil</code> 免翻墙直连；在行情终端可一键导入同花顺 <code>.blk / .ebk</code> 自选股列表。</li>
-            <li><strong>方式 A（最稳推荐 · miniQMT）</strong>：使用上方 QMT 命令并指定 <code>--port 18668</code>。</li>
-            <li><strong>方式 B（同花顺独立下单 xiadan.exe）</strong>：Windows 打开同花顺 <code>xiadan.exe</code> 并登录券商账号，运行下方命令，软件内选 <code>bridge</code> 并填 <code>http://127.0.0.1:18668</code> 与口令后测试连通。</li>
-          </ol>
-          <div class="cmd-box">
-            <button type="button" class="copy-btn">复制命令</button>
-            <pre>pip install easytrader &amp;&amp; python quantpulse_ths_qmt_bridge.py --mode ths --port 18668 --xiadan-path "C:\同花顺软件\同花顺\xiadan.exe" --token 你的口令</pre>
+          <div class="callout">
+            <strong>怎么把你同花顺里的自选股直接导进来？</strong>在同花顺电脑版点「自选股 → 导出板块」得到一个 <code>.blk</code> 或 <code>.ebk</code> 文件，然后在 QuantPulse 行情页一键导入，你的自选股票池立刻全部同步！
+          </div>
+          <div class="visual-steps">
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>选一条适合你的真钱下单方式</strong>：<br/>• <strong>方式 A（最稳推荐）</strong>：如果你券商开通了 <strong>miniQMT</strong>，后台静默下单不会受弹窗干扰，走双击向导选 <code>1</code>（端口改填 <code>18668</code>）。<br/>• <strong>方式 B（通用同花顺，绝大部分券商都能用）</strong>：直接用你电脑里自带的<strong>同花顺独立下单程序 (<code>xiadan.exe</code>)</strong>，先打开它登录好你的券商账号。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>下载并解压小助手</strong>：点击上方「下载一键连接小助手 (.zip)」解压到桌面。</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>双击启动小助手</strong>：双击 <code>一键启动实盘桥接-Windows.bat</code> → 选 <code>2</code>（同花顺下单）按回车 → 如果你的同花顺装在默认 C 盘直接回车就行（不在 C 盘就把 <code>xiadan.exe</code> 的路径粘贴进去）→ 保持黑框开着别关。</div></div>
+            <div class="v-step"><div class="v-num">4</div><div class="v-body"><strong>回到 QuantPulse 测一下</strong>：打开「专业终端 → 交易接口与 AI → 同花顺」→ 运行模式选 <strong>本地实盘桥接 (bridge)</strong> → 地址确认是 <code>http://127.0.0.1:18668</code> → 点<strong>「保存并测试连通」</strong>，显示绿色成功即可开启全托管！</div></div>
           </div>
           <div class="callout callout-warn">
-            注意：<code>xiadan.exe</code> 图形自动化模式仅限 Windows 且运行时请勿最小化/遮挡下单窗口；高频实盘优先推荐无界面的券商 <code>--mode qmt</code>（miniQMT）。
+            <strong>⚠️ 同花顺方式 B 必看避坑提醒：</strong>同花顺下单模式相当于请一个小机器人帮你点屏幕填价格买股票，所以<strong>交易时间请把同花顺下单窗口保持显示（不要最小化，电脑也不要锁屏）</strong>。如果希望彻底后台运行不占屏幕，优先找券商免费开通方式 A（miniQMT）。
           </div>
+          <details class="tech-fold">
+            <summary>🔧 极客 / 手动命令行参数（普通小白不用看，点此展开）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认监听 <code>http://127.0.0.1:18668</code>，桥接文件 <code>quantpulse_ths_qmt_bridge.py</code>（支持 <code>--mode ths</code> / <code>--mode qmt</code>，强制 <code>Proxy: nil</code>）。</p>
+            <div class="cmd-box">
+              <button type="button" class="copy-btn">复制命令</button>
+              <pre>pip install easytrader &amp;&amp; python quantpulse_ths_qmt_bridge.py --mode ths --port 18668 --xiadan-path "C:\同花顺软件\同花顺\xiadan.exe" --token 你的口令</pre>
+            </div>
+          </details>
         </div>
 
         <!-- 4. MT5 -->
         <div class="acct-panel" data-panel="mt5">
           <div class="acct-head">
             <div class="acct-title">
-              <span>MetaTrader 5 外汇 / 黄金 / 指数 CFD</span>
+              <span>黄金 / 外汇 · MetaTrader 5（最简单推荐！）</span>
+              <span class="tag tag-blue">比 MT4 简单一半</span>
               <span class="tag tag-blue mono">mt5</span>
-              <span class="tag tag-blue">推荐外汇接口 · 魔术码 202615</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">默认模式</div><div class="kv-val mono">bridge（可切 paper 模拟）</div></div>
-            <div class="kv-item"><div class="kv-label">本地桥接地址</div><div class="kv-val mono">http://127.0.0.1:18675</div></div>
-            <div class="kv-item"><div class="kv-label">魔术码隔离</div><div class="kv-val mono">202615</div></div>
-            <div class="kv-item"><div class="kv-label">官方桥接文件</div><div class="kv-val mono" style="font-size:11.3px;line-height:1.45;">QuantPulse_MT5_Bridge.mq5<br/>quantpulse_mt5_bridge.py</div></div>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">做现货黄金 (XAUUSD)、欧元/日元/英镑外汇的朋友</div></div>
+            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">只要你电脑上 MT5 能正常登录行情，就不用额外配置</div></div>
+            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">Windows 电脑装好 MT5 并登录账户（先用免费 Demo 模拟户！）</div></div>
+            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★☆☆☆（3 分钟，不用手动装 EA）</div></div>
           </div>
-          <ol class="step-list">
-            <li>打开 MT5 桌面端登录券商账户（建议先用 Demo 模拟户），点亮顶部工具栏 <strong>「算法交易 (Algo Trading)」</strong> 绿色开关。</li>
-            <li><strong>推荐 Python 高速桥接（Windows）</strong>：从下方或客户端「一键导出桥接」保存 <code>quantpulse_mt5_bridge.py</code>，运行下方命令监听 <code>18675</code> 端口。</li>
-            <li><strong>可选 MQL5 EA 方案</strong>：也可将 <code>QuantPulse_MT5_Bridge.mq5</code> 放入 <code>MQL5/Experts</code> 目录编译并挂载图表（魔术码 <code>202615</code> 自动隔离手动单与量化单）。</li>
-            <li>在 QuantPulse「交易接口与 AI → MetaTrader 5」填入 <code>http://127.0.0.1:18675</code> 与 <code>--token</code>，点击测试连通即可双向做多/做空 <code>XAUUSD / EURUSD / USDJPY / GBPUSD</code>。</li>
-          </ol>
-          <div class="cmd-box">
-            <button type="button" class="copy-btn">复制命令</button>
-            <pre>pip install MetaTrader5 &amp;&amp; python quantpulse_mt5_bridge.py --port 18675 --token 你的口令</pre>
+          <div class="visual-steps">
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>打开 MT5 并点亮绿色开关（最关键一步！）</strong>：登录你的经纪商账号后，看 MT5 顶部工具栏，找到<strong>「算法交易 (Algo Trading)」</strong>按钮，点一下让它变成<strong>绿色小三角 ▶</strong>（如果是红色方块，软件绝对下不了单！）。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>双击启动小助手</strong>：下载上方「一键连接小助手 (.zip)」解压，双击 <code>一键启动实盘桥接-Windows.bat</code> → 输入 <code>3</code> 回车 → 等待自动装好官方组件，看到提示后<strong>保持黑框别关</strong>。</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>回到 QuantPulse 测试连通</strong>：点「专业终端 → 交易接口与 AI → MetaTrader 5」→ 确认地址是 <code>http://127.0.0.1:18675</code>（如果刚设了口令就填在 API Key 格里，没设就留空）→ 点<strong>「保存并测试连通」</strong>，看到账户余额就接通啦！</div></div>
           </div>
+          <div class="callout callout-safe">
+            <strong>放心贴士：</strong>软件给你的自动单都会贴上专属编号（魔术码 <code>202615</code>），<strong>绝不会误平你自己在手机或 MT5 里手动开的仓位</strong>。
+          </div>
+          <details class="tech-fold">
+            <summary>🔧 极客 / 手动命令行与 MQL5 EA 参数（普通小白不用看，点此展开）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">端口 <code>18675</code>，魔术码 <code>202615</code>；包含 Python 桥接 <code>quantpulse_mt5_bridge.py</code> 及可选 MQL5 EA <code>QuantPulse_MT5_Bridge.mq5</code>（放 <code>MQL5/Experts</code>）。</p>
+            <div class="cmd-box">
+              <button type="button" class="copy-btn">复制命令</button>
+              <pre>pip install MetaTrader5 &amp;&amp; python quantpulse_mt5_bridge.py --port 18675 --token 你的口令</pre>
+            </div>
+          </details>
         </div>
 
         <!-- 5. MT4 -->
         <div class="acct-panel" data-panel="mt4">
           <div class="acct-head">
             <div class="acct-title">
-              <span>MetaTrader 4 外汇 / 黄金（附零依赖 Python 网关）</span>
+              <span>黄金 / 外汇 · MetaTrader 4（零依赖，只需放进 1 个文件）</span>
+              <span class="tag tag-blue">Win &amp; Mac 均支持</span>
               <span class="tag tag-blue mono">mt4</span>
-              <span class="tag tag-blue">魔术码 202612 · Common/Files</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">默认模式</div><div class="kv-val mono">bridge（可切 paper 模拟）</div></div>
-            <div class="kv-item"><div class="kv-label">本地桥接地址</div><div class="kv-val mono">http://127.0.0.1:18674</div></div>
-            <div class="kv-item"><div class="kv-label">魔术码隔离</div><div class="kv-val mono">202612</div></div>
-            <div class="kv-item"><div class="kv-label">官方桥接文件</div><div class="kv-val mono" style="font-size:11.3px;line-height:1.45;">QuantPulse_MT4_Bridge.mq4<br/>quantpulse_mt4_bridge.py</div></div>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">经纪商只提供老牌 MT4 软件的外汇/黄金用户</div></div>
+            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">MT4 能正常连服务器即可，无需额外配置</div></div>
+            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">电脑打开 MT4 + 下载我们的一键连接小助手包</div></div>
+            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★★☆☆（约 5 分钟，像复制文件一样简单）</div></div>
           </div>
-          <ol class="step-list">
-            <li>在 MT4 菜单点击「文件 → 打开数据文件夹」，将 <code>QuantPulse_MT4_Bridge.mq4</code> 放入 <code>MQL4/Experts</code> 目录并刷新导航器，在 MetaEditor 按 F7 编译。</li>
-            <li>将 EA 拖入任意品种图表（如 <code>XAUUSD</code>），在弹窗中勾选 <strong>「允许实时自动交易」</strong> 并点亮顶部「自动交易」开关（魔术码 <code>202612</code>）。EA 通过 MT4 <code>Common/Files</code> 读写 <code>quantpulse_mt4_cmd.json</code> / <code>reply.json</code> / <code>state.json</code>。</li>
-            <li>运行 <strong>零第三方依赖</strong> 的纯标准库网关 <code>quantpulse_mt4_bridge.py</code>（无需 <code>pip install</code>，自动定位 Win/Mac Wine 的 <code>Common/Files</code>，也可用 <code>--common-dir</code> 手动指定）。</li>
-            <li>在 QuantPulse「交易接口与 AI → MetaTrader 4」填入 <code>http://127.0.0.1:18674</code> 与口令，测速通过即可全托管交易。</li>
-          </ol>
-          <div class="cmd-box">
-            <button type="button" class="copy-btn">复制命令</button>
-            <pre>python3 quantpulse_mt4_bridge.py --port 18674 --token 你的口令</pre>
+          <div class="visual-steps">
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>把「接单小插件」放进 MT4</strong>：解压小助手包，进到 <code>mt4</code> 文件夹复制 <code>QuantPulse_MT4_Bridge.mq4</code>。然后打开 MT4 点左上角<strong>「文件 → 打开数据文件夹」</strong>，依次点进 <code>MQL4</code> → <code>Experts</code>，把文件粘贴进去。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>把它拖到 K 线图上并点亮「笑脸 🙂」</strong>：回到 MT4 左侧「导航器」栏，右键点「EA交易」选「刷新」（若没显示可双击文件按一下 F7 编译），把 <code>QuantPulse_MT4_Bridge</code> 用鼠标<strong>拖到任意一个行情图表上</strong>（比如黄金 <code>XAUUSD</code>）。在弹出窗口勾选<strong>「允许实时自动交易」</strong>点确定，再点亮 MT4 顶部的<strong>「自动交易」</strong>按钮——看到图表右上角变成一个<strong>微笑的脸 🙂</strong>就成功了！</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>双击启动零依赖小助手</strong>：Windows 双击 <code>一键启动实盘桥接-Windows.bat</code> 选 <code>4</code>；苹果 Mac 直接双击 <code>一键启动MT4连接助手-macOS.command</code>（不需要装任何第三方库！保持窗口开着别关）。</div></div>
+            <div class="v-step"><div class="v-num">4</div><div class="v-body"><strong>回 QuantPulse 测试连通</strong>：打开「专业终端 → 交易接口与 AI → MetaTrader 4」→ 确认地址是 <code>http://127.0.0.1:18674</code> → 点<strong>「保存并测试连通」</strong>，通过即可！</div></div>
           </div>
-          <div class="callout">
-            说明：<code>quantpulse_mt4_bridge.py</code> 提供 <code>GET /health</code>、<code>GET /account</code>、<code>GET /positions</code>、<code>POST /order</code> 本地 HTTP 接口，仅用 Python 3 标准库实现，5 秒超时回包保护，支持可选 Bearer Token 鉴权。
+          <div class="callout callout-warn">
+            <strong>常见卡壳自查：</strong>如果图表右上角是「哭脸 🙁」或叉号，请检查两处：① MT4 顶部「自动交易」按钮是不是亮绿灯；② 双击右上角小脸，在「常用」页勾上「允许实时自动交易」。
           </div>
+          <details class="tech-fold">
+            <summary>🔧 极客 / 手动命令行参数（普通小白不用看，点此展开）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">端口 <code>18674</code>，魔术码 <code>202612</code>；纯 Python 3 标准库网关 <code>quantpulse_mt4_bridge.py</code> 自动读写 MT4 <code>Common/Files</code>（<code>quantpulse_mt4_cmd.json</code> / <code>reply.json</code> / <code>state.json</code>），兼容 Win 与 Mac Wine，也支持 <code>--common-dir</code> 手动指定。</p>
+            <div class="cmd-box">
+              <button type="button" class="copy-btn">复制命令</button>
+              <pre>python3 quantpulse_mt4_bridge.py --port 18674 --token 你的口令</pre>
+            </div>
+          </details>
         </div>
 
-        <!-- 6. Crypto: Binance & OKX -->
+        <!-- 6. Crypto -->
         <div class="acct-panel" data-panel="crypto">
           <div class="acct-head">
             <div class="acct-title">
-              <span>币安 Binance &amp; 欧易 OKX 加密货币实盘 / 模拟盘</span>
+              <span>比特币 / 加密货币 · 币安 Binance &amp; 欧易 OKX</span>
+              <span class="tag tag-red">安全铁律：千万别勾「提币」</span>
               <span class="tag tag-blue mono">binance</span>
               <span class="tag tag-blue mono">okx</span>
-              <span class="tag tag-red">严禁开启提币权限</span>
             </div>
           </div>
-          <div class="grid-2" style="margin-top:8px;">
+          <div class="acct-kv">
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">玩 BTC / ETH / SOL / BNB 等 24 小时自动波段的币圈朋友</div></div>
+            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">国内网络通常需代理，在软件里填一下代理地址就行</div></div>
+            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">币安或欧易账号（<strong>强烈建议先用免费模拟盘/测试网练手！</strong>）</div></div>
+            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★☆☆☆（3 分钟复制粘贴，不用开小助手）</div></div>
+          </div>
+          <div class="callout callout-danger">
+            <strong>🛡️ 小白最关心的问题：把钥匙填进软件，钱会被转走吗？</strong><br/>
+            绝对不会！只要你在币安/欧易网页建钥匙时<strong>只勾「读取 + 交易」，千万不要勾「提币 / 划转」</strong>，那这把钥匙天生只能买卖，连黑客拿到了也一分钱转不出你的交易所账户！
+          </div>
+          <div class="grid-2" style="margin-top:12px;">
             <div class="card" style="background:#f8fafc;">
-              <h3>币安 Binance (<span class="mono">binance</span>)</h3>
-              <ul class="step-list">
-                <li><strong>Testnet 模拟盘</strong>：模式选 <code>testnet</code>，地址 <code>https://testnet.binance.vision</code>（推荐先跑验证）。</li>
-                <li><strong>Live 实盘</strong>：模式选 <code>live</code>，地址 <code>https://api.binance.com</code>。</li>
-                <li>填入 <strong>API Key</strong> 与 <strong>API Secret</strong>；采用官方 HMAC-SHA256 签名，内置 <code>/api/v3/time</code> 自动时间校偏，彻底杜绝 <code>-1021</code> 时间戳报错。</li>
-              </ul>
+              <h3>币安 Binance（4 步搞定）</h3>
+              <ol class="step-list">
+                <li>登录币安官网 → 点右上角人像 → 点<strong>「API 管理」→「创建 API」</strong>（选系统生成）。<em>想免费练手请先去币安测试网 <code>testnet.binance.vision</code> 领免费测试币！</em></li>
+                <li>权限页<strong>只勾选「允许读取」+「允许现货及杠杆交易」</strong>，<strong>绝不勾选「允许提现」</strong>，保存验证后马上复制 <strong>API Key</strong> 和 <strong>Secret Key</strong>（Secret 只显示一次，记好！）。</li>
+                <li>打开 QuantPulse →「专业终端 → 交易接口与 AI → 币安」：练手选 <strong>测试网 (testnet)</strong>，真钱选 <strong>实盘 (live)</strong>，把两串钥匙粘贴进去。</li>
+                <li><strong>国内连不上怎么填代理？</strong>在「可选代理地址」填你梯子的本地端口（常见 Clash 填 <code>http://127.0.0.1:7890</code>，v2rayN 填 <code>http://127.0.0.1:10809</code>）→ 点「保存并测试连通」即可！<em>（这个代理绝不影响国内 A 股免翻墙）</em></li>
+              </ol>
             </div>
             <div class="card" style="background:#f8fafc;">
-              <h3>欧易 OKX (<span class="mono">okx</span>)</h3>
-              <ul class="step-list">
-                <li>统一域名：<code>https://www.okx.com</code>；切换至 <code>testnet</code> 即自动附加 <code>x-simulated-trading: 1</code> 请求头直连 Demo 模拟盘。</li>
-                <li><strong>V5 三要素必填</strong>：<code>API Key</code> + <code>API Secret</code> + 创建时设置的 <code>Passphrase</code>。</li>
-                <li>采用 V5 标准 HMAC-SHA256 Base64 签名，支持现货双向/全周期行情与风控托管。</li>
-              </ul>
+              <h3>欧易 OKX（4 步搞定）</h3>
+              <ol class="step-list">
+                <li>登录欧易官网 → 点右上角人像 → 点<strong>「API」→「申请 V5 API」</strong>。<em>新手可先在网页右上角切到<strong>「模拟交易」</strong>再建模拟 API，一分真钱不用充！</em></li>
+                <li>自己起一个好记的<strong>口令 (Passphrase)</strong>，权限<strong>只勾「读取 + 交易」，严禁勾选「提币」</strong>。</li>
+                <li>复制 <strong>3 样东西</strong>：<code>API Key</code>、<code>Secret Key</code> 和你刚设的 <code>Passphrase</code>。</li>
+                <li>打开 QuantPulse →「专业终端 → 交易接口与 AI → 欧易 OKX」：模拟选 <strong>testnet</strong>（自动连模拟盘），实盘选 <strong>live</strong>，填完 3 样（若国内受限同样填本地代理 <code>http://127.0.0.1:7890</code>）→ 点「保存并测试连通」！</li>
+              </ol>
             </div>
           </div>
-          <div class="callout callout-warn">
-            <strong>安全红线 &amp; 独立代理：</strong>① 在交易所创建 API Key 时<strong>仅勾选「读取 + 交易」权限，严禁开启「提币 / 划转」</strong>，强烈建议绑定本机出口 IP 白名单；② 若所在网络访问海外交易所受限，仅需在对应接口的 <code>proxyUrl</code> 填写本地代理（如 <code>http://127.0.0.1:7890</code>），该代理<strong>绝不会干扰</strong>国内腾讯自选股/同花顺直连。
-          </div>
+          <details class="tech-fold">
+            <summary>🔧 极客 / API 端点与签名细节（普通小白不用看，点此展开）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0;">
+              <strong>binance</strong>：<code>testnet</code> → <code>https://testnet.binance.vision</code>，<code>live</code> → <code>https://api.binance.com</code>；HMAC-SHA256 + 自动 <code>/api/v3/time</code> 校偏彻底杜绝 <code>-1021</code> 报错。<br/>
+              <strong>okx</strong>：统一域名 <code>https://www.okx.com</code>，<code>testnet</code> 自动附加 <code>x-simulated-trading: 1</code> 请求头，V5 HMAC-SHA256 Base64 签名。两者均支持独立 <code>proxyUrl</code>。
+            </p>
+          </details>
         </div>
 
         <!-- 7. Alpaca -->
         <div class="acct-panel" data-panel="alpaca">
           <div class="acct-head">
             <div class="acct-title">
-              <span>Alpaca 美股官方 API（T+0 零佣金）</span>
+              <span>美股 · Alpaca 官方接口（零佣金 · 自带 10 万美元免费模拟户）</span>
+              <span class="tag tag-green">免费模拟盘 · 3 分钟连上</span>
               <span class="tag tag-blue mono">alpaca</span>
-              <span class="tag tag-green">官方 Paper / Live 直切</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">Paper 模拟盘端点</div><div class="kv-val mono">https://paper-api.alpaca.markets</div></div>
-            <div class="kv-item"><div class="kv-label">Live 实盘端点</div><div class="kv-val mono">https://api.alpaca.markets</div></div>
-            <div class="kv-item"><div class="kv-label">鉴权字段</div><div class="kv-val mono">APCA-API-KEY-ID + Secret Key</div></div>
-            <div class="kv-item"><div class="kv-label">代理隔离</div><div class="kv-val">独立 proxyUrl，不影响 A 股直连</div></div>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">想自动买英伟达 NVDA、苹果 AAPL、特斯拉 TSLA、纳指 QQQ 的朋友</div></div>
+            <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">国内打开官网一般需代理，软件内可单独填本地代理</div></div>
+            <div class="kv-item"><div class="kv-label">提前准备什么</div><div class="kv-val">去 alpaca.markets 用邮箱免费注册（不用充钱就有 10 万美元模拟金！）</div></div>
+            <div class="kv-item"><div class="kv-label">上手难度</div><div class="kv-val">★★☆☆☆（3 分钟复制粘贴，不用开小助手）</div></div>
           </div>
-          <ol class="step-list">
-            <li>登录 Alpaca 控制台，优先切换至 <strong>Paper Trading</strong> 模拟盘并生成一对 Key。</li>
-            <li>在 QuantPulse「交易接口与 AI → Alpaca」选择 <code>paper</code>（或 <code>live</code>），将 <code>APCA-API-KEY-ID</code> 填入 API Key、<code>Secret Key</code> 填入 API Secret，如需代理填入 <code>proxyUrl</code>。</li>
-            <li>点击保存后密钥将立即用 AES-256-GCM 写入本机 <code>vault.enc</code>，点测速显示余额与延迟即接入完成。</li>
-          </ol>
+          <div class="visual-steps">
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>免费领 10 万美元美股模拟账户</strong>：浏览器打开 <code>alpaca.markets</code> 注册登录，在左侧菜单确认当前是 <strong>Paper Trading（模拟盘）</strong>。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>一键生成两串钥匙</strong>：在页面右侧找到 <strong>API Keys</strong> 框，点「Generate New Key」，马上把页面上的 <strong>Key ID</strong>（<code>APCA-API-KEY-ID</code>）和 <strong>Secret Key</strong> 复制保存好。</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>粘进 QuantPulse 就搞定</strong>：打开「专业终端 → 交易接口与 AI → Alpaca」→ 模拟盘选 <strong>paper</strong>（真钱选 <strong>live</strong>）→ 把两串钥匙粘贴进去（国内需代理可填如 <code>http://127.0.0.1:7890</code>）→ 点<strong>「保存并测试连通」</strong>，看到 10 万美元余额就通了！</div></div>
+          </div>
+          <details class="tech-fold">
+            <summary>🔧 极客 / 官方端点参数（普通小白不用看，点此展开）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0;">
+              Paper 端点：<code>https://paper-api.alpaca.markets</code>；Live 端点：<code>https://api.alpaca.markets</code>；鉴权头：<code>APCA-API-KEY-ID</code> + Secret Key；支持独立 <code>proxyUrl</code>。
+            </p>
+          </details>
         </div>
       </div>
     </section>
 
+    <!-- AI Brain (Plain Chinese) -->
     <section id="ai-brain">
       <div class="sec-head">
         <div>
-          <h2 class="sec-title">可选 AI 交易决策大脑（12 大主流模型）</h2>
-          <p class="sec-sub">完全可选：默认关闭（纯量化零延时）。支持 <strong>关闭 (off)</strong> / <strong>仅建议 (advisory)</strong> / <strong>副驾共振 (copilot)</strong> / <strong>AI 全权 (full_ai)</strong> 四档模式，18 秒超时或断网自动无感降级回纯量化，且 100% 受硬风控防火墙约束。</p>
+          <h2 class="sec-title">AI 大脑要不要开？（完全可选，不开也能赚钱！）</h2>
+          <p class="sec-sub">软件自带的量化策略已经很强。AI 只是你可选请来的「24 小时看盘军师」，新手第一天建议保持默认「关闭」，熟悉后再玩！</p>
         </div>
       </div>
-      <div style="overflow-x:auto;">
-        <table>
-          <thead>
-            <tr>
-              <th>厂商 / 协议标识</th>
-              <th>网络通道</th>
-              <th>默认 API Base URL</th>
-              <th>代表模型 / 亮点说明</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td><strong>DeepSeek</strong> <span class="tag tag-green mono">deepseek</span></td><td>免翻墙直连</td><td class="mono">https://api.deepseek.com/v1</td><td><code>deepseek-chat</code> / <code>deepseek-reasoner</code>，国内低延迟高性价比</td></tr>
-            <tr><td><strong>通义千问 Qwen</strong> <span class="tag tag-green mono">qwen</span></td><td>免翻墙直连</td><td class="mono">https://dashscope.aliyuncs.com/compatible-mode/v1</td><td><code>qwen-max</code> / <code>qwq-plus</code>，擅长中文财报与 A 股事件</td></tr>
-            <tr><td><strong>智谱 GLM</strong> <span class="tag tag-green mono">glm</span></td><td>免翻墙直连</td><td class="mono">https://open.bigmodel.cn/api/paas/v4</td><td><code>glm-4-plus</code> / <code>glm-z1-air</code>，高并发稳定</td></tr>
-            <tr><td><strong>月之暗面 Kimi</strong> <span class="tag tag-green mono">kimi</span></td><td>免翻墙直连</td><td class="mono">https://api.moonshot.cn/v1</td><td><code>moonshot-v1-128k</code> / <code>kimi-k2</code>，长上下文研判</td></tr>
-            <tr><td><strong>火山豆包 Doubao</strong> <span class="tag tag-green mono">doubao</span></td><td>免翻墙直连</td><td class="mono">https://ark.cn-beijing.volces.com/api/v3</td><td><code>doubao-1-5-pro-32k</code> / <code>thinking-pro</code>，国内高速节点</td></tr>
-            <tr><td><strong>OpenAI</strong> <span class="tag mono">openai</span></td><td>海外 / 代理</td><td class="mono">https://api.openai.com/v1</td><td><code>gpt-4.1</code> / <code>gpt-4o</code> / <code>o3-mini</code>，结构化 JSON 稳定</td></tr>
-            <tr><td><strong>Anthropic Claude</strong> <span class="tag mono">anthropic</span></td><td>海外 / 代理</td><td class="mono">https://api.anthropic.com</td><td>原生 <code>/v1/messages</code> 协议，<code>claude-sonnet-4-5</code> / <code>opus-4-1</code></td></tr>
-            <tr><td><strong>Google Gemini</strong> <span class="tag mono">gemini</span></td><td>海外 / 代理</td><td class="mono">https://generativelanguage.googleapis.com/v1beta/openai</td><td><code>gemini-2.5-flash</code> / <code>pro</code>，极速低延迟</td></tr>
-            <tr><td><strong>xAI Grok</strong> <span class="tag mono">grok</span></td><td>海外 / 代理</td><td class="mono">https://api.x.ai/v1</td><td><code>grok-3</code> / <code>grok-3-mini</code>，敏锐捕捉美股与加密情绪</td></tr>
-            <tr><td><strong>OpenRouter</strong> <span class="tag mono">openrouter</span></td><td>海外 / 代理</td><td class="mono">https://openrouter.ai/api/v1</td><td>聚合 300+ 顶级模型，一个 Key 全切换</td></tr>
-            <tr><td><strong>本地 Ollama / vLLM</strong> <span class="tag tag-blue mono">ollama</span></td><td>100% 本地离线</td><td class="mono">http://127.0.0.1:11434/v1</td><td>零费用零数据外泄，支持 <code>qwen2.5:14b</code> / <code>deepseek-r1:14b</code></td></tr>
-            <tr><td><strong>自定义网关</strong> <span class="tag mono">custom</span></td><td>自由配置</td><td class="mono">任意 OpenAI 兼容 Base URL</td><td>支持 OneAPI / NewAPI / 企业私有推理网关</td></tr>
-          </tbody>
-        </table>
+
+      <div class="callout callout-safe" style="margin-top:0;margin-bottom:14px;">
+        <strong>💡 小白一句话懂 AI 怎么选：</strong>
+        <span class="tag tag-green">关闭 (off)</span> 纯策略自动跑，最快、免费（<strong>新手推荐</strong>） ·
+        <span class="tag">仅建议 (advisory)</span> AI 只给意见不改单 ·
+        <span class="tag tag-blue">副驾共振 (copilot)</span> 策略和 AI 都看好才买，更稳 ·
+        <span class="tag">AI 全权 (full_ai)</span> 由 AI 主导买卖（仍有硬风控兜底，18秒断网超时自动切回纯策略，绝不卡单）。
+      </div>
+
+      <div class="card" style="margin-bottom:14px;background:#f8fbff;border-color:#dbe7ff;">
+        <h3>🌟 3 分钟接通 AI 示例：以国内免翻墙的 DeepSeek 为例（充 10 元能用很久）</h3>
+        <div class="visual-steps">
+          <div class="v-step" style="background:#fff;"><div class="v-num">1</div><div class="v-body">打开 <code>platform.deepseek.com</code> 手机号登录 → 充值 10 元（每次决策只需几厘钱）。</div></div>
+          <div class="v-step" style="background:#fff;"><div class="v-num">2</div><div class="v-body">点左侧「API keys」→ 点「创建 API key」→ 复制那串 <code>sk-</code> 开头的字符。</div></div>
+          <div class="v-step" style="background:#fff;"><div class="v-num">3</div><div class="v-body">打开 QuantPulse「专业终端 → 交易接口与 AI → 右下角 AI 大脑」→ 厂商选 <strong>DeepSeek</strong> → 粘贴 Key → 模式选 <strong>副驾共振</strong> → 点「保存并测试」，弹出决策建议就大功告成！</div></div>
+        </div>
+      </div>
+
+      <details class="tech-fold" open>
+        <summary>📋 查看全部支持的 12 家 AI 模型清单（5 家国内免翻墙 + 6 家海外 + 免费本地离线）</summary>
+        <div style="overflow-x:auto;margin-top:8px;">
+          <table>
+            <thead>
+              <tr>
+                <th>AI 厂商（代号）</th>
+                <th>要不要翻墙</th>
+                <th>小白推荐理由</th>
+                <th>默认接口地址（软件已自动填好）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>DeepSeek</strong> <span class="tag tag-green mono">deepseek</span></td><td>✅ 国内免翻墙</td><td>便宜又聪明，国内小白首选（<code>deepseek-chat</code> / <code>reasoner</code>）</td><td class="mono">https://api.deepseek.com/v1</td></tr>
+              <tr><td><strong>通义千问</strong> <span class="tag tag-green mono">qwen</span></td><td>✅ 国内免翻墙</td><td>阿里云出品，读中文 A 股财报很强</td><td class="mono">https://dashscope.aliyuncs.com/compatible-mode/v1</td></tr>
+              <tr><td><strong>智谱 GLM</strong> <span class="tag tag-green mono">glm</span></td><td>✅ 国内免翻墙</td><td>响应快且稳，注册常送免费额度</td><td class="mono">https://open.bigmodel.cn/api/paas/v4</td></tr>
+              <tr><td><strong>月之暗面 Kimi</strong> <span class="tag tag-green mono">kimi</span></td><td>✅ 国内免翻墙</td><td>擅长看长篇行情复盘与多日走势</td><td class="mono">https://api.moonshot.cn/v1</td></tr>
+              <tr><td><strong>火山豆包</strong> <span class="tag tag-green mono">doubao</span></td><td>✅ 国内免翻墙</td><td>字节跳动高速节点，延迟极低</td><td class="mono">https://ark.cn-beijing.volces.com/api/v3</td></tr>
+              <tr><td><strong>本地 Ollama</strong> <span class="tag tag-blue mono">ollama</span></td><td>🆓 100% 离线免费</td><td>装在自己电脑/Mac 上跑，0 费用零隐私外泄</td><td class="mono">http://127.0.0.1:11434/v1</td></tr>
+              <tr><td><strong>OpenAI (GPT)</strong> <span class="tag mono">openai</span></td><td>需科学上网</td><td><code>gpt-4.1</code> / <code>gpt-4o</code>，指令执行极稳</td><td class="mono">https://api.openai.com/v1</td></tr>
+              <tr><td><strong>Claude</strong> <span class="tag mono">anthropic</span></td><td>需科学上网</td><td>风控思考严谨（原生 <code>/v1/messages</code>）</td><td class="mono">https://api.anthropic.com</td></tr>
+              <tr><td><strong>Google Gemini</strong> <span class="tag mono">gemini</span></td><td>需科学上网</td><td>速度超快，适合多标的轮询</td><td class="mono">https://generativelanguage.googleapis.com/v1beta/openai</td></tr>
+              <tr><td><strong>xAI Grok</strong> <span class="tag mono">grok</span></td><td>需科学上网</td><td>对美股与加密市场情绪捕捉敏锐</td><td class="mono">https://api.x.ai/v1</td></tr>
+              <tr><td><strong>OpenRouter</strong> <span class="tag mono">openrouter</span></td><td>需科学上网</td><td>一个账号通吃全球 300+ 模型</td><td class="mono">https://openrouter.ai/api/v1</td></tr>
+              <tr><td><strong>自定义网关</strong> <span class="tag mono">custom</span></td><td>按你的地址</td><td>支持任意 OneAPI / 中转站 / 企业私有模型</td><td class="mono">任意 OpenAI 兼容地址</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- Beginner FAQ -->
+    <section id="faq">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title">小白最常问的 6 个问题（避坑合集）</h2>
+          <p class="sec-sub">点开就能看大白话解答，把你担心的问题一次性说透</p>
+        </div>
+      </div>
+      <div class="faq-grid">
+        <details class="faq-item" open>
+          <summary>Q1：安装时 Windows 弹“未知发布者”或 Mac 弹“无法验证开发者”，是病毒吗？</summary>
+          <p><strong>不是病毒！</strong>QuantPulse 是开源免费软件，没有花几千元去买苹果/微软的商业签名证书，所以系统会默认提醒一下。Windows 点「更多信息 → 仍要运行」，Mac 双击压缩包里的 <code>Install-macOS.command</code> 即可安全放行；所有安装包下方都附有 SHA-256 指纹，源码也在 GitHub 公开可查。</p>
+        </details>
+        <details class="faq-item" open>
+          <summary>Q2：我只有 1 万～5 万元，买不起一手茅台（15 万）怎么办？</summary>
+          <p><strong>软件已经替你想好了！</strong>A 股规定至少买 100 股（1 手），如果检测到你填的金额买不起一手茅台，启动向导会自动提醒并帮你替换成几百块钱就能买一手的<strong>沪深 300 ETF（<code>sh510300</code>）</strong>，小资金照样能稳稳跑策略。</p>
+        </details>
+        <details class="faq-item">
+          <summary>Q3：我关掉电脑或者笔记本合盖休眠了，它还会继续帮我买卖吗？</summary>
+          <p><strong>不会。</strong>为了保护你的账号钥匙绝对安全，软件 100% 装在你自己的电脑上运行，不依赖任何云端服务器。所以交易时段需要保持电脑开机不休眠（A 股只需工作日 9:30–15:00 开着；24 小时炒币/外汇可以装在家里闲置旧电脑或几十元一个月的云电脑上）。</p>
+        </details>
+        <details class="faq-item">
+          <summary>Q4：连了真钱账户，怎么防止它把钱亏光或瞎买乱卖？</summary>
+          <p>软件内置三道死锁：① <strong>绝不给提币权限</strong>，钱永远只能留在你的券商/交易所户头里；② <strong>本地硬风控防火墙</strong>：任何策略和 AI 发出的单子都要先过风控（A 股强制 T+1、100 股整手、偏离市价 ±5% 乌龙指拒单、跌到最大回撤上限自动熔断停机）；③ 顶部永远有一个大红色<strong>「紧急一键全停」</strong>按钮，点一下立刻全停。</p>
+        </details>
+        <details class="faq-item">
+          <summary>Q5：为什么我填了币安 / 欧易，点「测试连通」一直失败？</summary>
+          <p>99% 是这 3 个原因之一：① <strong>国内没填代理</strong>：在「可选代理地址」填上你科学上网软件的 HTTP 代理（常见 Clash 为 <code>http://127.0.0.1:7890</code>）；② <strong>选错了模式</strong>：在测试网建的钥匙必须选 <code>testnet</code>，正式站建的选 <code>live</code>；③ <strong>复制多了空格</strong>或欧易漏填了 <code>Passphrase</code> 口令。</p>
+        </details>
+        <details class="faq-item">
+          <summary>Q6：以后更新软件，我存的钥匙和策略会丢吗？会不会越更新越占硬盘？</summary>
+          <p><strong>都不会！</strong>你的钥匙保险库（<code>vault.enc</code>）、策略脚本和交易记录全部单独保存在用户数据目录（<code>~/.quantpulse</code> 或 <code>%USERPROFILE%\.quantpulse</code>），软件升级采用原地覆盖替换并自动清掉旧安装包，升级 100 次硬盘空间也不膨胀。</p>
+        </details>
       </div>
     </section>
 
+    <!-- Core Strategy Highlights (Plain Chinese + verified facts) -->
     <section id="capabilities">
       <div class="sec-head">
         <div>
-          <h2 class="sec-title">核心策略引擎与真实跨周期实证</h2>
-          <p class="sec-sub">超越传统机构范式，严格零前视 / 次根开盘成交 / A 股新浪 qfq.js 10 年精确前复权</p>
+          <h2 class="sec-title">为什么大家都说策略强？（过去 10 年真数据实测）</h2>
+          <p class="sec-sub">拒绝纸上谈兵：全部用过去多年真实 K 线、零偷看未来、按真实手续费和印花税严格盲测</p>
         </div>
       </div>
       <div class="grid-3">
         <div class="card">
-          <h3>免翻墙 A 股 10 年精确前复权</h3>
-          <p>腾讯自选股 / 同花顺强制国内直连并叠加新浪 <span class="mono">qfq.js</span> 10 年前复权（2,400 根日线零除权断层）；港股与外汇黄金配 Yahoo 全周期容灾，无缝接入 MT4/MT5、币安、OKX 与 Alpaca。</p>
+          <h3>A 股 10 年实测稳居第 1（12/12 全赚）</h3>
+          <p>A 股已自动做完 10 年前复权消除分红送股断层，王牌融合策略（12 大专核含「熊市浴火凤凰」）在 12 只核心 A 股 10 年盲测中全部盈利：平均收益 <span class="mono">+60.30%</span>、平均最大回撤仅 <span class="mono">-13.45%</span>（宁德时代 <span class="mono">+139.32%</span> / 茅台 <span class="mono">+125.46%</span> / 比亚迪 <span class="mono">+107.17%</span> / 长江电力 <span class="mono">+86.34%</span>）。</p>
         </div>
         <div class="card">
-          <h3>12 专核跨周期基因融合王牌</h3>
-          <p>含第 12 原生专核 <strong>熊市浴火凤凰</strong>（<span class="mono">2.35σ / RSI3≤6.5</span> 两阶段衰竭反转 + 诱多追高拦截）与近新高 <span class="mono">&lt;3.0%</span> 回撤 House-Money 加速；12 只 A 股联赛稳居 #1（均收 <span class="mono">+60.30%</span> / 均撤 <span class="mono">-13.45%</span> / 存活 <span class="mono">97.9%</span>）。</p>
+          <h3>全球 28 个热门品种牛熊通吃</h3>
+          <p>横跨 A 股、港股、美股、黄金外汇与加密货币 28 个全实盘标的，均收 <span class="mono">+68.24%</span>、均撤 <span class="mono">-11.64%</span>，无一超过 18% 回撤（BTC <span class="mono">+165.06%</span> / 英伟达 <span class="mono">+117.82%</span> / 苹果 <span class="mono">+96.35%</span> / 黄金 <span class="mono">+64.19%</span>），大跌熊市里仍逆势赚下 <span class="mono">29/77</span> 批次。</p>
         </div>
         <div class="card">
-          <h3>全球 28 标的跨周期实证成绩</h3>
-          <p>10 批次零重叠盲测 + 5 大极端窗口压测：28/28 全实盘、均收 <span class="mono">+68.24%</span>、均撤 <span class="mono">-11.64%</span>、0/28 超 18% 回撤、危机 Alpha <span class="mono">+15.52%</span>（BTC <span class="mono">+165.06%</span> / 宁德 <span class="mono">+139.32%</span> / 茅台 <span class="mono">+125.46%</span>），熊市逆势盈利 29/77。</p>
+          <h3>小白点一键，高手可写专属脚本</h3>
+          <p>新手直接用默认「进取最高收益（风险 88）」即可；懂编程的高手还能打开「脚本工坊」，一键给任意股票生成专属 JS/Python 策略脚本，并在安全沙箱里自由二次改造。</p>
         </div>
       </div>
     </section>
 
+    <!-- Downloads -->
     <section id="downloads">
       <div class="sec-head">
         <div>
-          <h2 class="sec-title">全平台原生安装包 &amp; 官方桥接插件</h2>
-          <p class="sec-sub" id="manifest-info">实时同步自 release-manifest.json（所有安装包均附 SHA-256 校验与 GitHub / Google Drive 双源镜像）</p>
+          <h2 class="sec-title">全平台安装包 &amp; 一键连接小助手下载</h2>
+          <p class="sec-sub" id="manifest-info">实时同步自 release-manifest.json（所有安装包均附 SHA-256 指纹校验，GitHub 与 Google 云盘双通道）</p>
         </div>
       </div>
       <div style="overflow-x:auto;">
         <table>
           <thead>
             <tr>
-              <th>平台与安装方式</th>
+              <th>平台与安装方式（小白看括号推荐）</th>
               <th>文件名</th>
               <th>体积</th>
-              <th>SHA-256 校验摘要</th>
+              <th>SHA-256 指纹</th>
               <th>下载地址</th>
             </tr>
           </thead>
@@ -666,37 +905,38 @@
           </tbody>
         </table>
       </div>
-      <div class="grid-2" style="margin-top:15px;">
+      <div class="grid-2" style="margin-top:14px;">
         <div class="card">
-          <h3>Windows 安装与无感升级说明</h3>
-          <p>推荐使用 <strong>Setup 安装向导 (.exe)</strong> 或免安装 <strong>Portable 绿色单文件 (.exe)</strong>。后续软件内点击「原地无感替换」自动静默覆盖原路径并清除临时安装包，用户数据始终保存在 <span class="mono">%USERPROFILE%\.quantpulse</span>。</p>
+          <h3>Windows 选哪个？</h3>
+          <p>选 <strong>Setup 安装向导 (.exe)</strong> 最省心，装好后以后软件里点一下就能静默原地更新；不想安装也可以选 <strong>Portable 绿色单文件 (.exe)</strong> 双击直接运行。</p>
         </div>
         <div class="card">
-          <h3>macOS Apple Silicon (M1–M4) &amp; Intel 说明</h3>
-          <p>下载 <strong>Universal 通用版 (.dmg / .zip)</strong> 或对应芯片包，双击内置的 <span class="mono">Install-macOS.command</span> 即可自动解除 Gatekeeper 隔离、完成 ad-hoc 签名并原子替换至 <span class="mono">/Applications/QuantPulse.app</span>，零残留不膨胀。</p>
+          <h3>苹果 Mac (M1–M4 / Intel) 选哪个？</h3>
+          <p>直接选 <strong>Universal 通用版 (.dmg)</strong> 就对了，不管是 M 系列还是 Intel 芯片都能跑！双击里面的 <code>Install-macOS.command</code> 自动解决权限弹窗并原地装入应用程序。</p>
         </div>
       </div>
     </section>
 
+    <!-- OTA Update -->
     <section id="ota-update">
       <div class="sec-head">
         <div>
-          <h2 class="sec-title">原地无感热更新 · 零磁盘膨胀原理</h2>
-          <p class="sec-sub">升级 100 次硬盘占用依然恒定，100% 保留密钥保险库、自研策略与持仓状态</p>
+          <h2 class="sec-title">原地无感更新 · 永不占多余硬盘</h2>
+          <p class="sec-sub">不用每次重新卸载重装，升级 100 次硬盘空间依然纹丝不动</p>
         </div>
       </div>
       <div class="grid-3">
         <div class="card">
-          <h3>① SHA-256 严格完整性校验</h3>
-          <p>客户端拉取最新 <code>release-manifest.json</code> 比对版本号与构建时间，下载后先校验完整 SHA-256 摘要，校验失败立即丢弃临时文件，绝不损坏当前可运行程序。</p>
+          <h3>① 自动验明正身（SHA-256）</h3>
+          <p>软件检测到新版本后自动下载并比对 SHA-256 指纹，确认文件 100% 完整无篡改才会开始替换，绝不损坏正在运行的旧版。</p>
         </div>
         <div class="card">
-          <h3>② 原子覆盖替换 · 缓存恒定 0 B</h3>
-          <p>校验通过后原子覆盖原安装路径（Windows Setup 支持 <code>/S</code> 静默覆盖，macOS 由 <code>Install-macOS.command</code> 替换 <code>/Applications/QuantPulse.app</code>），更新完毕与每次启动时自动清理 <code>.old / .new</code> 与临时包，<code>updateCacheBytes = 0</code>。</p>
+          <h3>② 原地覆盖，用完秒删旧包</h3>
+          <p>自动把新版覆盖到原来的位置，并在更新完和每次启动时自动彻底清空临时下载包与旧文件，更新缓存恒定 <code>0 B</code>（<code>updateCacheBytes = 0</code>）。</p>
         </div>
         <div class="card">
-          <h3>③ 用户数据物理隔离永不丢失</h3>
-          <p>程序本体与用户目录严格分离：AES-256-GCM 加密密钥保险库 <code>vault.enc</code>、交易记录、机器人配置、自定义 JS/Python 脚本全部保存在 <code>~/.quantpulse</code>（Windows 为 <code>%USERPROFILE%\.quantpulse</code>）。</p>
+          <h3>③ 钥匙、持仓和策略 100% 保留</h3>
+          <p>程序本体和你的个人数据彻底分开存放：加密钥匙库 <code>vault.enc</code>、交易记录与自研策略全在 <code>~/.quantpulse</code>（Windows 为 <code>%USERPROFILE%\.quantpulse</code>），更新零丢失。</p>
         </div>
       </div>
     </section>
@@ -704,23 +944,23 @@
 
   <footer>
     <div class="container">
-      QuantPulse 脉动量化 · MIT 开源协议 · 所有 API 密钥与策略仅存储在您的本机 AES-256-GCM 加密保险库<br/>
-      每次发版均由 <code>scripts/sync-portal-docs.py</code> 自动同步并校验本页使用说明与账户接入指南 · 风险提示：量化交易存在市场波动风险，实盘托管前请务必在内置高仿真模拟盘充分验证并开启硬风控熔断保护。
+      QuantPulse 脉动量化 · MIT 开源协议 · 所有 API 钥匙与策略仅加密保存在您的本机电脑<br/>
+      每次发版均由 <code>scripts/sync-portal-docs.py</code> 自动同步并校验本页小白教程与接入指南 · 风险提示：投资有风险，实盘托管前请务必先用内置免费模拟盘跑通并开启硬风控保护。
     </div>
   </footer>
 
   <script>
     const LABELS = {
-      'win-x64-setup': 'Windows 10/11 (x64) 安装向导（推荐 · 支持静默热更新）',
-      'win-x64-portable': 'Windows 10/11 (x64) 绿色免安装单文件',
-      'win-arm64-portable': 'Windows ARM64 绿色免安装单文件',
-      'mac-universal-dmg': 'macOS 通用版 (M1–M4 + Intel) DMG 磁盘镜像（推荐）',
-      'mac-universal-zip': 'macOS 通用版 (M1–M4 + Intel) ZIP 压缩包',
-      'mac-arm64-zip': 'macOS Apple Silicon (M1/M2/M3/M4) 原生加速版 ZIP',
-      'mac-x64-zip': 'macOS Intel (x86_64) 原生版 ZIP',
-      'macos-installer': 'macOS 一键原地安装/签名脚本 (Install-macOS.command)',
-      'bridges-bundle': '官方实盘桥接合集 (MT4 EA+网关 / MT5 EA+Python / 同花顺 QMT)',
-      'linux-x64-portable': 'Linux x86_64 原生单文件便携版 (.tar.gz)'
+      'win-x64-setup': 'Windows 10/11 安装向导（Windows 小白首选 · 支持一键热更新）',
+      'win-x64-portable': 'Windows 10/11 免安装绿色单文件（双击即开）',
+      'win-arm64-portable': 'Windows ARM64 绿色单文件',
+      'mac-universal-dmg': '苹果 macOS 通用安装包 DMG（Mac 小白首选 · M1–M4 + Intel）',
+      'mac-universal-zip': '苹果 macOS 通用版 ZIP 压缩包',
+      'mac-arm64-zip': '苹果 macOS M1/M2/M3/M4 专用加速版 ZIP',
+      'mac-x64-zip': '苹果 macOS Intel 芯片专用版 ZIP',
+      'macos-installer': 'Mac 一键放行与原地安装脚本 (Install-macOS.command)',
+      'bridges-bundle': '一键实盘连接小助手合集（含 Win/Mac 双击启动器 + MT4/MT5/同花顺/QMT）',
+      'linux-x64-portable': 'Linux x86_64 单文件便携版 (.tar.gz)'
     };
 
     function fmtSize(bytes) {
@@ -733,34 +973,52 @@
       const ua = navigator.userAgent || '';
       const plat = (navigator.platform || '').toLowerCase();
       if (ua.includes('Win') || plat.includes('win')) {
-        return { key: 'win-x64-setup', label: '已识别：Windows 桌面系统' };
+        return { key: 'win-x64-setup', label: '已识别：Windows 电脑' };
       }
       if (ua.includes('Mac') || plat.includes('mac')) {
-        return { key: 'mac-universal-dmg', label: '已识别：macOS (Apple Silicon / Intel 通用)' };
+        return { key: 'mac-universal-dmg', label: '已识别：苹果 Mac 电脑' };
       }
-      return { key: 'linux-x64-portable', label: '已识别：Linux 桌面系统' };
+      return { key: 'linux-x64-portable', label: '已识别：Linux 电脑' };
     }
 
-    // Account tab switching & "expand all" comparison mode
+    // Account tab switching, 5-market picker sync, and "expand all" mode
     const shell = document.getElementById('acct-shell');
     const tabs = Array.from(document.querySelectorAll('.acct-tab'));
     const panels = Array.from(document.querySelectorAll('.acct-panel'));
+    const picks = Array.from(document.querySelectorAll('.market-pick'));
     const toggleAllBtn = document.getElementById('toggle-all-accts');
 
-    function selectTab(name) {
+    const TAB_TO_PICK = {
+      paper: 'paper',
+      tencent: 'ths',
+      ths: 'ths',
+      mt5: 'mt5',
+      mt4: 'mt5',
+      crypto: 'crypto',
+      alpaca: 'alpaca'
+    };
+
+    function selectTab(name, scrollIntoShell) {
       shell.classList.remove('show-all');
-      toggleAllBtn.textContent = '展开全部对比';
+      toggleAllBtn.textContent = '展开全部市场对比';
       tabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
       panels.forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
+      const pickKey = TAB_TO_PICK[name] || name;
+      picks.forEach((pk) => pk.classList.toggle('active', pk.dataset.jump === pickKey));
+      if (scrollIntoShell) {
+        shell.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
     }
 
-    tabs.forEach((t) => t.addEventListener('click', () => selectTab(t.dataset.tab)));
+    tabs.forEach((t) => t.addEventListener('click', () => selectTab(t.dataset.tab, false)));
+    picks.forEach((pk) => pk.addEventListener('click', () => selectTab(pk.dataset.jump, true)));
+
     toggleAllBtn.addEventListener('click', () => {
       const expanded = shell.classList.toggle('show-all');
-      toggleAllBtn.textContent = expanded ? '收起为标签页' : '展开全部对比';
+      toggleAllBtn.textContent = expanded ? '收起为标签页' : '展开全部市场对比';
     });
 
-    // Copy command buttons (with legacy clipboard fallback)
+    // Copy command buttons (with fallback)
     document.querySelectorAll('.copy-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const pre = btn.parentElement.querySelector('pre');
@@ -802,16 +1060,15 @@
       }
       if (!mf || !mf.packages) return;
 
-      const verTag = `v${mf.version} · ${mf.commit || 'release'}`;
-      document.getElementById('ver-badge').textContent = verTag;
+      document.getElementById('ver-badge').textContent = `v${mf.version} · ${mf.commit || 'release'}`;
       document.getElementById('manifest-info').textContent =
-        `最新版本 v${mf.version} · 构建时间 ${mf.buildTimeISO} · 所有文件已通过 SHA-256 校验`;
+        `最新版本 v${mf.version} · 构建时间 ${mf.buildTimeISO} · 所有文件均已通过 SHA-256 校验`;
 
       const syncEl = document.getElementById('guide-sync-meta');
       if (syncEl) {
         const bCount = (mf.usageGuide && mf.usageGuide.brokersSupported) || 8;
         const brCount = (mf.usageGuide && mf.usageGuide.bridgeFiles) || 5;
-        syncEl.textContent = `v${mf.version} · 构建 ${mf.buildTimeISO} · Commit ${mf.commit || 'main'} · ${bCount} 大交易接口 · ${brCount} 套官方桥接`;
+        syncEl.textContent = `v${mf.version} · 构建 ${mf.buildTimeISO} · ${bCount} 大交易接口 · ${brCount} 套官方桥接`;
       }
       if (mf.driveFolderUrl) {
         document.getElementById('drive-folder-top').href = mf.driveFolderUrl;
@@ -827,7 +1084,7 @@
 
       const primary = mf.packages[detected.key] || mf.packages['win-x64-setup'] || Object.values(mf.packages)[0];
       if (primary) {
-        document.getElementById('primary-title').textContent = '推荐下载：' + (LABELS[detected.key] || primary.name);
+        document.getElementById('primary-title').textContent = '为你推荐：' + (LABELS[detected.key] || primary.name);
         document.getElementById('primary-meta').textContent =
           `${primary.name} · 仅 ${fmtSize(primary.sizeBytes)} · SHA-256 ${primary.sha256.slice(0, 16)}...`;
         document.getElementById('primary-dl').href = primary.url;
@@ -843,7 +1100,7 @@
       for (const [k, pkg] of Object.entries(mf.packages)) {
         const tr = document.createElement('tr');
         tr.innerHTML = `
-          <td style="font-weight:600;">${LABELS[k] || k}</td>
+          <td style="font-weight:620;">${LABELS[k] || k}</td>
           <td class="mono" style="font-size:12px;">${pkg.name}</td>
           <td class="mono">${fmtSize(pkg.sizeBytes)}</td>
           <td class="mono" style="font-size:11.5px; color:var(--muted);" title="${pkg.sha256}">${pkg.sha256.slice(0, 16)}…</td>

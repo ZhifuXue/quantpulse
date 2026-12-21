@@ -3,8 +3,8 @@
 Whenever modifying code, strategies, brokers, bridges, AI providers, packaging, or docs in `/home/antigravity/quantpulse`:
 
 1. **Always update the HTTP homepage usage & account-connection guide** (`docs/index.html` AND `README.md`):
-   - Keep `#quickstart`, `#accounts`, `#ai-brain`, `#downloads`, and `#ota-update` accurate and copy-paste ready.
-   - Any new/changed broker ID, local bridge port, bridge script filename, magic number, AI provider, or risk/UI default **must** be updated in `docs/index.html`, `README.md`, and `frontend/src/components/BrokersAndAI.tsx` (`BROKER_SETUP_GUIDES`).
+   - Keep `#quickstart`, `#accounts`, `#ai-brain`, `#faq`, `#downloads`, and `#ota-update` written in **plain, jargon-free beginner Chinese** understandable by total beginners in every market (A-share/HK, US, Forex/Gold, Crypto, AI), keeping advanced CLI flags/ports/protocols tucked inside collapsible `<details>` blocks so beginners are never overwhelmed.
+   - Any new/changed broker ID, local bridge port, bridge script filename, double-click launcher, magic number, AI provider, or risk/UI default **must** be updated in `docs/index.html`, `README.md`, and `frontend/src/components/BrokersAndAI.tsx` (`BROKER_SETUP_GUIDES`).
    - Run `python3 scripts/sync-portal-docs.py` (and `--verify`, gated automatically in `scripts/run-regression-suite.sh`).
 
 2. **Always keep GitHub & Google Drive 100% synchronized in-place**:

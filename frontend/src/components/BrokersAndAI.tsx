@@ -13,63 +13,63 @@ interface Props {
 
 const BROKER_SETUP_GUIDES: Record<string, { badge: string; steps: string[]; cmd?: string }> = {
   paper: {
-    badge: '零门槛首选',
+    badge: '新手第一步 · 免费练手',
     steps: [
-      '无需填写任何密钥，开箱即享毫秒级真实行情撮合。',
-      '内置复式记账、A股 T+1/印花税与滑点仿真，支持一键重置仿真资金。',
+      '什么账号钥匙都不用填！软件连的是真实实时行情，花的是虚拟钱，一分真钱都不会扣。',
+      '自带 A股 T+1、手续费与滑点模拟，建议先跑几天确认满意，再切去接自己的真钱户。',
     ],
   },
   tencent: {
-    badge: '国内免翻墙',
+    badge: '国内免翻墙 · 直接用',
     steps: [
-      '行情已强制 Proxy: nil 国内直连（含新浪 qfq.js 10年前复权），模拟托管免配即用。',
-      '实盘可运行券商 miniQMT 桥接服务，下方模式选「bridge」填 http://127.0.0.1:18666 与 Token 后测速。',
+      '看行情与模拟托管已经自动连好，关闭翻墙也能飞快直连，什么都不用配置。',
+      '想用真钱自动买 A股：向券商免费申请 miniQMT 并登录 → 下载桥接包双击「一键启动实盘桥接-Windows.bat」选 1 → 下方模式改选「本地实盘桥接 (bridge)」点测试连通即可。',
     ],
     cmd: 'pip install xtquant && python quantpulse_ths_qmt_bridge.py --mode qmt --port 18666 --qmt-path "C:\\国金证券QMT交易端\\userdata_mini" --account-id 你的资金账号 --token 你的口令',
   },
   ths: {
-    badge: '国内免翻墙',
+    badge: '国内免翻墙 · A股老用户',
     steps: [
-      '支持在行情终端一键导入同花顺 .blk / .ebk 自选股板块。',
-      '实盘推荐 --mode qmt，或用 --mode ths 对接 xiadan.exe，下方填 http://127.0.0.1:18668 并测试连通。',
+      '打开同花顺独立下单软件 (xiadan.exe) 并登录券商（或登录券商 miniQMT）。',
+      '下载桥接包双击「一键启动实盘桥接-Windows.bat」选 2（交易期间请勿最小化同花顺窗口）→ 下方模式选「bridge」点测试连通即可。',
     ],
     cmd: 'pip install easytrader && python quantpulse_ths_qmt_bridge.py --mode ths --port 18668 --xiadan-path "C:\\同花顺软件\\同花顺\\xiadan.exe" --token 你的口令',
   },
   mt5: {
-    badge: '外汇/黄金推荐',
+    badge: '黄金/外汇最简单推荐',
     steps: [
-      '打开 MT5 桌面端并点亮顶部「算法交易 (Algo Trading)」开关（魔术码 202615）。',
-      'Windows 安装 MetaTrader5 包后启动 Python HTTP 桥接；下方填 http://127.0.0.1:18675 测速。',
+      '打开电脑上的 MT5 并登录账户（建议先用免费 Demo 模拟户），点亮顶部绿色「算法交易 (Algo Trading)」按钮！',
+      '下载桥接包双击「一键启动实盘桥接-Windows.bat」选 3（保持黑框别关）→ 下方直接点「保存并测试连通」即可（专属魔术码 202615，绝不误平手动单）。',
     ],
     cmd: 'pip install MetaTrader5 && python quantpulse_mt5_bridge.py --port 18675 --token 你的口令',
   },
   mt4: {
-    badge: 'EA + 零依赖网关',
+    badge: '黄金/外汇 · 零依赖小助手',
     steps: [
-      '将 QuantPulse_MT4_Bridge.mq4 放入 MQL4/Experts，拖入图表并勾选「允许实时自动交易」（魔术码 202612）。',
-      '运行零依赖 quantpulse_mt4_bridge.py 自动读写 Common/Files；下方填 http://127.0.0.1:18674 测速。',
+      '把右侧下载的 QuantPulse_MT4_Bridge.mq4 放进 MT4「文件 → 打开数据文件夹 → MQL4/Experts」，拖到任意图表上勾选「允许实时自动交易」并点亮顶部「自动交易」（右上角出现笑脸 🙂）。',
+      'Windows 双击「一键启动实盘桥接-Windows.bat」选 4（Mac 双击「一键启动MT4连接助手-macOS.command」）→ 回来点测试连通即可。',
     ],
     cmd: 'python3 quantpulse_mt4_bridge.py --port 18674 --token 你的口令',
   },
   binance: {
-    badge: '仅开读取+交易',
+    badge: '炒币 · 严禁勾「提币」',
     steps: [
-      '强烈建议先在「testnet」使用 https://testnet.binance.vision 验证；实盘使用 https://api.binance.com。',
-      '创建 API Key 时严禁开启「提币」权限；内建 /api/v3/time 自动校时防 -1021，代理仅影响海外通道。',
+      '去币安官网「API 管理 → 创建 API」，权限只勾「读取 + 交易」，绝对不要勾「提币」（先用免费测试网 testnet.binance.vision 练手最安全！）。',
+      '把 API Key 和 Secret 粘贴到下方；国内打不开币安请在「可选代理地址」填梯子端口（如 Clash 填 http://127.0.0.1:7890），绝不影响 A股免翻墙！',
     ],
   },
   okx: {
-    badge: 'V5 三要素',
+    badge: '炒币 · 严禁勾「提币」',
     steps: [
-      '切至「testnet」即自动附加 x-simulated-trading: 1 连接 OKX Demo 模拟盘；实盘用 https://www.okx.com。',
-      '填入 API Key、API Secret 与 Passphrase（仅开读取+交易权限，禁开提币），保存至本地加密保险库。',
+      '去欧易官网「API → 申请 V5 API」（先切右上角「模拟交易」建免费模拟钥匙最稳），权限只勾「读取 + 交易」，绝对不要勾「提币」。',
+      '把 API Key、Secret 和你设的口令 (Passphrase) 填进下方；练手选「testnet」，真钱选「live」（国内需代理同样填本地代理地址）。',
     ],
   },
   alpaca: {
-    badge: '美股 T+0 免佣',
+    badge: '美股 · 送10万美元模拟金',
     steps: [
-      'Paper 模拟盘填 https://paper-api.alpaca.markets，Live 实盘填 https://api.alpaca.markets。',
-      '在 Alpaca 后台复制 APCA-API-KEY-ID（填入 API Key）与 Secret Key，保存后测速即可全托管。',
+      '去 alpaca.markets 免费注册即送 10 万美元美股模拟账户！在左侧选 Paper Trading，右侧点「Generate New Key」。',
+      '把生成的 Key ID 粘到 API Key、Secret Key 粘到 API Secret，下方模式选「paper」（真钱选 live）点测试连通即可。',
     ],
   },
 };
@@ -266,7 +266,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                 className="qp-btn qp-btn-sm"
                 style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
               >
-                查看完整图文主页教程 ↗
+                查看小白图文教程 ↗
               </a>
             </div>
 
@@ -282,7 +282,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
-                  <strong style={{ color: 'var(--text-primary)' }}>当前账户接入步骤</strong>
+                  <strong style={{ color: 'var(--text-primary)' }}>小白接户步骤</strong>
                   <span className="qp-tag blue" style={{ fontSize: 10 }}>{activeGuide.badge}</span>
                 </div>
                 <ol style={{ margin: '0 0 0 16px', padding: 0, lineHeight: 1.55 }}>
@@ -291,35 +291,40 @@ export const BrokersAndAI: React.FC<Props> = ({
                   ))}
                 </ol>
                 {activeGuide.cmd && (
-                  <div style={{ marginTop: 7, display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <code
-                      className="mono"
-                      style={{
-                        flex: 1,
-                        fontSize: 10.5,
-                        padding: '6px 8px',
-                        borderRadius: 6,
-                        background: 'var(--bg-subtle)',
-                        overflowX: 'auto',
-                        whiteSpace: 'nowrap',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      {activeGuide.cmd}
-                    </code>
-                    <button
-                      type="button"
-                      className="qp-btn qp-btn-sm"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(activeGuide.cmd || '').then(
-                          () => onNotify('已复制桥接启动命令'),
-                          () => onNotify('复制失败，请手动选中命令复制'),
-                        );
-                      }}
-                    >
-                      复制
-                    </button>
-                  </div>
+                  <details style={{ marginTop: 7 }}>
+                    <summary style={{ cursor: 'pointer', fontSize: 11, color: 'var(--text-muted)' }}>
+                      🔧 极客手动命令行（小白直接双击小助手即可，点此展开）
+                    </summary>
+                    <div style={{ marginTop: 6, display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <code
+                        className="mono"
+                        style={{
+                          flex: 1,
+                          fontSize: 10.5,
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: 'var(--bg-subtle)',
+                          overflowX: 'auto',
+                          whiteSpace: 'nowrap',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {activeGuide.cmd}
+                      </code>
+                      <button
+                        type="button"
+                        className="qp-btn qp-btn-sm"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(activeGuide.cmd || '').then(
+                            () => onNotify('已复制桥接启动命令'),
+                            () => onNotify('复制失败，请手动选中命令复制'),
+                          );
+                        }}
+                      >
+                        复制
+                      </button>
+                    </div>
+                  </details>
                 )}
               </div>
 

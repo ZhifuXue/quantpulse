@@ -30,7 +30,7 @@ HTML_END = "<!-- QP-DOC-STAMP-END -->"
 MD_START = "<!-- QP-README-STAMP-START -->"
 MD_END = "<!-- QP-README-STAMP-END -->"
 
-REQUIRED_ANCHORS = ("quickstart", "accounts", "ai-brain", "downloads", "ota-update")
+REQUIRED_ANCHORS = ("quickstart", "accounts", "ai-brain", "faq", "downloads", "ota-update")
 
 
 def parse_facts() -> dict:
