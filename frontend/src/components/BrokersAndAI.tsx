@@ -9,6 +9,7 @@ import type {
   BrokerProfile,
   CNBrokerPreset,
   LocalEnvScanResult,
+  LoginWatchStatus,
   OneClickConnectResponse,
   Position,
   Quote,
@@ -20,6 +21,7 @@ interface Props {
   cnBrokers?: CNBrokerPreset[];
   initialBridges?: BridgeFile[];
   envScan?: LocalEnvScanResult;
+  loginWatch?: LoginWatchStatus;
   liveSyncPortfolios?: Record<string, { account: AccountSnapshot; positions: Position[] }>;
   quotes?: Quote[];
   watchlist?: WatchlistItem[];
@@ -45,6 +47,7 @@ const FALLBACK_CN_BROKERS: CNBrokerPreset[] = [
     aliases: ['安信证券', '国投安信'],
     featured: true,
     qmtSupported: true,
+    officialDownloadUrl: 'https://www.essence.com.cn/download?type=1',
     thsNameHint: '同花顺列表选【国投证券】（老版本叫【安信证券】，同一个资金账号直接登录）',
     qmtKeywords: ['国投', '安信'],
     tdxKeywords: ['国投', '安信'],
@@ -57,6 +60,7 @@ export const BrokersAndAI: React.FC<Props> = ({
   cnBrokers,
   initialBridges,
   envScan,
+  loginWatch,
   aiConfig,
   aiProviders,
   uiMode = 'beginner',
@@ -74,6 +78,8 @@ export const BrokersAndAI: React.FC<Props> = ({
   const [selectedCNBrand, setSelectedCNBrand] = useState<string>('guotou');
   const [customCNBroker, setCustomCNBroker] = useState<string>('');
   const [scanState, setScanState] = useState<LocalEnvScanResult | undefined>(envScan);
+  const [watchState, setWatchState] = useState<LoginWatchStatus | undefined>(loginWatch);
+  const [launchingLogin, setLaunchingLogin] = useState(false);
   const [scanningEnv, setScanningEnv] = useState(false);
 
   // Pick optimal A-share direct broker channel automatically based on detected host environment
@@ -136,6 +142,12 @@ export const BrokersAndAI: React.FC<Props> = ({
     }
   }, [envScan]);
 
+  useEffect(() => {
+    if (loginWatch) {
+      setWatchState(loginWatch);
+    }
+  }, [loginWatch]);
+
   const activeCNPreset = useMemo(() => {
     if (customCNBroker.trim()) {
       return {
@@ -185,6 +197,37 @@ export const BrokersAndAI: React.FC<Props> = ({
       onNotify(`扫描提示：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setScanningEnv(false);
+    }
+  };
+
+  const handleLaunchBrokerLogin = async () => {
+    setLaunchingLogin(true);
+    try {
+      const res = await api.launchBrokerLogin({
+        brokerId: 'ths',
+        brokerBrand: activeCNPreset.name,
+        accountId: cnAccountId.trim(),
+        endpoint: cnChannel === 'direct_api' ? cnGatewayUrl.trim() : '',
+      });
+      if (res.watch) setWatchState(res.watch);
+      if (res.brokers) onBrokersChanged(res.brokers);
+      if (res.watch?.phase === 'connected' && res.watch.account) {
+        onAccountConnected?.(res.watch.account, res.watch.positions);
+      }
+      if (res.watch?.message) onNotify(res.watch.message);
+    } catch (e: unknown) {
+      onNotify(`登录入口提示：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLaunchingLogin(false);
+    }
+  };
+
+  const handleStopLoginWatch = async () => {
+    try {
+      const res = await api.stopLoginWatch();
+      if (res.watch) setWatchState(res.watch);
+    } catch {
+      setWatchState((prev) => (prev ? { ...prev, active: false, phase: 'stopped' } : prev));
     }
   };
 
@@ -478,6 +521,137 @@ export const BrokersAndAI: React.FC<Props> = ({
                   );
                 })}
               </div>
+            </div>
+
+            {/* Direct In-App Broker Login Entry + Background Auto-Attach Watcher */}
+            <div
+              id="card-broker-login-entry"
+              style={{
+                background: 'linear-gradient(135deg, #f8fbff 0%, #eff6ff 100%)',
+                border: '1.5px solid #93c5fd',
+                borderRadius: 13,
+                padding: '15px 18px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div style={{ flex: 1, minWidth: 260 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                    <span style={{ fontSize: 15, fontWeight: 750, color: '#1e3a8a' }}>
+                      🔐 一键登录【{activeCNPreset.shortName}】实盘账户
+                    </span>
+                    <span className="qp-tag green">登完 2 秒自动接管全自动交易</span>
+                  </div>
+                  <div style={{ fontSize: 12.5, color: '#334155', lineHeight: 1.55 }}>
+                    按证监会安全规定，券商交易密码与验证码必须在券商官方安全窗内输入（绝不经过第三方，防封号盗号）。
+                    点右侧按钮由软件自动拉起登录窗；若电脑还没装客户端，直接点下方正版一键获取，装完一登录本软件自动接管买卖！
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    id="btn-launch-broker-login"
+                    className="qp-btn qp-btn-primary"
+                    style={{ height: 42, padding: '0 22px', fontSize: 14, fontWeight: 700, whiteSpace: 'nowrap' }}
+                    disabled={launchingLogin}
+                    onClick={handleLaunchBrokerLogin}
+                  >
+                    {launchingLogin
+                      ? '正在拉起登录入口...'
+                      : watchState?.active
+                        ? `🟢 正在守望【${activeCNPreset.shortName}】登录...`
+                        : hasQMT || hasWin32
+                          ? `🔐 打开【${activeCNPreset.shortName}】官方登录窗`
+                          : `🔐 开始登录【${activeCNPreset.shortName}】（并自动守望接管）`}
+                  </button>
+                  {watchState?.active && (
+                    <button
+                      type="button"
+                      id="btn-stop-login-watch"
+                      className="qp-btn"
+                      style={{ height: 42 }}
+                      onClick={handleStopLoginWatch}
+                    >
+                      停止等待
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Official Verified Installer Links when no local PC broker exe is installed yet */}
+              {(!hasQMT && !hasWin32) && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    paddingTop: 6,
+                    borderTop: '1px dashed #bfdbfe',
+                  }}
+                >
+                  <span style={{ fontSize: 12, fontWeight: 650, color: '#1e40af' }}>电脑还没装交易端？官方正版直达：</span>
+                  {activeCNPreset.officialDownloadUrl && (
+                    <a
+                      href={activeCNPreset.officialDownloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="qp-btn qp-btn-sm"
+                      style={{ background: '#ffffff', textDecoration: 'none' }}
+                    >
+                      📥 {activeCNPreset.shortName}官网电脑端下载 ↗
+                    </a>
+                  )}
+                  <a
+                    href="https://download.10jqka.com.cn/ths/windows/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="qp-btn qp-btn-sm"
+                    style={{ background: '#ffffff', textDecoration: 'none' }}
+                  >
+                    📥 免费同花顺电脑版（支持国投等 100+ 券商）↗
+                  </a>
+                  <button
+                    type="button"
+                    className="qp-btn qp-btn-sm"
+                    style={{ background: '#ffffff' }}
+                    onClick={() => setWizMarket('us')}
+                  >
+                    零客户端直接登美股 Alpaca →
+                  </button>
+                </div>
+              )}
+
+              {/* Live Auto-Attach Watcher Feedback Strip */}
+              {watchState && watchState.phase !== 'idle' && (
+                <div
+                  id="login-watch-status"
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: 9,
+                    fontSize: 12.5,
+                    lineHeight: 1.55,
+                    background: watchState.phase === 'connected' ? '#ecfdf5' : '#ffffff',
+                    border: `1px solid ${watchState.phase === 'connected' ? '#6ee7b7' : '#bfdbfe'}`,
+                    color: watchState.phase === 'connected' ? '#065f46' : '#1e3a8a',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>{watchState.message}</span>
+                  {watchState.phase === 'connected' && onGoHome && (
+                    <button type="button" className="qp-btn qp-btn-sm qp-btn-primary" onClick={onGoHome}>
+                      查看真实持仓 →
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Step 2: Choose Direct Broker Auto-Trading Channel (3 100% Unattended Options) */}

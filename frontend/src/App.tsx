@@ -211,10 +211,29 @@ export default function App() {
         maybeAutoPopupUpdate(upd);
       } else if (topic === 'envScan' && payload) {
         setData((prev) => (prev ? { ...prev, envScan: payload as BootstrapData['envScan'] } : prev));
+      } else if (topic === 'brokers' && Array.isArray(payload)) {
+        setData((prev) => (prev ? { ...prev, brokers: payload as BootstrapData['brokers'] } : prev));
+      } else if (topic === 'loginWatch' && payload) {
+        const lw = payload as BootstrapData['loginWatch'];
+        setData((prev) => {
+          if (!prev) return prev;
+          if (lw?.phase === 'connected' && lw.account) {
+            setActiveBrokerId(lw.brokerId || 'ths');
+            notify(lw.message || '已自动接管券商实盘接口！');
+            return {
+              ...prev,
+              loginWatch: lw,
+              account: lw.account,
+              positions: lw.positions ?? prev.positions,
+              preferences: { ...prev.preferences, defaultBroker: lw.brokerId || 'ths' },
+            };
+          }
+          return { ...prev, loginWatch: lw };
+        });
       }
     });
     return stop;
-  }, [activeBrokerId, maybeAutoPopupUpdate]);
+  }, [activeBrokerId, maybeAutoPopupUpdate, notify]);
 
   const handleSwitchAccount = async (brokerId: string) => {
     // 0ms instant switch from cached snapshot first, then refresh live in background
@@ -665,6 +684,7 @@ export default function App() {
               cnBrokers={data.cnBrokers}
               initialBridges={data.bridges}
               envScan={data.envScan}
+              loginWatch={data.loginWatch}
               liveSyncPortfolios={data.liveSyncPortfolios}
               quotes={quotes}
               watchlist={data.watchlist}

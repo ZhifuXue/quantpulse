@@ -179,7 +179,12 @@ try:
     assert st == 200 and gw_ord["ok"] and len(gw_orders) == 1 and gw_ord["order"]["id"] == "QMT-E2E-1", f"direct_api unattended order failed: {gw_ord}"
 finally:
     gw_srv.shutdown()
-print(f"  [PASS] 100% Unattended Direct Broker Gateway (direct_api -> QMT mock, real balance/positions + direct order), Smart Paste & CN Catalog ({len(cat_res['brokers'])} brokers) verified!")
+
+st, lw_res = req("/api/brokers/login-launch", "POST", {"brokerId": "ths", "brokerBrand": "国投证券"})
+assert st == 200 and lw_res["ok"] and "essence.com.cn" in (lw_res["watch"].get("officialDownloadUrl") or ""), f"login-launch failed: {lw_res}"
+st, lw_stop = req("/api/brokers/login-watch/stop", "POST", {})
+assert st == 200 and lw_stop["ok"] and not lw_stop["watch"]["active"], f"login-watch/stop failed: {lw_stop}"
+print(f"  [PASS] 100% Unattended Direct Broker Gateway, In-App Login Launcher & Auto-Attach Watcher ({len(cat_res['brokers'])} CN brokers) verified!")
 
 # Test Live 8-Strategy Leaderboard Backtest
 st, lb = req("/api/backtest/leaderboard?symbol=sh600519&interval=1d&riskLevel=70")

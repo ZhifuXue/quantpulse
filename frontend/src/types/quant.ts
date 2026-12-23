@@ -164,10 +164,28 @@ export interface CNBrokerPreset {
   aliases: string[];
   featured?: boolean;
   qmtSupported: boolean;
+  officialDownloadUrl?: string;
   thsNameHint: string;
   qmtKeywords: string[];
   tdxKeywords: string[];
   note: string;
+}
+
+export interface LoginWatchStatus {
+  active: boolean;
+  brokerId: string;
+  brokerBrand: string;
+  brokerLabel: string;
+  phase: 'idle' | 'launched' | 'awaiting_install' | 'connected' | 'timeout' | 'stopped';
+  launchedExe?: string;
+  officialDownloadUrl?: string;
+  thsDownloadUrl: string;
+  message: string;
+  startedAt?: number;
+  expiresAt?: number;
+  connectedMode?: string;
+  account?: AccountSnapshot;
+  positions?: Position[];
 }
 
 export interface LocalEnvScanResult {
@@ -573,6 +591,7 @@ export interface BootstrapData {
   cnBrokers?: CNBrokerPreset[];
   bridges?: BridgeFile[];
   envScan?: LocalEnvScanResult;
+  loginWatch?: LoginWatchStatus;
   strategies: StrategyMeta[];
   marketPresets: MarketFrequencyProfile[];
   scripts: CustomScript[];

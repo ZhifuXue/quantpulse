@@ -538,5 +538,64 @@ func TestDirectAPIBrokerGatewayUnattendedExecution(t *testing.T) {
 	}
 }
 
+func TestLaunchBrokerLoginAutoAttach(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := market.NewRouter("")
+	guard := risk.NewGuardian(types.DefaultRiskConfig())
+	reg := NewRegistry(st, v, router, guard)
+	defer reg.StopLoginWatch()
+
+	// 1. When no local broker client is running, LaunchBrokerLogin returns verified official download URLs
+	status := reg.LaunchBrokerLogin(context.Background(), "ths", "国投证券", "", "", nil)
+	if status.Phase == "" || status.OfficialDownloadURL == "" || status.THSDownloadURL == "" {
+		t.Fatalf("expected official & THS download URLs in LaunchBrokerLogin, got: %+v", status)
+	}
+	if !strings.Contains(status.OfficialDownloadURL, "essence.com.cn") {
+		t.Fatalf("expected Guotou official download URL, got: %s", status.OfficialDownloadURL)
+	}
+	stopped := reg.StopLoginWatch()
+	if stopped.Active {
+		t.Fatalf("expected StopLoginWatch to deactivate watcher, got: %+v", stopped)
+	}
+
+	// 2. When a live broker gateway comes online at the endpoint, LaunchBrokerLogin connects immediately
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true,"mode":"qmt"}`))
+		case "/account":
+			_, _ = w.Write([]byte(`{"currency":"CNY","cash":500000,"equity":500000,"buyingPower":500000}`))
+		case "/positions":
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+
+	// Configure ths endpoint to our mock gateway so auto_pc probe discovers it immediately
+	_, _ = reg.Configure("ths", BrokerUpdatePayload{Enabled: true, Mode: "bridge", Endpoint: srv.URL})
+	connectedCh := make(chan LoginWatchStatus, 1)
+	res := reg.LaunchBrokerLogin(context.Background(), "ths", "国投证券", "", srv.URL, func(s LoginWatchStatus, _ []types.BrokerProfile) {
+		if s.Phase == "connected" {
+			select {
+			case connectedCh <- s:
+			default:
+			}
+		}
+	})
+	if res.Phase != "connected" || res.Account == nil || math.Abs(res.Account.Equity-500000) > 0.01 {
+		t.Fatalf("expected immediate auto-attach when gateway is online, got: %+v", res)
+	}
+}
+
+
 
 

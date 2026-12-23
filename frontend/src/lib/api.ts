@@ -127,6 +127,21 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  launchBrokerLogin: (payload: { brokerId?: string; brokerBrand: string; accountId?: string; endpoint?: string }) =>
+    request<{ ok: boolean; watch: import('../types/quant').LoginWatchStatus; brokers: BrokerProfile[] }>(
+      '/api/brokers/login-launch',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  stopLoginWatch: () =>
+    request<{ ok: boolean; watch: import('../types/quant').LoginWatchStatus }>('/api/brokers/login-watch/stop', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
   getPublicExitIP: (proxyUrl = '') =>
     request<{ ok: boolean; ip: string; proxyUsed?: string; error?: string }>(
       `/api/brokers/public-ip${proxyUrl ? `?proxyUrl=${encodeURIComponent(proxyUrl)}` : ''}`

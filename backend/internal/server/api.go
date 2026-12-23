@@ -235,6 +235,7 @@ func (s *Server) StartBackground() {
 func (s *Server) StopBackground() {
 	s.Daemon.Stop()
 	s.Updater.Stop()
+	s.Brokers.StopLoginWatch()
 	s.Brokers.StopManagedBridges()
 }
 
@@ -294,6 +295,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/brokers/cn-catalog", s.handleBrokerCNCatalog)
 	mux.HandleFunc("/api/brokers/scan", s.handleBrokerScan)
 	mux.HandleFunc("/api/brokers/one-click-connect", s.handleBrokerOneClickConnect)
+	mux.HandleFunc("/api/brokers/login-launch", s.handleBrokerLoginLaunch)
+	mux.HandleFunc("/api/brokers/login-watch", s.handleBrokerLoginWatch)
+	mux.HandleFunc("/api/brokers/login-watch/stop", s.handleBrokerLoginWatchStop)
 	mux.HandleFunc("/api/brokers/public-ip", s.handleBrokerPublicIP)
 	mux.HandleFunc("/api/brokers/test-webhook", s.handleTestWebhook)
 	mux.HandleFunc("/api/bridges", s.handleBridges)
@@ -430,6 +434,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		"cnBrokers":          broker.CNBrokerCatalog(),
 		"bridges":            bridgeList,
 		"envScan":            envScan,
+		"loginWatch":         s.Brokers.LoginWatchState(),
 		"strategies":         strategy.ListBuiltinMeta(),
 		"marketPresets":      strategy.MarketFrequencyProfiles(),
 		"scripts":            snap.CustomScripts,
@@ -944,6 +949,59 @@ func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleBrokerLoginLaunch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		BrokerID    string `json:"brokerId"`
+		BrokerBrand string `json:"brokerBrand"`
+		AccountID   string `json:"accountId"`
+		Endpoint    string `json:"endpoint"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	st := s.Brokers.LaunchBrokerLogin(ctx, req.BrokerID, req.BrokerBrand, req.AccountID, req.Endpoint, func(ws broker.LoginWatchStatus, brokers []types.BrokerProfile) {
+		s.Broadcast("loginWatch", ws)
+		s.Broadcast("brokers", brokers)
+		if ws.Phase == "connected" {
+			if ws.Account != nil {
+				s.Broadcast("account", *ws.Account)
+			}
+			if ws.Positions != nil {
+				s.Broadcast("positions", ws.Positions)
+			}
+		}
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"watch":   st,
+		"brokers": s.Brokers.ListProfiles(),
+	})
+}
+
+func (s *Server) handleBrokerLoginWatch(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"watch": s.Brokers.LoginWatchState(),
+	})
+}
+
+func (s *Server) handleBrokerLoginWatchStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	st := s.Brokers.StopLoginWatch()
+	s.Broadcast("loginWatch", st)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "watch": st})
 }
 
 func (s *Server) handleBrokerPublicIP(w http.ResponseWriter, r *http.Request) {
