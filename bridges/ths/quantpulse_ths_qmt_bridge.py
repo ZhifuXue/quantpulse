@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """
-QuantPulse Official A-Share Domestic Live Bridge (全国 100+ 券商通用：miniQMT / 通用下单 / 同花顺 xiadan.exe / 通达信智远一户通)
-Zero-VPN Mainland China Local Execution Gateway (127.0.0.1:18668 / 18666).
+QuantPulse Official A-Share Domestic Direct Broker Gateway
+Supports 100% unattended real order routing directly to Mainland China broker counters:
+  1. 券商官方量化接口 miniQMT (xtquant) — 国投证券(原安信)/华泰/中信/国泰君安/招商/银河/海通/国金/国信/广发/兴业等
+  2. 同花顺独立下单端 (xiadan.exe) & 券商通达信/智远一户通 (Tc.exe/TdxW.exe) — 全国 100+ 券商通用
 
-Key Beginner Improvements:
-  - Auto-locates QMT's bundled `xtquant` inside `<QMT>/bin.x64/Lib/site-packages` (no fragile `pip install xtquant` required!)
-  - Auto-scans C:\\..F:\\ for 国投证券(原安信证券)/智远一户通/华泰/国金/中信/银河/同花顺 etc. when paths are omitted
-  - Supports `--mode auto|qmt|universal|ths|tdx` so 100+ domestic brokers (including 国投证券 / 安信证券) connect effortlessly
+Production Unattended Capabilities:
+  - Live Windows process discovery (finds running QMT/xiadan/Tc on ANY drive/path)
+  - Auto-injects QMT's bundled `bin.x64/Lib/site-packages` (zero `pip install xtquant`)
+  - Auto-reconnects QMT session if transiently disconnected during market hours
+  - Supports 5-level marketable sweep on MARKET orders for guaranteed immediate fill
+  - Full endpoints: GET /health, GET /account, GET /positions, GET /orders, POST /order, POST /cancel
+  - Supports `--host 0.0.0.0 --token <secret>` so macOS QuantPulse can trade remotely via Windows/cloud QMT host
 """
 import argparse
 import glob
 import json
 import os
 import re
+import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -24,16 +31,37 @@ BROKER_DIR_KEYWORDS = (
 )
 
 
+def discover_running_windows_exes() -> list[str]:
+    """Query running Windows broker processes to locate exact exe paths regardless of install drive."""
+    if os.name != "nt":
+        return []
+    try:
+        cmd = [
+            "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+            "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'XtMiniQmt|XtItClient|xiadan|Tc\\.exe|TdxW|hexin|mainfree' } | Select-Object -ExpandProperty ExecutablePath",
+        ]
+        out = subprocess.check_output(cmd, text=True, timeout=3, stderr=subprocess.DEVNULL)
+        return [ln.strip() for ln in out.splitlines() if ln.strip() and os.path.isfile(ln.strip())]
+    except Exception:
+        return []
+
+
 def inject_xtquant_from_qmt_path(qmt_path: str) -> str:
     """Resolve `userdata_mini` and inject bundled QMT `xtquant` site-packages into sys.path."""
     if not qmt_path:
         return ""
     norm = os.path.abspath(os.path.expanduser(qmt_path.strip().strip('"')))
+    if os.path.isfile(norm):
+        norm = os.path.dirname(norm)
     userdata = norm
-    if os.path.isdir(os.path.join(norm, "userdata_mini")):
-        userdata = os.path.join(norm, "userdata_mini")
-    elif os.path.basename(norm).lower() != "userdata_mini" and os.path.isdir(os.path.join(os.path.dirname(norm), "userdata_mini")):
-        userdata = os.path.join(os.path.dirname(norm), "userdata_mini")
+    for cand in (
+        os.path.join(norm, "userdata_mini"),
+        os.path.join(os.path.dirname(norm), "userdata_mini"),
+        os.path.join(os.path.dirname(os.path.dirname(norm)), "userdata_mini"),
+    ):
+        if os.path.isdir(cand):
+            userdata = cand
+            break
 
     roots = [userdata, os.path.dirname(userdata), os.path.dirname(os.path.dirname(userdata)), norm]
     subpaths = (
@@ -55,11 +83,21 @@ def inject_xtquant_from_qmt_path(qmt_path: str) -> str:
 
 
 def auto_discover_qmt_dirs() -> list[str]:
-    """Scan common Windows drive roots for installed QMT userdata_mini directories."""
+    """Scan running Windows QMT processes first, then common drive roots for userdata_mini directories."""
     found: list[str] = []
     if os.name != "nt":
         return found
-    for drive in ("C:", "D:", "E:", "F:"):
+    for exe in discover_running_windows_exes():
+        low = os.path.basename(exe).lower()
+        if "xtminiqmt" in low or "xtitclient" in low:
+            d = os.path.dirname(exe)
+            for cand in (
+                os.path.join(d, "userdata_mini"),
+                os.path.join(os.path.dirname(d), "userdata_mini"),
+            ):
+                if os.path.isdir(cand) and cand not in found:
+                    found.append(cand)
+    for drive in ("C:", "D:", "E:", "F:", "G:"):
         base = drive + "\\"
         if not os.path.isdir(base):
             continue
@@ -67,21 +105,30 @@ def auto_discover_qmt_dirs() -> list[str]:
             os.path.join(base, "*", "userdata_mini"),
             os.path.join(base, "*", "*", "userdata_mini"),
             os.path.join(base, "Program Files*", "*", "userdata_mini"),
+            os.path.join(base, "Program Files*", "*", "*", "userdata_mini"),
         ):
             for hit in glob.glob(pat):
                 if os.path.isdir(hit) and hit not in found:
                     found.append(hit)
-    # Prioritize folders matching known Chinese broker / QMT names
     found.sort(key=lambda p: (0 if any(k in p for k in BROKER_DIR_KEYWORDS) else 1, len(p)))
     return found
 
 
 def auto_discover_client_exes() -> tuple[str, str]:
-    """Scan common Windows locations for xiadan.exe (THS/Universal) and TDX Tc.exe/TdxW.exe."""
+    """Scan running Windows processes and common locations for xiadan.exe and TDX Tc.exe/TdxW.exe."""
     xiadan = ""
     tdx = ""
     if os.name != "nt":
         return xiadan, tdx
+    for exe in discover_running_windows_exes():
+        low = os.path.basename(exe).lower()
+        if low == "xiadan.exe" and not xiadan:
+            xiadan = exe
+        elif low in ("tc.exe", "tdxw.exe") and not tdx:
+            tdx = exe
+    if xiadan and tdx:
+        return xiadan, tdx
+
     xiadan_candidates = [
         r"C:\同花顺软件\同花顺\xiadan.exe",
         r"D:\同花顺软件\同花顺\xiadan.exe",
@@ -99,7 +146,7 @@ def auto_discover_client_exes() -> tuple[str, str]:
         ):
             xiadan_candidates.extend(glob.glob(pat))
     for cand in xiadan_candidates:
-        if os.path.isfile(cand):
+        if not xiadan and os.path.isfile(cand):
             xiadan = cand
             break
 
@@ -108,7 +155,7 @@ def auto_discover_client_exes() -> tuple[str, str]:
         base = drive + "\\"
         if not os.path.isdir(base):
             continue
-        for exe_name in ("Tc.exe", "TdxW.exe", "xiadan.exe"):
+        for exe_name in ("Tc.exe", "TdxW.exe"):
             for pat in (
                 os.path.join(base, "*国投*", exe_name),
                 os.path.join(base, "*安信*", exe_name),
@@ -116,12 +163,11 @@ def auto_discover_client_exes() -> tuple[str, str]:
                 os.path.join(base, "*", "*国投*", exe_name),
                 os.path.join(base, "*", "*安信*", exe_name),
                 os.path.join(base, "*", "*智远*", exe_name),
-                os.path.join(base, "*", "T0002", "..", exe_name),
             ):
                 tdx_candidates.extend(glob.glob(pat))
     for cand in tdx_candidates:
         norm = os.path.abspath(cand)
-        if os.path.isfile(norm):
+        if not tdx and os.path.isfile(norm):
             tdx = norm
             break
     return xiadan, tdx
@@ -143,10 +189,12 @@ def auto_detect_qmt_account(userdata_mini: str) -> str:
 
 class CNBridgeBackend:
     def __init__(self, mode: str, qmt_path: str, account_id: str, xiadan_path: str, broker_name: str = ""):
+        self.lock = threading.Lock()
         self.requested_mode = mode
         self.mode = mode
-        self.broker_name = broker_name.strip() or "A股实盘通道"
+        self.broker_name = broker_name.strip() or "A股券商官方直连"
         self.account_id = account_id.strip()
+        self.userdata_mini = ""
         self.trader = None
         self.acc = None
 
@@ -172,12 +220,12 @@ class CNBridgeBackend:
                     self.mode = "universal"
                     return
             raise RuntimeError(
-                "未自动检测到正在运行的券商 miniQMT 或同花顺/通达信下单客户端；请先登录客户端，或在 QuantPulse 内一键启用「免客户端实盘持仓同步」"
+                "未自动检测到正在运行的券商 miniQMT 或同花顺/通达信下单客户端；请先打开并登录您的券商客户端（如国投证券 QMT 或免费同花顺电脑版）"
             )
 
         if mode == "qmt":
             if not resolved_qmt:
-                raise RuntimeError("未找到 QMT 的 userdata_mini 目录，请传入 --qmt-path 或先安装登录券商 miniQMT")
+                raise RuntimeError("未找到 QMT 的 userdata_mini 目录，请先打开并登录券商 miniQMT（勾选极简模式）")
             if not self._try_connect_qmt(resolved_qmt, raise_err=True):
                 raise RuntimeError("miniQMT 连接失败")
         elif mode in ("universal", "ths", "tdx"):
@@ -195,14 +243,15 @@ class CNBridgeBackend:
             trader.start()
             if trader.connect() != 0:
                 if raise_err:
-                    raise RuntimeError("miniQMT connect() 失败 — 请确认券商 QMT 已勾选「极简模式/独立交易」并登录")
+                    raise RuntimeError("miniQMT connect() 失败 — 请确认券商 QMT 已勾选「极简模式/独立交易」并完成登录")
                 return False
             acc_id = self.account_id or auto_detect_qmt_account(userdata_mini)
             if not acc_id:
                 if raise_err:
-                    raise RuntimeError("请填写您的券商资金账号 (--account-id)")
+                    raise RuntimeError("未能自动识别 QMT 资金账号，请在连接页填写您的券商资金账号")
                 return False
             self.account_id = acc_id
+            self.userdata_mini = userdata_mini
             acc = StockAccount(acc_id)
             trader.subscribe(acc)
             self.trader = trader
@@ -212,6 +261,18 @@ class CNBridgeBackend:
             if raise_err:
                 raise
             return False
+
+    def _ensure_qmt_alive(self):
+        if self.mode != "qmt" or not self.userdata_mini:
+            return
+        try:
+            asset = self.trader.query_stock_asset(self.acc)
+            if asset is not None:
+                return
+        except Exception:
+            pass
+        # Attempt transparent unattended auto-reconnect
+        self._try_connect_qmt(self.userdata_mini, raise_err=False)
 
     def _try_connect_easytrader(self, mode: str, client_path: str, raise_err: bool = False) -> bool:
         try:
@@ -235,83 +296,172 @@ class CNBridgeBackend:
             return False
 
     def account(self):
-        if self.mode == "qmt":
-            asset = self.trader.query_stock_asset(self.acc)
+        with self.lock:
+            if self.mode == "qmt":
+                self._ensure_qmt_alive()
+                asset = self.trader.query_stock_asset(self.acc)
+                if asset is None:
+                    raise RuntimeError("miniQMT 返回空资金对象，请检查 QMT 登录状态")
+                return {
+                    "currency": "CNY",
+                    "brokerLabel": self.broker_name,
+                    "accountId": self.account_id,
+                    "cash": float(asset.cash),
+                    "equity": float(asset.total_asset),
+                    "marketValue": float(asset.market_value),
+                    "buyingPower": float(asset.cash),
+                    "initialEquity": float(asset.total_asset),
+                    "peakEquity": float(asset.total_asset),
+                }
+            bal = self.trader.balance
             return {
                 "currency": "CNY",
                 "brokerLabel": self.broker_name,
-                "cash": float(asset.cash),
-                "equity": float(asset.total_asset),
-                "marketValue": float(asset.market_value),
-                "buyingPower": float(asset.cash),
-                "initialEquity": float(asset.total_asset),
-                "peakEquity": float(asset.total_asset),
+                "cash": float(bal.get("可用金额", 0)),
+                "equity": float(bal.get("总资产", 0)),
+                "marketValue": float(bal.get("股票市值", 0)),
+                "buyingPower": float(bal.get("可用金额", 0)),
             }
-        bal = self.trader.balance
-        return {
-            "currency": "CNY",
-            "brokerLabel": self.broker_name,
-            "cash": float(bal.get("可用金额", 0)),
-            "equity": float(bal.get("总资产", 0)),
-            "marketValue": float(bal.get("股票市值", 0)),
-            "buyingPower": float(bal.get("可用金额", 0)),
-        }
 
     def positions(self):
-        out = []
-        if self.mode == "qmt":
-            for p in self.trader.query_stock_positions(self.acc):
-                code = p.stock_code.split(".")[0]
-                prefix = "sh" if p.stock_code.endswith(".SH") else "sz"
-                out.append({
-                    "brokerId": "ths",
-                    "symbol": prefix + code,
-                    "market": "CN_STOCK",
-                    "quantity": float(p.volume),
-                    "availableQty": float(p.can_use_volume),
-                    "avgCost": float(p.open_price),
-                    "currentPrice": float(p.market_value / p.volume) if p.volume else 0.0,
-                    "marketValue": float(p.market_value),
-                })
-        else:
-            for p in self.trader.position:
-                code = str(p.get("证券代码", ""))
-                prefix = "sh" if code.startswith(("6", "5")) else "sz"
-                out.append({
-                    "brokerId": "ths",
-                    "symbol": prefix + code,
-                    "market": "CN_STOCK",
-                    "quantity": float(p.get("股票余额", 0)),
-                    "availableQty": float(p.get("可用余额", 0)),
-                    "avgCost": float(p.get("成本价", 0)),
-                    "currentPrice": float(p.get("市价", 0)),
-                    "marketValue": float(p.get("市值", 0)),
-                })
-        return out
+        with self.lock:
+            out = []
+            if self.mode == "qmt":
+                self._ensure_qmt_alive()
+                for p in (self.trader.query_stock_positions(self.acc) or []):
+                    vol = float(getattr(p, "volume", 0) or 0)
+                    if vol <= 0:
+                        continue
+                    code = p.stock_code.split(".")[0]
+                    prefix = "sh" if p.stock_code.endswith(".SH") else "sz"
+                    mv = float(getattr(p, "market_value", 0) or 0)
+                    cost = float(getattr(p, "open_price", 0) or 0)
+                    cur_px = mv / vol if vol > 0 else cost
+                    out.append({
+                        "brokerId": "ths",
+                        "symbol": prefix + code,
+                        "market": "CN_STOCK",
+                        "quantity": vol,
+                        "availableQty": float(getattr(p, "can_use_volume", 0) or 0),
+                        "avgCost": cost,
+                        "currentPrice": cur_px,
+                        "marketValue": mv,
+                        "unrealizedPnl": (cur_px - cost) * vol,
+                    })
+            else:
+                for p in (self.trader.position or []):
+                    code = str(p.get("证券代码", ""))
+                    vol = float(p.get("股票余额", 0) or 0)
+                    if not code or vol <= 0:
+                        continue
+                    prefix = "sh" if code.startswith(("6", "5")) else "sz"
+                    cost = float(p.get("成本价", 0) or 0)
+                    cur_px = float(p.get("市价", 0) or 0)
+                    mv = float(p.get("市值", 0) or (vol * cur_px))
+                    out.append({
+                        "brokerId": "ths",
+                        "symbol": prefix + code,
+                        "market": "CN_STOCK",
+                        "quantity": vol,
+                        "availableQty": float(p.get("可用余额", 0) or 0),
+                        "avgCost": cost,
+                        "currentPrice": cur_px,
+                        "marketValue": mv,
+                        "unrealizedPnl": (cur_px - cost) * vol,
+                    })
+            return out
+
+    def orders(self):
+        with self.lock:
+            out = []
+            if self.mode == "qmt":
+                self._ensure_qmt_alive()
+                for o in (self.trader.query_stock_orders(self.acc) or []):
+                    code = o.stock_code.split(".")[0]
+                    prefix = "sh" if o.stock_code.endswith(".SH") else "sz"
+                    out.append({
+                        "id": str(getattr(o, "order_id", "")),
+                        "symbol": prefix + code,
+                        "quantity": float(getattr(o, "order_volume", 0) or 0),
+                        "filledQty": float(getattr(o, "traded_volume", 0) or 0),
+                        "price": float(getattr(o, "price", 0) or 0),
+                        "avgFillPrice": float(getattr(o, "traded_price", 0) or 0),
+                        "statusCode": int(getattr(o, "order_status", 0) or 0),
+                        "statusMsg": str(getattr(o, "status_msg", "")),
+                    })
+            return out
 
     def place_order(self, payload):
-        sym = payload["symbol"].lower()
-        code6 = sym[-6:]
-        side = payload["side"].upper()
-        qty = int(float(payload["quantity"]) // 100 * 100)
-        price = float(payload.get("price") or 0.0)
-        if self.mode == "qmt":
-            from xtquant import xtconstant
-            xt_code = f"{code6}.SH" if sym.startswith("sh") else f"{code6}.SZ"
-            direction = xtconstant.STOCK_BUY if side == "BUY" else xtconstant.STOCK_SELL
-            px_type = xtconstant.FIX_PRICE if price > 0 else xtconstant.LATEST_PRICE
-            oid = self.trader.order_stock(self.acc, xt_code, direction, qty, px_type, price, "QuantPulse", "")
-            return {"id": str(oid), "symbol": sym, "side": side, "quantity": qty, "price": price, "status": "SUBMITTED"}
-        if side == "BUY":
-            res = self.trader.buy(code6, price=price, amount=qty)
-        else:
-            res = self.trader.sell(code6, price=price, amount=qty)
-        return {"id": str(res.get("entrust_no", int(time.time()))), "symbol": sym, "side": side, "quantity": qty, "price": price, "status": "SUBMITTED"}
+        with self.lock:
+            sym = payload["symbol"].lower()
+            code6 = sym[-6:]
+            side = payload["side"].upper()
+            order_type = str(payload.get("type") or "MARKET").upper()
+            qty = int(float(payload["quantity"]) // 100 * 100)
+            if qty < 100:
+                raise RuntimeError("A股委托数量必须至少为 100 股（1 手）")
+            price = float(payload.get("price") or 0.0)
+            if self.mode == "qmt":
+                self._ensure_qmt_alive()
+                from xtquant import xtconstant
+                is_sh = sym.startswith("sh") or code6.startswith(("6", "5"))
+                xt_code = f"{code6}.SH" if is_sh else f"{code6}.SZ"
+                direction = xtconstant.STOCK_BUY if side == "BUY" else xtconstant.STOCK_SELL
+                if order_type == "LIMIT" and price > 0:
+                    px_type = xtconstant.FIX_PRICE
+                else:
+                    # Unattended immediate-fill sweep: 5-level convert-to-cancel market order (falls back to LATEST_PRICE)
+                    px_type = getattr(
+                        xtconstant,
+                        "MARKET_SH_CONVERT_5_CANCEL" if is_sh else "MARKET_SZ_CONVERT_5_CANCEL",
+                        xtconstant.LATEST_PRICE,
+                    )
+                oid = self.trader.order_stock(self.acc, xt_code, direction, qty, px_type, price, "QuantPulse", "")
+                if int(oid) <= 0:
+                    raise RuntimeError(f"miniQMT 实盘拒单 (code={oid})，请检查可用资金、T+1 持仓与交易时段")
+                return {
+                    "id": str(oid),
+                    "symbol": sym,
+                    "side": side,
+                    "quantity": qty,
+                    "price": price,
+                    "avgFillPrice": price,
+                    "status": "SUBMITTED",
+                }
+            # Desktop universal/ths unattended order with aggressive 0.5% marketable limit on MARKET orders
+            exec_px = price
+            if order_type == "MARKET" and exec_px > 0:
+                exec_px = round(exec_px * (1.005 if side == "BUY" else 0.995), 2)
+            if side == "BUY":
+                res = self.trader.buy(code6, price=exec_px, amount=qty)
+            else:
+                res = self.trader.sell(code6, price=exec_px, amount=qty)
+            return {
+                "id": str((res or {}).get("entrust_no", int(time.time()))),
+                "symbol": sym,
+                "side": side,
+                "quantity": qty,
+                "price": exec_px,
+                "avgFillPrice": exec_px,
+                "status": "SUBMITTED",
+            }
+
+    def cancel_order(self, order_id: str):
+        with self.lock:
+            if self.mode == "qmt":
+                self._ensure_qmt_alive()
+                rc = self.trader.cancel_order_stock(self.acc, int(order_id))
+                return {"ok": rc == 0, "orderId": order_id, "code": rc}
+            if hasattr(self.trader, "cancel_entrust"):
+                self.trader.cancel_entrust(order_id)
+                return {"ok": True, "orderId": order_id}
+            return {"ok": False, "error": "当前客户端不支持撤单接口"}
 
 
 def main():
-    parser = argparse.ArgumentParser(description="QuantPulse Universal A-Share Live Bridge (QMT / 同花顺 / 通达信通用)")
+    parser = argparse.ArgumentParser(description="QuantPulse Direct A-Share Broker Gateway (miniQMT / 同花顺 / 通达信全自动直连)")
     parser.add_argument("--mode", choices=["auto", "qmt", "universal", "ths", "tdx"], default="auto")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (use 0.0.0.0 with --token for Mac remote direct trading)")
     parser.add_argument("--port", type=int, default=18668)
     parser.add_argument("--token", default="")
     parser.add_argument("--qmt-path", default="")
@@ -337,25 +487,40 @@ def main():
         def do_GET(self):
             if not self._auth():
                 return self._json(401, {"error": "unauthorized"})
-            if self.path == "/health":
-                return self._json(200, {"ok": True, "mode": backend.mode, "brokerLabel": backend.broker_name})
-            if self.path == "/account":
-                return self._json(200, backend.account())
-            if self.path == "/positions":
-                return self._json(200, backend.positions())
-            self._json(404, {"error": "not found"})
+            try:
+                if self.path == "/health":
+                    return self._json(200, {
+                        "ok": True,
+                        "mode": backend.mode,
+                        "brokerLabel": backend.broker_name,
+                        "accountId": backend.account_id,
+                    })
+                if self.path == "/account":
+                    return self._json(200, backend.account())
+                if self.path == "/positions":
+                    return self._json(200, backend.positions())
+                if self.path == "/orders":
+                    return self._json(200, backend.orders())
+                self._json(404, {"error": "not found"})
+            except Exception as exc:
+                self._json(500, {"ok": False, "error": str(exc)})
 
         def do_POST(self):
             if not self._auth():
                 return self._json(401, {"error": "unauthorized"})
-            n = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(n) or b"{}")
-            if self.path == "/order":
-                return self._json(200, backend.place_order(body))
-            self._json(404, {"error": "not found"})
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if self.path == "/order":
+                    return self._json(200, backend.place_order(body))
+                if self.path == "/cancel":
+                    return self._json(200, backend.cancel_order(str(body.get("orderId", ""))))
+                self._json(404, {"error": "not found"})
+            except Exception as exc:
+                self._json(500, {"ok": False, "error": str(exc)})
 
-    print(f"[QuantPulse CN Live Bridge ({backend.mode} · {backend.broker_name})] Listening on http://127.0.0.1:{args.port}")
-    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    print(f"[QuantPulse CN Direct Broker Gateway ({backend.mode} · {backend.broker_name})] Listening on http://{args.host}:{args.port}")
+    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

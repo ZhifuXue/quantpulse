@@ -145,14 +145,16 @@ func (s *Server) StartBackground() {
 		s.scanMu.Unlock()
 		s.Broadcast("envScan", scan)
 	}()
-	// Periodic throttled live watchlist quote push over WebSocket (every 3s while clients are connected)
+	// Periodic throttled live watchlist quote & real-broker portfolio push over WebSocket (every 3s while clients are connected)
 	go func() {
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
+		tickCount := 0
 		for range ticker.C {
 			if s.wsClientCount() == 0 {
 				continue
 			}
+			tickCount++
 			snap := s.Store.Snapshot()
 			seen := make(map[string]bool, len(snap.Watchlist))
 			syms := make([]string, 0, len(snap.Watchlist)+4)
@@ -190,17 +192,42 @@ func (s *Server) StartBackground() {
 			}
 			activeAcct := paperAcct
 			activePos := paperPos
-			for bid := range snap.LiveSyncAccounts {
-				if mtmAcct, mtmPos, ok := s.Brokers.MarkLiveSyncToMarket(bid, priceMap); ok {
-					if bid == activeBroker {
-						activeAcct = mtmAcct
-						activePos = mtmPos
+			pushedRealDirect := false
+
+			// Sync live direct broker interfaces (miniQMT / Native Win32 / Alpaca / MT5 / Binance / OKX) every 6s
+			if activeBroker != "paper" && tickCount%2 == 0 {
+				if ad, aerr := s.Brokers.Get(activeBroker); aerr == nil {
+					prof := ad.Profile()
+					if prof.Connected && (prof.Mode == "bridge" || prof.Mode == "native_win32" || prof.Mode == "live" || prof.Mode == "testnet") {
+						bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
+						if liveAcct, lerr := ad.GetAccount(bctx); lerr == nil {
+							activeAcct = liveAcct
+							if livePos, perr := ad.GetPositions(bctx); perr == nil {
+								activePos = livePos
+							} else {
+								activePos = []types.Position{}
+							}
+							pushedRealDirect = true
+						}
+						bcancel()
+					}
+				}
+			}
+			if !pushedRealDirect {
+				for bid := range snap.LiveSyncAccounts {
+					if mtmAcct, mtmPos, ok := s.Brokers.MarkLiveSyncToMarket(bid, priceMap); ok {
+						if bid == activeBroker {
+							activeAcct = mtmAcct
+							activePos = mtmPos
+						}
 					}
 				}
 			}
 			s.Broadcast("quotes", quotes)
-			s.Broadcast("account", activeAcct)
-			s.Broadcast("positions", activePos)
+			if activeBroker == "paper" || pushedRealDirect || snap.LiveSyncAccounts[activeBroker].BrokerID != "" {
+				s.Broadcast("account", activeAcct)
+				s.Broadcast("positions", activePos)
+			}
 		}
 	}()
 }
@@ -881,6 +908,10 @@ func (s *Server) handleBrokerScan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	scan := broker.ScanLocalTradingEnv(ctx, req.BrokerHint)
+	s.scanMu.Lock()
+	s.scanCache = &scan
+	s.scanMu.Unlock()
+	s.Broadcast("envScan", scan)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "scan": scan})
 }
 
@@ -901,8 +932,16 @@ func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if resp.Account != nil {
-		s.Broadcast("account", *resp.Account)
+	if resp.Connected {
+		if ad, aerr := s.Brokers.Get(resp.Broker.ID); aerr == nil {
+			if pos, perr := ad.GetPositions(ctx); perr == nil {
+				resp.Positions = pos
+				s.Broadcast("positions", pos)
+			}
+		}
+		if resp.Account != nil {
+			s.Broadcast("account", *resp.Account)
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

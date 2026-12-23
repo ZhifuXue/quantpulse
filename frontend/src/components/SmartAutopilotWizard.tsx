@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { formatBrokerShortName, formatDataSource, formatInterval } from '../lib/plainText';
+import { formatBrokerMode, formatBrokerShortName, formatDataSource, formatInterval } from '../lib/plainText';
 import type {
   AccountSnapshot,
   BotInstance,
@@ -26,6 +26,7 @@ interface MarketBundle {
   sub: string;
   symbols: string[];
   tag: string;
+  preferredBrokers: string[];
 }
 
 const MARKET_BUNDLES: MarketBundle[] = [
@@ -35,6 +36,7 @@ const MARKET_BUNDLES: MarketBundle[] = [
     sub: '贵州茅台 · 宁德时代 · 比亚迪',
     symbols: ['sh600519', 'sz300750', 'sz002594'],
     tag: '最受欢迎',
+    preferredBrokers: ['ths', 'tencent'],
   },
   {
     id: 'cn_low_cost',
@@ -42,6 +44,7 @@ const MARKET_BUNDLES: MarketBundle[] = [
     sub: '沪深300ETF · 中国平安 · 招商银行',
     symbols: ['sh510300', 'sh601318', 'sh600036'],
     tag: '几百元可买',
+    preferredBrokers: ['ths', 'tencent'],
   },
   {
     id: 'us_tech',
@@ -49,6 +52,7 @@ const MARKET_BUNDLES: MarketBundle[] = [
     sub: '英伟达 · 苹果 · 特斯拉',
     symbols: ['usNVDA', 'usAAPL', 'usTSLA'],
     tag: '美股热门',
+    preferredBrokers: ['alpaca'],
   },
   {
     id: 'hk_core',
@@ -56,6 +60,7 @@ const MARKET_BUNDLES: MarketBundle[] = [
     sub: '腾讯控股 · 美团 · 阿里巴巴',
     symbols: ['hk00700', 'hk03690', 'hk09988'],
     tag: '港股核心',
+    preferredBrokers: ['tencent', 'ths'],
   },
   {
     id: 'fx_gold',
@@ -63,6 +68,7 @@ const MARKET_BUNDLES: MarketBundle[] = [
     sub: '现货黄金 · 欧元/美元',
     symbols: ['XAUUSD', 'EURUSD'],
     tag: '涨跌都能赚',
+    preferredBrokers: ['mt5', 'mt4'],
   },
   {
     id: 'crypto_bi',
@@ -70,6 +76,7 @@ const MARKET_BUNDLES: MarketBundle[] = [
     sub: '比特币 · 以太坊 · SOL',
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
     tag: '24小时运行',
+    preferredBrokers: ['binance', 'okx'],
   },
 ];
 
@@ -85,6 +92,9 @@ const RISK_PROFILES: {
 
 const CAPITAL_CHIPS = [100000, 500000, 1000000];
 
+const isRealDirectBroker = (b: BrokerProfile) =>
+  b.id !== 'paper' && b.connected && (b.mode === 'bridge' || b.mode === 'native_win32' || b.mode === 'live' || b.mode === 'testnet');
+
 export const SmartAutopilotWizard: React.FC<Props> = ({
   watchlist,
   brokers = [],
@@ -99,11 +109,35 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const [singleSym, setSingleSym] = useState<string>('sh600519');
   const [riskProfile, setRiskProfile] = useState<'conservative' | 'balanced' | 'aggressive'>('aggressive');
   const [capital, setCapital] = useState<number>(500000);
-  const [brokerId, setBrokerId] = useState<string>('paper');
+  const [brokerId, setBrokerId] = useState<string>(() => {
+    const connectedReal = brokers.find((b) => (b.id === 'ths' || b.id === 'tencent') && isRealDirectBroker(b))
+      || brokers.find(isRealDirectBroker);
+    return connectedReal ? connectedReal.id : 'paper';
+  });
+  const [manualBrokerChosen, setManualBrokerChosen] = useState(false);
   const [busyMode, setBusyMode] = useState<'' | 'preview' | 'launch'>('');
   const [reports, setReports] = useState<MultiBatchReport[]>([]);
   const [launchNotes, setLaunchNotes] = useState<string[]>([]);
   const [statusText, setStatusText] = useState<string>('');
+
+  // Auto-match connected real direct broker when switching market bundles (unless user manually picked one)
+  useEffect(() => {
+    if (manualBrokerChosen) return;
+    const bundle = MARKET_BUNDLES.find((b) => b.id === bundleId);
+    const prefs = bundle?.preferredBrokers || ['ths', 'tencent'];
+    const match = prefs.map((pid) => brokers.find((b) => b.id === pid && isRealDirectBroker(b))).find(Boolean);
+    if (match) {
+      setBrokerId(match.id);
+    } else {
+      const anyReal = brokers.find(isRealDirectBroker);
+      if (anyReal && brokerId === 'paper') {
+        setBrokerId(anyReal.id);
+      }
+    }
+  }, [bundleId, brokers, manualBrokerChosen]);
+
+  const selectedBrokerObj = brokers.find((b) => b.id === brokerId);
+  const selectedIsRealDirect = Boolean(selectedBrokerObj && isRealDirectBroker(selectedBrokerObj));
 
   const activeSymbols = singleMode
     ? [singleSym]
@@ -129,7 +163,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const handleLaunch = async () => {
     setBusyMode('launch');
     setLaunchNotes([]);
-    setStatusText('正在自动匹配最佳策略并启动自动盯盘，请稍候...');
+    setStatusText('正在自动匹配最佳策略并启动全自动托管下单，请稍候...');
     try {
       const res = await api.launchOneClickAutopilot({
         symbols: activeSymbols,
@@ -139,7 +173,9 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
       });
       setReports(res.reports || []);
       setLaunchNotes(res.notes || []);
-      const plainSummary = `已成功开启 ${res.createdBots.length} 个自动交易策略！你可以回到「我的持仓」随时查看收益。`;
+      const plainSummary = selectedIsRealDirect
+        ? `已开启 ${res.createdBots.length} 个实盘全自动托管策略（直连 ${formatBrokerShortName(brokerId, brokers)}），软件将全自动盯盘买卖，无需人工干预！`
+        : `已成功开启 ${res.createdBots.length} 个自动交易策略！你可以回到「我的持仓」随时查看收益。`;
       setStatusText(plainSummary);
       onLaunched(res.bots, res.risk, res.account, plainSummary);
     } catch (e: unknown) {
@@ -291,11 +327,14 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <select
                   className="qp-select"
-                  style={{ width: 210, height: 34 }}
+                  style={{ width: 220, height: 34 }}
                   value={brokerId}
-                  onChange={(e) => setBrokerId(e.target.value)}
+                  onChange={(e) => {
+                    setBrokerId(e.target.value);
+                    setManualBrokerChosen(true);
+                  }}
                 >
-                  <option value="paper">免费模拟盘（新手推荐）</option>
+                  <option value="paper">免费模拟盘（新手练手）</option>
                   <option value="ths">{formatBrokerShortName('ths', brokers)}</option>
                   <option value="tencent">{formatBrokerShortName('tencent', brokers)}</option>
                   <option value="mt5">{formatBrokerShortName('mt5', brokers)}</option>
@@ -311,14 +350,36 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                     style={{ height: 34, whiteSpace: 'nowrap' }}
                     onClick={onOpenConnectWizard}
                   >
-                    接我的真实账户
+                    ⚡ 直连我的券商接口
                   </button>
                 )}
               </div>
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', paddingTop: 4 }}>
+          <div
+            style={{
+              padding: '9px 12px',
+              borderRadius: 9,
+              fontSize: 12.5,
+              background: selectedIsRealDirect ? 'var(--positive-soft)' : 'var(--bg-surface)',
+              border: `1px solid ${selectedIsRealDirect ? '#a7f3d0' : 'var(--border-hairline)'}`,
+              color: selectedIsRealDirect ? '#065f46' : 'var(--text-secondary)',
+            }}
+          >
+            {selectedIsRealDirect && selectedBrokerObj ? (
+              <>
+                ✅ <strong>已直连【{formatBrokerShortName(brokerId, brokers)}】（{formatBrokerMode(selectedBrokerObj.mode)}）</strong>
+                ：启动后由软件全自动对接券商接口买卖股票并执行止损保护，全程无需人工确认！
+              </>
+            ) : (
+              <>
+                当前使用<strong>免费模拟盘</strong>试跑（不扣真钱）；想要全自动买卖自己真钱股票，点上方<strong>「⚡ 直连我的券商接口」</strong>接通即可！
+              </>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', paddingTop: 2 }}>
             <button
               type="button"
               id="btn-one-click-autopilot"
@@ -327,7 +388,11 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
               disabled={busyMode !== '' || killSwitchActive}
               onClick={handleLaunch}
             >
-              {busyMode === 'launch' ? '正在启动自动交易...' : '🚀 开始自动赚钱'}
+              {busyMode === 'launch'
+                ? '正在启动全自动交易...'
+                : selectedIsRealDirect
+                  ? '🚀 启动实盘全自动托管交易'
+                  : '🚀 开始自动赚钱（免费模拟试跑）'}
             </button>
             <button
               type="button"

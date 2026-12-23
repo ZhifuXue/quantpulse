@@ -681,6 +681,14 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 
 	if d.onEvent != nil {
 		d.onEvent("bots", d.ListBots())
+		if executed {
+			if freshAcct, aerr := ad.GetAccount(ctx); aerr == nil {
+				d.onEvent("account", freshAcct)
+			}
+			if freshPos, perr := ad.GetPositions(ctx); perr == nil {
+				d.onEvent("positions", freshPos)
+			}
+		}
 	}
 	return bot, nil
 }

@@ -69,14 +69,16 @@ export function formatBrokerMode(mode: string): string {
   switch ((mode || '').toLowerCase()) {
     case 'paper':
       return '免费模拟盘';
-    case 'live_sync':
-      return '手机跟单实仓';
+    case 'native_win32':
+      return '原生免Python直连';
     case 'bridge':
-      return '电脑自动实仓';
+      return '券商接口直连';
     case 'live':
-      return '真钱实盘';
+      return '官方实盘直连';
     case 'testnet':
-      return '免费测试盘';
+      return '官方测试盘';
+    case 'live_sync':
+      return '实盘账本';
     default:
       return '模拟盘';
   }
@@ -89,23 +91,29 @@ export function formatBrokerShortName(brokerId: string, brokers: BrokerProfile[]
   const customLabel = found?.meta?.brokerLabel;
   if (customLabel) {
     const clean = customLabel.replace(/（[^）]*）/g, '').trim() || customLabel;
-    return `${clean}（${found?.mode === 'live_sync' ? '手机实仓' : '电脑实仓'}）`;
+    const tag =
+      found?.mode === 'native_win32'
+        ? '原生直连'
+        : found?.mode === 'bridge' || found?.mode === 'live'
+          ? '实盘直连'
+          : '实盘账户';
+    return `${clean}（${tag}）`;
   }
   switch (id) {
     case 'ths':
-      return 'A股实仓账户';
+      return 'A股券商直连';
     case 'tencent':
-      return '腾讯自选股/A股实仓';
+      return 'A股 QMT 专道';
     case 'mt5':
       return '黄金/外汇 (MT5)';
     case 'mt4':
       return '黄金/外汇 (MT4)';
     case 'binance':
-      return '币安账户';
+      return '币安实盘';
     case 'okx':
-      return '欧易账户';
+      return '欧易实盘';
     case 'alpaca':
-      return '美股账户';
+      return '美股 Alpaca';
     default:
       return found?.name || brokerId;
   }

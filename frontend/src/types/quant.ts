@@ -176,6 +176,8 @@ export interface LocalEnvScanResult {
   qmtPython?: string;
   xiadanPaths: string[];
   tdxPaths: string[];
+  nativeWin32Window?: string;
+  runningBrokers?: string[];
   mt4ExpertsDirs: string[];
   mt5ExpertsDirs: string[];
   mt4StateReady: boolean;
@@ -190,8 +192,9 @@ export interface LocalEnvScanResult {
 export interface OneClickConnectPayload {
   brokerId: string;
   brokerBrand?: string;
-  connectStyle?: 'auto_pc' | 'qmt' | 'ths_tdx' | 'live_sync' | 'native_mt' | 'api_auto';
+  connectStyle?: 'auto_pc' | 'qmt' | 'native_win32' | 'ths_tdx' | 'direct_api' | 'live_sync' | 'native_mt' | 'api_auto';
   mode?: string;
+  endpoint?: string;
   accountId?: string;
   clientPath?: string;
   commonDir?: string;
@@ -218,6 +221,7 @@ export interface OneClickConnectResponse {
   broker: BrokerProfile;
   brokers: BrokerProfile[];
   account?: AccountSnapshot;
+  positions?: Position[];
 }
 
 export interface StrategyMeta {

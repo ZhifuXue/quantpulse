@@ -274,11 +274,22 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 			return lat, "", fmt.Errorf("同花顺/国内行情探针失败: %v", err)
 		}
 		msg := fmt.Sprintf("免翻墙直连成功！同花顺/国内行情通道延迟 %dms（%s %.2f）", lat, q.DisplayName, q.Price)
-		if mode == "bridge" {
-			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
-				msg += " + 同花顺/券商 QMT 实盘桥接已在线"
+		if mode == "native_win32" {
+			info := DetectNativeWin32Broker()
+			if info.Found {
+				if acct, pos, nerr := NativeWin32ReadPortfolio(ctx, a.id, label); nerr == nil {
+					msg += fmt.Sprintf(" + 原生免Python直连已接管【%s】（总资产 ¥%.2f · %d 只实盘持仓）", info.WindowTitle, acct.Equity, len(pos))
+				} else {
+					msg += fmt.Sprintf("（已发现窗口 %s，刷新资金失败：%v）", info.WindowTitle, nerr)
+				}
 			} else {
-				msg += "（提示：本地桥接 " + endpoint + " 未启动，可在「接入真实账户」点一键扫描自动拉起或 3 秒启用免客户端实盘同步）"
+				msg += "（未检测到运行中的同花顺/券商下单端窗口，请先打开并登录同花顺电脑版或券商客户端）"
+			}
+		} else if mode == "bridge" {
+			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
+				msg += " + 券商官方实盘接口已在线"
+			} else {
+				msg += "（提示：券商实盘网关 " + endpoint + " 暂未在线，请确认 miniQMT / 券商桥接已启动并登录）"
 			}
 		}
 		a.setConnected(true, lat, msg)
@@ -314,7 +325,7 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 		a.setConnected(mode == "paper", lat, msg)
 		return lat, msg, nil
 	}
-	return lat, "", fmt.Errorf("%s 本地通道未就绪，请在「接入真实账户」点击一键自动安装插件并原生直连", strings.ToUpper(a.id))
+	return lat, "", fmt.Errorf("%s 本地通道未就绪，请在「接实盘账户」点击一键自动安装插件并原生直连", strings.ToUpper(a.id))
 }
 
 func (a *LocalBridgeAdapter) setConnected(ok bool, lat int64, msg string) {
@@ -330,8 +341,10 @@ func (a *LocalBridgeAdapter) GetAccount(ctx context.Context) (types.AccountSnaps
 	a.mu.RLock()
 	mode := a.profile.Mode
 	commonDir := ""
+	label := ""
 	if a.profile.Meta != nil {
 		commonDir = a.profile.Meta["commonDir"]
+		label = a.profile.Meta["brokerLabel"]
 	}
 	a.mu.RUnlock()
 
@@ -343,6 +356,10 @@ func (a *LocalBridgeAdapter) GetAccount(ctx context.Context) (types.AccountSnaps
 	}
 	if mode == "live_sync" {
 		return a.getLiveSyncAccount()
+	}
+	if mode == "native_win32" {
+		acct, _, err := NativeWin32ReadPortfolio(ctx, a.id, label)
+		return acct, err
 	}
 
 	raw, err := a.bridgeRequest(ctx, http.MethodGet, "/account", nil)
@@ -375,8 +392,10 @@ func (a *LocalBridgeAdapter) GetPositions(ctx context.Context) ([]types.Position
 	a.mu.RLock()
 	mode := a.profile.Mode
 	commonDir := ""
+	label := ""
 	if a.profile.Meta != nil {
 		commonDir = a.profile.Meta["commonDir"]
+		label = a.profile.Meta["brokerLabel"]
 	}
 	a.mu.RUnlock()
 
@@ -385,6 +404,10 @@ func (a *LocalBridgeAdapter) GetPositions(ctx context.Context) ([]types.Position
 	}
 	if mode == "live_sync" {
 		return a.getLiveSyncPositions(), nil
+	}
+	if mode == "native_win32" {
+		_, pos, err := NativeWin32ReadPortfolio(ctx, a.id, label)
+		return pos, err
 	}
 
 	raw, err := a.bridgeRequest(ctx, http.MethodGet, "/positions", nil)
@@ -433,6 +456,9 @@ func (a *LocalBridgeAdapter) PlaceOrder(ctx context.Context, req types.OrderRequ
 			DispatchWebhookAlert(webhook, brokerLabel, ord)
 		}
 		return ord, err
+	}
+	if mode == "native_win32" {
+		return NativeWin32PlaceOrder(ctx, a.id, req, refPrice)
 	}
 
 	raw, err := a.bridgeRequest(ctx, http.MethodPost, "/order", req)

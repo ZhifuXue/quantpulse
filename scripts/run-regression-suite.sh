@@ -127,7 +127,59 @@ assert len(parsed["holdings"]) == 2, f"expected 2 parsed holdings, got: {parsed}
 assert all(h["currentPrice"] > 0 for h in parsed["holdings"]), f"expected live prices on parsed holdings: {parsed['holdings']}"
 st_wh, wh_err = req("/api/brokers/test-webhook", "POST", {"webhookUrl": ""})
 assert st_wh == 200 and not wh_err["ok"] and wh_err.get("error"), f"expected ok=false + error on empty webhookUrl, got: {st_wh} {wh_err}"
-print(f"  [PASS] 30s One-Click, Smart Paste Parser ({len(parsed['holdings'])} live-priced stocks + 180k cash) & Multi-Holding Engine verified ({len(cat_res['brokers'])} CN brokers)")
+
+# Test 100% Unattended Direct Broker Gateway (direct_api) End-to-End: Connect -> Real Account/Positions -> Direct Unattended Order
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+gw_orders = []
+class MockQMTGateway(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def _send(self, code, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def do_GET(self):
+        if self.headers.get("Authorization") != "Bearer qp_e2e_tok":
+            return self._send(401, {"error": "unauthorized"})
+        if self.path == "/health":
+            return self._send(200, {"ok": True, "mode": "qmt"})
+        if self.path == "/account":
+            return self._send(200, {"currency": "CNY", "cash": 320000, "marketValue": 80000, "equity": 400000, "buyingPower": 320000})
+        if self.path == "/positions":
+            return self._send(200, [{"brokerId": "ths", "symbol": "sh510300", "market": "CN_STOCK", "quantity": 20000, "availableQty": 20000, "avgCost": 3.85, "currentPrice": 4.00, "marketValue": 80000}])
+        self._send(404, {"error": "not found"})
+    def do_POST(self):
+        if self.headers.get("Authorization") != "Bearer qp_e2e_tok":
+            return self._send(401, {"error": "unauthorized"})
+        n = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/order":
+            gw_orders.append(body)
+            return self._send(200, {"id": "QMT-E2E-1", "symbol": body["symbol"], "side": body["side"], "quantity": body["quantity"], "price": 4.01, "avgFillPrice": 4.01, "status": "SUBMITTED"})
+        self._send(404, {"error": "not found"})
+
+gw_srv = HTTPServer(("127.0.0.1", 0), MockQMTGateway)
+gw_port = gw_srv.server_address[1]
+threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
+try:
+    st, gw_conn = req("/api/brokers/one-click-connect", "POST", {
+        "brokerId": "ths",
+        "brokerBrand": "国投证券",
+        "connectStyle": "direct_api",
+        "endpoint": f"http://127.0.0.1:{gw_port}",
+        "apiKey": "qp_e2e_tok",
+        "accountId": "8801234567",
+    })
+    assert st == 200 and gw_conn["ok"] and gw_conn["connected"] and gw_conn["modeUsed"] == "bridge", f"direct_api connect failed: {gw_conn}"
+    assert abs(gw_conn["account"]["equity"] - 400000) < 1.0 and len(gw_conn.get("positions") or []) == 1, f"direct_api real portfolio mismatch: {gw_conn}"
+    st, gw_ord = req("/api/orders", "POST", {"brokerId": "ths", "symbol": "sh510300", "side": "BUY", "type": "MARKET", "quantity": 1000})
+    assert st == 200 and gw_ord["ok"] and len(gw_orders) == 1 and gw_ord["order"]["id"] == "QMT-E2E-1", f"direct_api unattended order failed: {gw_ord}"
+finally:
+    gw_srv.shutdown()
+print(f"  [PASS] 100% Unattended Direct Broker Gateway (direct_api -> QMT mock, real balance/positions + direct order), Smart Paste & CN Catalog ({len(cat_res['brokers'])} brokers) verified!")
 
 # Test Live 8-Strategy Leaderboard Backtest
 st, lb = req("/api/backtest/leaderboard?symbol=sh600519&interval=1d&riskLevel=70")

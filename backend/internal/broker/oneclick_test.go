@@ -451,4 +451,92 @@ func TestSendTestWebhookAlert(t *testing.T) {
 	}
 }
 
+func TestDirectAPIBrokerGatewayUnattendedExecution(t *testing.T) {
+	const secret = "qp_guotou_live_token_2026"
+	var orderPlaced bool
+	var canceledID string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true,"mode":"qmt","brokerLabel":"国投证券"}`))
+		case "/account":
+			_, _ = w.Write([]byte(`{"currency":"CNY","cash":250000,"marketValue":150000,"equity":400000,"buyingPower":250000,"initialEquity":390000,"peakEquity":400000}`))
+		case "/positions":
+			_, _ = w.Write([]byte(`[{"brokerId":"ths","symbol":"sh510300","market":"CN_STOCK","quantity":10000,"availableQty":10000,"avgCost":3.80,"currentPrice":4.00,"marketValue":40000,"unrealizedPnl":2000}]`))
+		case "/order":
+			orderPlaced = true
+			_, _ = w.Write([]byte(`{"id":"QMT-888001","symbol":"sh510300","side":"BUY","quantity":1000,"price":4.01,"avgFillPrice":4.01,"status":"SUBMITTED"}`))
+		case "/cancel":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			canceledID = body["orderId"]
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := market.NewRouter("")
+	guard := risk.NewGuardian(types.DefaultRiskConfig())
+	reg := NewRegistry(st, v, router, guard)
+
+	ctx := context.Background()
+	res, err := reg.OneClickConnect(ctx, OneClickConnectRequest{
+		BrokerID:     "ths",
+		BrokerBrand:  "国投证券",
+		ConnectStyle: "direct_api",
+		Endpoint:     srv.URL,
+		APIKey:       secret,
+		AccountID:    "8801234567",
+	})
+	if err != nil || !res.OK || !res.Connected || res.ModeUsed != "bridge" {
+		t.Fatalf("direct_api connect failed: err=%v res=%+v", err, res)
+	}
+	if res.Account == nil || math.Abs(res.Account.Equity-400000) > 0.01 {
+		t.Fatalf("unexpected direct_api account equity: %+v", res.Account)
+	}
+
+	ad, _ := reg.Get("ths")
+	pos, err := ad.GetPositions(ctx)
+	if err != nil || len(pos) != 1 || pos[0].Symbol != "sh510300" || pos[0].Quantity != 10000 {
+		t.Fatalf("unexpected direct_api positions: err=%v pos=%+v", err, pos)
+	}
+
+	ord, _, err := reg.ExecuteGuardedOrder(ctx, types.OrderRequest{
+		BrokerID: "ths",
+		Symbol:   "sh510300",
+		Market:   types.MarketCNStock,
+		Side:     types.SideBuy,
+		Type:     types.OrderMarket,
+		Quantity: 1000,
+		Price:    4.01,
+		Reason:   "无人值守自动托管买入测试",
+	})
+	if err != nil || !orderPlaced || ord.ID != "QMT-888001" {
+		t.Fatalf("unattended direct_api order failed: err=%v placed=%v ord=%+v", err, orderPlaced, ord)
+	}
+
+	if err := ad.CancelOrder(ctx, "sh510300", "QMT-888001"); err != nil || canceledID != "QMT-888001" {
+		t.Fatalf("direct_api cancel failed: err=%v canceledID=%q", err, canceledID)
+	}
+}
+
+
 

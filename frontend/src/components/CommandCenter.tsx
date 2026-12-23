@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import React, { useState } from 'react';
 import {
   formatBotSignal,
   formatBotStatus,
+  formatBrokerMode,
   formatBrokerShortName,
   formatMoney,
   formatPrice,
@@ -16,7 +16,6 @@ import type {
   Position,
   Quote,
   RiskConfig,
-  SearchResult,
   WatchlistItem,
 } from '../types/quant';
 import { EquityChart } from './EquityChart';
@@ -34,7 +33,7 @@ interface Props {
   theme: 'light' | 'dark';
   uiMode: 'beginner' | 'pro';
   onSwitchAccount: (brokerId: string) => Promise<void>;
-  onHoldingsSynced: (
+  onHoldingsSynced?: (
     brokerId: string,
     acct: AccountSnapshot,
     positions: Position[],
@@ -60,46 +59,22 @@ export const CommandCenter: React.FC<Props> = ({
   theme,
   uiMode,
   onSwitchAccount,
-  onHoldingsSynced,
   onOpenSymbol,
   onBotAction,
   onDeleteBot,
   onNotify,
   onJumpTab,
 }) => {
-  const [showAddForm, setShowAddForm] = useState(false);
   const [switchingBroker, setSwitchingBroker] = useState(false);
-
-  // Quick zero-client real holding entry form (no PC broker software required!)
-  const [symQuery, setSymQuery] = useState('');
-  const [symSelected, setSymSelected] = useState('');
-  const [searchHits, setSearchHits] = useState<SearchResult[]>([]);
-  const [qtyInput, setQtyInput] = useState('1000');
-  const [costInput, setCostInput] = useState('');
-  const [cashInput, setCashInput] = useState('');
-  const [savingHolding, setSavingHolding] = useState(false);
-
-  useEffect(() => {
-    const q = symQuery.trim();
-    if (!q || q === symSelected) {
-      setSearchHits([]);
-      return;
-    }
-    const t = window.setTimeout(() => {
-      api
-        .searchSymbols(q)
-        .then((res) => setSearchHits((res.results || []).slice(0, 6)))
-        .catch(() => setSearchHits([]));
-    }, 180);
-    return () => window.clearTimeout(t);
-  }, [symQuery, symSelected]);
+  const [refreshingLive, setRefreshingLive] = useState(false);
 
   const quoteMap = new Map(quotes.map((q) => [q.symbol.toLowerCase(), q]));
 
-  // Find connected real accounts for 1-click switcher
+  // Find connected direct real broker accounts for 1-click switcher
   const realBrokers = brokers.filter(
-    (b) => b.id !== 'paper' && (b.mode === 'live_sync' || (b.connected && b.mode !== 'paper'))
+    (b) => b.id !== 'paper' && b.connected && (b.mode === 'bridge' || b.mode === 'native_win32' || b.mode === 'live' || b.mode === 'testnet' || b.mode === 'live_sync')
   );
+  const activeBrokerObj = brokers.find((b) => b.id === activeBrokerId);
   const isRealMode = activeBrokerId !== 'paper';
   const curCurrency = account.currency || 'CNY';
 
@@ -142,61 +117,13 @@ export const CommandCenter: React.FC<Props> = ({
     }
   };
 
-  const handleSaveRealHolding = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const targetBroker = isRealMode ? activeBrokerId : 'ths';
-    const rawSym = (symSelected || symQuery).trim();
-    const qty = Number(qtyInput);
-    const cost = Number(costInput);
-    const hasCashEdit = cashInput.trim() !== '' && Number(cashInput) >= 0;
-
-    if (!rawSym && !hasCashEdit) {
-      onNotify('请输入股票代码/名称，或者填写可用资金');
-      return;
-    }
-    if (rawSym && (!Number.isFinite(qty) || qty <= 0)) {
-      onNotify('请填写正确的持股数量（例如 100、500、1000）');
-      return;
-    }
-
-    setSavingHolding(true);
+  const handleRefreshDirectAccount = async () => {
+    setRefreshingLive(true);
     try {
-      const res = await api.syncLiveHoldings({
-        brokerId: targetBroker,
-        updateCash: hasCashEdit,
-        cash: hasCashEdit ? Number(cashInput) : undefined,
-        replaceAll: false,
-        holdings: rawSym ? [{ symbol: rawSym, quantity: qty, avgCost: cost > 0 ? cost : 0 }] : [],
-      });
-      onHoldingsSynced(targetBroker, res.account, res.positions, res.brokers, res.watchlist);
-      setSymQuery('');
-      setSymSelected('');
-      setCostInput('');
-      setCashInput('');
-      setShowAddForm(false);
-      onNotify('已保存！现在就能在首页实时看到这只股票的最新价和盈亏啦');
-    } catch (err: unknown) {
-      onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      await onSwitchAccount(activeBrokerId);
+      onNotify('已从券商接口重新拉取最新真实资金与持仓');
     } finally {
-      setSavingHolding(false);
-    }
-  };
-
-  const handleRemoveRealHolding = async (sym: string, name: string) => {
-    if (!isRealMode) {
-      onOpenSymbol(sym);
-      return;
-    }
-    try {
-      const res = await api.syncLiveHoldings({
-        brokerId: activeBrokerId,
-        replaceAll: false,
-        holdings: [{ symbol: sym, quantity: 0, avgCost: 0 }],
-      });
-      onHoldingsSynced(activeBrokerId, res.account, res.positions, res.brokers, res.watchlist);
-      onNotify(`已从实仓记录中移除 ${name}`);
-    } catch (err: unknown) {
-      onNotify(`移除失败：${err instanceof Error ? err.message : String(err)}`);
+      setRefreshingLive(false);
     }
   };
 
@@ -235,36 +162,39 @@ export const CommandCenter: React.FC<Props> = ({
                 disabled={switchingBroker}
                 onClick={() => handleSelectAccount(rb.id)}
               >
-                {rb.meta?.brokerLabel ? `${rb.meta.brokerLabel}实仓` : formatBrokerShortName(rb.id, brokers)}
+                {rb.meta?.brokerLabel ? `${rb.meta.brokerLabel}实盘` : formatBrokerShortName(rb.id, brokers)}
               </button>
             ))}
           </div>
-          {realBrokers.length === 0 && (
-            <button
-              type="button"
-              className="qp-btn qp-btn-sm"
-              onClick={() => setShowAddForm(true)}
-            >
-              + 录入我的真实持仓（免装券商软件）
-            </button>
-          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button
-            type="button"
-            id="btn-open-record-holding"
-            className="qp-btn qp-btn-sm"
-            onClick={() => setShowAddForm((v) => !v)}
-          >
-            {showAddForm ? '收起录入' : '+ 录入/改我的真实持仓'}
-          </button>
+          {isRealMode ? (
+            <button
+              type="button"
+              id="btn-refresh-direct-portfolio"
+              className="qp-btn qp-btn-sm"
+              disabled={refreshingLive}
+              onClick={handleRefreshDirectAccount}
+            >
+              {refreshingLive ? '同步中...' : '🔄 刷新券商真实持仓'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              id="btn-go-connect-broker"
+              className="qp-btn qp-btn-sm"
+              onClick={() => onJumpTab('brokers')}
+            >
+              ⚡ 直连我的券商接口
+            </button>
+          )}
           <button
             type="button"
             className="qp-btn qp-btn-sm qp-btn-primary"
             onClick={() => onJumpTab('autopilot')}
           >
-            开启自动赚钱 →
+            开启全自动交易 →
           </button>
         </div>
       </div>
@@ -275,12 +205,12 @@ export const CommandCenter: React.FC<Props> = ({
           <div className="qp-kpi-label">
             <span>总资产</span>
             <span className={`qp-tag ${isRealMode ? 'green' : 'blue'}`}>
-              {isRealMode ? '我的实仓' : '免费模拟盘'}
+              {isRealMode ? formatBrokerMode(activeBrokerObj?.mode || 'bridge') : '免费模拟盘'}
             </span>
           </div>
           <div className="qp-kpi-val num">{formatMoney(displayEquity, curCurrency)}</div>
           <div className="qp-kpi-foot">
-            <span>{isRealMode ? formatBrokerShortName(activeBrokerId, brokers) : '零风险练手，随时可切真钱实仓'}</span>
+            <span>{isRealMode ? formatBrokerShortName(activeBrokerId, brokers) : '零风险练手，随时直连券商实盘'}</span>
           </div>
         </div>
 
@@ -309,7 +239,7 @@ export const CommandCenter: React.FC<Props> = ({
           </div>
           <div className="qp-kpi-val num">{formatMoney(liveTotalMV, curCurrency)}</div>
           <div className="qp-kpi-foot">
-            <span>行情价格每 3 秒自动刷新</span>
+            <span>{isRealMode ? '直接从券商接口实时同步' : '行情价格每 3 秒自动刷新'}</span>
           </div>
         </div>
 
@@ -319,115 +249,10 @@ export const CommandCenter: React.FC<Props> = ({
           </div>
           <div className="qp-kpi-val num">{formatMoney(account.cash, curCurrency)}</div>
           <div className="qp-kpi-foot">
-            <span>正在自动盯盘：{runningBots} 个策略</span>
+            <span>全自动托管中：{runningBots} 个策略</span>
           </div>
         </div>
       </div>
-
-      {/* Inline Zero-Client Real Holding Entry Drawer */}
-      {showAddForm && (
-        <form
-          onSubmit={handleSaveRealHolding}
-          className="qp-card"
-          style={{ borderColor: 'var(--accent)', background: 'var(--bg-surface)', padding: '16px 18px' }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-            <div>
-              <strong style={{ fontSize: 14.5 }}>录入我手里的真实股票（不用装任何券商电脑软件）</strong>
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-                不管是国投证券还是其他手机 App，填上股票名称、持股数和成本价，软件立刻自动联网算每只股票赚了多少钱！
-              </div>
-            </div>
-            <button type="button" className="qp-btn qp-btn-sm" onClick={() => setShowAddForm(false)}>
-              取消
-            </button>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 0.8fr 0.85fr 1fr auto', gap: 8, alignItems: 'start' }}>
-            <div style={{ position: 'relative' }}>
-              <input
-                className="qp-input"
-                value={symQuery}
-                onChange={(e) => {
-                  setSymQuery(e.target.value);
-                  setSymSelected('');
-                }}
-                placeholder="搜股票名或代码（如 茅台 / 510300）"
-              />
-              {searchHits.length > 0 && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: 38,
-                    left: 0,
-                    right: 0,
-                    zIndex: 30,
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border-strong)',
-                    borderRadius: 9,
-                    boxShadow: 'var(--shadow-md)',
-                    maxHeight: 210,
-                    overflowY: 'auto',
-                  }}
-                >
-                  {searchHits.map((r) => (
-                    <div
-                      key={r.symbol}
-                      onClick={() => {
-                        setSymSelected(r.symbol);
-                        setSymQuery(`${r.name} (${r.symbol})`);
-                        setSearchHits([]);
-                      }}
-                      style={{
-                        padding: '8px 10px',
-                        cursor: 'pointer',
-                        borderBottom: '1px solid var(--border-hairline)',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        fontSize: 12.5,
-                      }}
-                    >
-                      <strong>{r.name}</strong>
-                      <span className="mono" style={{ color: 'var(--text-muted)' }}>{r.symbol}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <input
-              className="qp-input num"
-              type="number"
-              value={qtyInput}
-              onChange={(e) => setQtyInput(e.target.value)}
-              placeholder="持有股数（如 1000）"
-            />
-            <input
-              className="qp-input num"
-              type="number"
-              step="0.001"
-              value={costInput}
-              onChange={(e) => setCostInput(e.target.value)}
-              placeholder="买入成本价（元）"
-            />
-            <input
-              className="qp-input num"
-              type="number"
-              value={cashInput}
-              onChange={(e) => setCashInput(e.target.value)}
-              placeholder="账上可用资金（选填）"
-            />
-            <button
-              type="submit"
-              id="btn-save-real-holding"
-              className="qp-btn qp-btn-primary"
-              disabled={savingHolding}
-              style={{ whiteSpace: 'nowrap' }}
-            >
-              {savingHolding ? '计算中...' : '保存并算盈亏'}
-            </button>
-          </div>
-        </form>
-      )}
 
       {/* MAIN HERO CARD: What Stocks I Hold, Exact Price, and Profit/Loss */}
       <div className="qp-card" id="card-my-holdings">
@@ -435,7 +260,9 @@ export const CommandCenter: React.FC<Props> = ({
           <div>
             <h2 className="qp-card-title" style={{ fontSize: 16.5 }}>我现在持有的股票与盈亏</h2>
             <div className="qp-card-sub">
-              清楚列出每只股票的持股数量、买入成本、现在最新价，以及到底赚了还是亏了多少钱
+              {isRealMode
+                ? '直接对接券商实盘接口自动同步每只股票的持股数、买入成本、现在最新价和盈亏，策略全自动买卖无需人工操作'
+                : '清楚列出每只股票的持股数量、买入成本、现在最新价，以及到底赚了还是亏了多少钱'}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -460,25 +287,29 @@ export const CommandCenter: React.FC<Props> = ({
             }}
           >
             <div style={{ fontSize: 15, fontWeight: 650, color: 'var(--text-primary)', marginBottom: 6 }}>
-              目前还没有持仓股票
+              {isRealMode ? '当前实盘账户空仓（等待策略自动抓买点）' : '目前还没有持仓股票'}
             </div>
             <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16 }}>
-              你可以把手机券商 App（如国投证券）里现在拿着的股票记进来实时盯盈亏，也可以先用免费模拟盘让软件帮你自动买卖
+              {isRealMode
+                ? '软件已直连券商实盘接口，去「自动赚钱」选好股票后，软件将 100% 无人值守自动下单买卖'
+                : '点下方直连你的券商实盘接口让软件自己全自动托管买卖，或者先用免费模拟盘免费试跑'}
             </div>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+              {!isRealMode && (
+                <button
+                  type="button"
+                  className="qp-btn qp-btn-primary"
+                  onClick={() => onJumpTab('brokers')}
+                >
+                  ⚡ 直连券商实盘接口（全自动买卖）
+                </button>
+              )}
               <button
                 type="button"
-                className="qp-btn qp-btn-primary"
-                onClick={() => setShowAddForm(true)}
-              >
-                + 录入我手里持有的股票（不用下券商软件）
-              </button>
-              <button
-                type="button"
-                className="qp-btn"
+                className={isRealMode ? 'qp-btn qp-btn-primary' : 'qp-btn'}
                 onClick={() => onJumpTab('autopilot')}
               >
-                去开启自动赚钱（模拟盘免费试）
+                {isRealMode ? '🚀 立即开启实盘全自动托管' : '去开启自动赚钱（模拟盘免费试）'}
               </button>
             </div>
           </div>
@@ -506,27 +337,9 @@ export const CommandCenter: React.FC<Props> = ({
                         <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--text-primary)' }}>
                           {p.displayName}
                         </div>
-                        <button
-                          type="button"
-                          className="mono"
-                          title="点一下复制代码，方便去手机券商 App 粘贴下单"
-                          onClick={() => {
-                            const bare = p.symbol.replace(/^(sh|sz|hk|us)/i, '');
-                            navigator.clipboard?.writeText(bare).catch(() => {});
-                            onNotify(`已复制代码 ${bare}（${p.displayName}），去手机券商 App 粘贴即可下单`);
-                          }}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            padding: 0,
-                            cursor: 'pointer',
-                            fontSize: 11.5,
-                            color: 'var(--text-muted)',
-                            textDecoration: 'underline dotted',
-                          }}
-                        >
-                          {p.symbol} · 点此复制代码
-                        </button>
+                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          {p.symbol}
+                        </div>
                       </td>
                       <td className="qp-right mono">
                         <div style={{ fontWeight: 650 }}>{p.quantity.toLocaleString()}</div>
@@ -557,25 +370,13 @@ export const CommandCenter: React.FC<Props> = ({
                         </div>
                       </td>
                       <td className="qp-right">
-                        <div style={{ display: 'inline-flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="qp-btn qp-btn-sm"
-                            onClick={() => onOpenSymbol(p.symbol)}
-                          >
-                            看走势 / 买卖
-                          </button>
-                          {isRealMode && (
-                            <button
-                              type="button"
-                              className="qp-btn qp-btn-sm"
-                              onClick={() => handleRemoveRealHolding(p.symbol, p.displayName)}
-                              title="从实仓同步列表删除这条持仓"
-                            >
-                              删除
-                            </button>
-                          )}
-                        </div>
+                        <button
+                          type="button"
+                          className="qp-btn qp-btn-sm"
+                          onClick={() => onOpenSymbol(p.symbol)}
+                        >
+                          看走势 / 买卖
+                        </button>
                       </td>
                     </tr>
                   );
@@ -590,8 +391,8 @@ export const CommandCenter: React.FC<Props> = ({
       <div className="qp-card">
         <div className="qp-card-header">
           <div>
-            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>正在自动帮我盯盘的策略 ({bots.length})</h2>
-            <div className="qp-card-sub">全自动按行情买卖，触发风控自动保护，随时可以点暂停</div>
+            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>正在全自动托管交易的策略 ({bots.length})</h2>
+            <div className="qp-card-sub">软件直接对接券商接口按行情自动买卖并设好止损保护，无需人工干预，随时可暂停</div>
           </div>
           <button type="button" className="qp-btn qp-btn-sm" onClick={() => onJumpTab('autopilot')}>
             + 添加自动交易策略
@@ -600,62 +401,52 @@ export const CommandCenter: React.FC<Props> = ({
 
         {bots.length === 0 ? (
           <div style={{ padding: '16px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-            还没有开启自动交易。点击右上角「开启自动赚钱」，选几只喜欢的股票点一下就能自动运行。
+            还没有开启全自动托管。点击右上角「开启全自动交易」，选好股票和账户即可无人值守自动运行。
           </div>
         ) : (
           <div className="qp-table-wrap">
             <table className="qp-table">
               <thead>
                 <tr>
-                  <th>盯盘股票</th>
-                  <th>使用账户</th>
+                  <th>托管股票</th>
+                  <th>直连账户</th>
                   <th>运行状态</th>
-                  <th>最新提示</th>
-                  <th className="qp-right">已成交次数</th>
+                  <th>最新判断</th>
+                  <th className="qp-right">已自动成交</th>
                   <th className="qp-right">操作</th>
                 </tr>
               </thead>
               <tbody>
                 {bots.map((b) => {
                   const st = formatBotStatus(b.status);
-                  const symLabel = formatSymbolName(b.symbol, watchlist, b.displayName);
                   return (
                     <tr key={b.id}>
                       <td>
                         <button
                           type="button"
                           className="qp-btn qp-btn-sm"
-                          style={{ padding: '0 8px' }}
+                          style={{ padding: '0 8px', height: 26 }}
                           onClick={() => onOpenSymbol(b.symbol)}
                         >
-                          <strong>{symLabel}</strong>
-                          <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>{b.symbol}</span>
+                          <strong>{b.displayName || formatSymbolName(b.symbol, watchlist)}</strong>
+                          <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+                            {b.symbol}
+                          </span>
                         </button>
                       </td>
-                      <td style={{ fontSize: 12.5 }}>{formatBrokerShortName(b.brokerId, brokers)}</td>
+                      <td>
+                        <span className={`qp-tag ${b.brokerId === 'paper' ? '' : 'green'}`}>
+                          {formatBrokerShortName(b.brokerId, brokers)}
+                        </span>
+                      </td>
                       <td>
                         <span className={`qp-tag ${st.tone}`}>{st.label}</span>
                       </td>
-                      <td style={{ maxWidth: 320 }}>
-                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                          {formatBotSignal(b.lastSignal)}
-                          {b.lastPrice > 0 ? (
-                            <span className="mono" style={{ color: 'var(--text-muted)', marginLeft: 6 }}>
-                              参考价 {formatPrice(b.lastPrice)}
-                            </span>
-                          ) : null}
-                        </div>
-                        {(b.lastError || b.lastReason) && (
-                          <div
-                            style={{
-                              fontSize: 11.5,
-                              color: b.lastError ? '#dc2626' : 'var(--text-muted)',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {b.lastError || b.lastReason}
+                      <td style={{ fontSize: 12.5, color: 'var(--text-secondary)', maxWidth: 280 }}>
+                        <div>{formatBotSignal(b.lastSignal)}</div>
+                        {b.lastError && (
+                          <div style={{ fontSize: 11.5, color: 'var(--danger)', marginTop: 2 }}>
+                            注意：{b.lastError}
                           </div>
                         )}
                       </td>
@@ -663,7 +454,11 @@ export const CommandCenter: React.FC<Props> = ({
                       <td className="qp-right">
                         <div style={{ display: 'inline-flex', gap: 6 }}>
                           {b.status === 'running' ? (
-                            <button type="button" className="qp-btn qp-btn-sm" onClick={() => onBotAction(b.id, 'pause')}>
+                            <button
+                              type="button"
+                              className="qp-btn qp-btn-sm"
+                              onClick={() => onBotAction(b.id, 'pause')}
+                            >
                               暂停
                             </button>
                           ) : (
@@ -672,11 +467,22 @@ export const CommandCenter: React.FC<Props> = ({
                               className="qp-btn qp-btn-sm qp-btn-primary"
                               onClick={() => onBotAction(b.id, 'start')}
                             >
-                              启动
+                              继续
                             </button>
                           )}
-                          <button type="button" className="qp-btn qp-btn-sm qp-btn-danger" onClick={() => onDeleteBot(b.id)}>
-                            删除
+                          <button
+                            type="button"
+                            className="qp-btn qp-btn-sm"
+                            onClick={() => onBotAction(b.id, 'run_once')}
+                          >
+                            立即检查
+                          </button>
+                          <button
+                            type="button"
+                            className="qp-btn qp-btn-sm"
+                            onClick={() => onDeleteBot(b.id)}
+                          >
+                            移除
                           </button>
                         </div>
                       </td>
@@ -689,19 +495,16 @@ export const CommandCenter: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Pro Mode Only: Equity Curve (kept hidden in Beginner mode so Home stays spotless!) */}
-      {uiMode === 'pro' && (
+      {/* Optional Equity Curve only in Pro Mode so Beginner Home stays super airy */}
+      {uiMode === 'pro' && equityHistory.length > 1 && (
         <div className="qp-card">
           <div className="qp-card-header">
             <div>
-              <h2 className="qp-card-title">账户资产走势曲线</h2>
-              <div className="qp-card-sub">专业视图：查看历史净值变化与回撤</div>
+              <h2 className="qp-card-title">资产走势曲线</h2>
+              <div className="qp-card-sub">实时记录账号净值变化</div>
             </div>
-            <button type="button" className="qp-btn qp-btn-sm" onClick={() => onJumpTab('strategies')}>
-              打开策略回测实验室 →
-            </button>
           </div>
-          <EquityChart points={equityHistory} height={220} theme={theme} showBenchmark />
+          <EquityChart points={equityHistory} theme={theme} height={220} />
         </div>
       )}
     </div>

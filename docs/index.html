@@ -568,20 +568,20 @@
         </div>
         <div class="live-flow-grid">
           <div class="live-flow-step">
-            <strong>第 ① 步 · 点进「接入真实账户」</strong>
-            打开 QuantPulse（新手极简模式左侧菜单就有 <strong>「接入真实账户」</strong>，或直接点右上角 <strong>「⚡ 接入真实账户」</strong>）。
+            <strong>第 ① 步 · 点进「接实盘账户」</strong>
+            打开 QuantPulse，左侧菜单点 <strong>「接实盘账户」</strong>，软件自动扫描本机运行中的券商接口、MT5/MT4 与代理。
           </div>
           <div class="live-flow-step">
-            <strong>第 ② 步 · 选你的市场，不用装券商电脑端也能 3 秒建实仓</strong>
-            点左侧 <strong>「接实盘账户」</strong> → A 股选 <strong>国投证券（原安信）</strong> 等全国 100+ 券商：<strong>不用下载任何券商电脑软件</strong>，填上可用资金和持有的多只股票 3 秒同步实仓；想电脑全自动下单也提供免费同花顺电脑版一键直达！
+            <strong>第 ② 步 · 直接对接券商实盘接口（全自动下单）</strong>
+            A 股选 <strong>国投证券（原安信）</strong> 等全国 100+ 券商，支持 <strong>官方 miniQMT 毫秒直连</strong>、<strong>免费同花顺免 Python 原生直连</strong> 或 <strong>远程券商网关直连（Win/Mac 通用）</strong>，全程自动买卖无需人工操作！
           </div>
           <div class="live-flow-step">
-            <strong>第 ③ 步 · 首页一眼看每只股票赚了多少钱</strong>
-            回到首页 <strong>「我的持仓」</strong>，清清楚楚列出你手里每只股票的持股数、买入成本价、现在最新价、以及这只股票赚/亏了多少钱（每 3 秒自动刷新）。
+            <strong>第 ③ 步 · 首页自动同步券商真实持仓与盈亏</strong>
+            连上后回到首页 <strong>「我的持仓」</strong>，自动从券商接口拉取你的真实余额、每只股票的持股数、买入成本、现在最新价与单股盈亏。
           </div>
           <div class="live-flow-step">
-            <strong>第 ④ 步 · 开启自动赚钱，有新版自动弹窗更新</strong>
-            点左侧 <strong>「自动赚钱」</strong> 选好股票和预算点一下即可自动运行；顶栏与左下角常驻 <strong>「检查更新」</strong> 按钮，有新版启动直接弹窗，点一下 <strong>「立即一键更新并重启」</strong>！
+            <strong>第 ④ 步 · 开启全自动无人值守托管</strong>
+            点左侧 <strong>「自动赚钱」</strong>（自动选中已直连的实盘券商），选好股票与预算点一下即 100% 无人值守全自动交易；顶栏与左下角常驻 <strong>「检查更新」</strong> 一键原地升级！
           </div>
         </div>
       </div>
@@ -589,20 +589,20 @@
       <!-- 5-Market Visual Picker -->
       <div class="grid-5" aria-label="按市场快速选择教程">
         <button type="button" class="market-pick active" data-jump="ths">
-          <span class="market-pick-title">🇨🇳 A 股全券商（含国投）</span>
-          <span class="market-pick-desc">不用装国投电脑端！填持仓 3 秒同步实仓，也支持同花顺电脑版自动下单</span>
+          <span class="market-pick-title">🇨🇳 A 股券商直连（含国投）</span>
+          <span class="market-pick-desc">官方 miniQMT 毫秒直连 + 免费同花顺免 Python 原生直连 + 远程网关（全自动买卖）</span>
         </button>
         <button type="button" class="market-pick" data-jump="mt5">
           <span class="market-pick-title">🥇 黄金 / 外汇 (MT5/MT4)</span>
-          <span class="market-pick-desc">原生引擎免装 Python、一键装插件、自动适配黄金后缀</span>
+          <span class="market-pick-desc">原生引擎免装 Python、一键装插件、自动适配黄金后缀全自动多空</span>
         </button>
         <button type="button" class="market-pick" data-jump="crypto">
           <span class="market-pick-title">₿ 比特币 / 加密 (币安/欧易)</span>
-          <span class="market-pick-desc">粘贴钥匙自动找本地代理 + 一键复制上网 IP 绑白名单</span>
+          <span class="market-pick-desc">官方接口直连 + 自动找本地代理 + 一键复制上网 IP 绑白名单</span>
         </button>
         <button type="button" class="market-pick" data-jump="alpaca">
-          <span class="market-pick-title">🇺🇸 美股 (Alpaca)</span>
-          <span class="market-pick-desc">自带 10 万美元免费模拟盘，粘钥匙自动区分模拟与真钱</span>
+          <span class="market-pick-title">🇺🇸 美股直连 (Alpaca)</span>
+          <span class="market-pick-desc">纯官方接口零客户端，自带 10 万美元免费模拟盘，Win/Mac 全自动 T+0</span>
         </button>
         <button type="button" class="market-pick" data-jump="paper">
           <span class="market-pick-title">🎯 先练手不花真钱</span>
@@ -613,7 +613,7 @@
       <div class="acct-shell" id="acct-shell">
         <div class="acct-toolbar">
           <div class="acct-tabs" role="tablist" aria-label="交易接口接入教程">
-            <button type="button" class="acct-tab active" role="tab" data-tab="ths">① A股全券商(国投/同花顺)</button>
+            <button type="button" class="acct-tab active" role="tab" data-tab="ths">① A股全券商直连(国投/QMT/同花顺)</button>
             <button type="button" class="acct-tab" role="tab" data-tab="tencent">② A股·腾讯/QMT</button>
             <button type="button" class="acct-tab" role="tab" data-tab="mt5">③ 黄金外汇·MT5(推荐)</button>
             <button type="button" class="acct-tab" role="tab" data-tab="mt4">④ 黄金外汇·MT4</button>
@@ -621,43 +621,44 @@
             <button type="button" class="acct-tab" role="tab" data-tab="alpaca">⑥ 美股·Alpaca</button>
             <button type="button" class="acct-tab" role="tab" data-tab="paper">⑦ 免费模拟盘</button>
           </div>
-          <span class="tag tag-green">全部已内置进软件「接实盘账户」极简向导</span>
+          <span class="tag tag-green">全部内置于软件「接实盘账户」· 100% 全自动下单</span>
         </div>
 
         <!-- 1. THS / All 100+ CN Brokers (Featured: Guotou / Anxin) -->
         <div class="acct-panel active" data-panel="ths">
           <div class="acct-head">
             <div class="acct-title">
-              <span>A 股全国 100+ 券商（含国投证券[原安信] · 东财 · 华泰 · 中信等）—— 整段粘贴 3 秒丝滑接入！</span>
-              <span class="tag tag-green">国内免翻墙 · 0 客户端 3 秒必通</span>
+              <span>A 股全国 100+ 券商全自动直连（含国投证券[原安信] · 华泰 · 中信 · 东财等）—— 无人值守自动买卖！</span>
+              <span class="tag tag-green">国内免翻墙 · 100% 无人值守自动交易</span>
               <span class="tag tag-blue mono">ths</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">没下载国投证券电脑端咋办？</div><div class="kv-val">✅ <strong>完全不用下载！</strong>打开即自动探测环境，直接用「整段粘贴智能识别」或点热门股，3 秒建好实时实仓</div></div>
-            <div class="kv-item"><div class="kv-label">怎么最快录完多只股票？</div><div class="kv-val">点<strong>「📋 整段粘贴一键识别」</strong>（粘备忘录/聊天记录自动认资金+中文股名+股数+成本+现价），或打中文名自动联想</div></div>
-            <div class="kv-item"><div class="kv-label">支持哪些券商？</div><div class="kv-val"><strong>国投证券（原安信证券）</strong>、东财、华泰、中信、国泰君安、招商、广发、银河、海通、平安、国信、国金及全国 100+ 券商</div></div>
-            <div class="kv-item"><div class="kv-label">想电脑全自动下单咋办？</div><div class="kv-val">内置免费<strong>同花顺电脑版</strong>官网直达（登录选「国投证券」或老版「安信证券」即可），比找单一券商客户端简单 10 倍</div></div>
+            <div class="kv-item"><div class="kv-label">方式一（最稳 · 毫秒直连柜台）</div><div class="kv-val">✅ <strong>券商官方 miniQMT 量化接口</strong>：软件自动扫进程，零 Python、锁屏也能 100% 无人值守买卖与撤单</div></div>
+            <div class="kv-item"><div class="kv-label">方式二（零开通门槛 · 100+券商）</div><div class="kv-val">✅ <strong>免费同花顺电脑版原生直连</strong>：无需申请 QMT，内置纯 Go 原生引擎（0 Python）直接自动读写持仓与下单</div></div>
+            <div class="kv-item"><div class="kv-label">方式三（Win &amp; Mac 远程全自动）</div><div class="kv-val">✅ <strong>远程/本地券商实盘网关直连</strong>：把 QMT/同花顺网关跑在 Windows/云主机，Mac 填地址口令全自动托管 A 股</div></div>
+            <div class="kv-item"><div class="kv-label">支持哪些券商？</div><div class="kv-val"><strong>国投证券（原安信证券）</strong>、华泰、中信、国泰君安、招商、广发、银河、海通、平安、国信、国金、东财及全国 100+ 券商</div></div>
           </div>
           <div class="callout callout-safe">
-            <strong>🌟 电脑上不好下载「国投证券（原安信证券）」客户端怎么办？（两种最丝滑方案）</strong><br/>
-            ① <strong>最推荐 · 不用装任何券商电脑软件（手机炒股 / 苹果 Mac / Windows 通用）：</strong>打开软件会自动做本机雷达扫描，未装券商电脑端时默认选中 <strong>0 客户端 3 秒实仓</strong>。直接点<strong>「📋 整段粘贴一键识别」</strong>把手机 App / 微信备忘录里的持仓整段粘进去（如「可用资金 18万 / 贵州茅台 100股 成本1520 / 510300 2000股」），1 秒自动填好资金、多只股票和当前真实股价！也支持输入中文名自动联想、一键点加热门龙头、以及点<strong>「🔔 发条测试到手机」</strong>现场验通微信/钉钉/飞书提醒。<br/>
-            ② <strong>电脑进阶 · 想让 Windows 电脑全自动下单：</strong>不必去国投官网翻来翻去，直接点软件里的直达按钮下载免费<strong>同花顺电脑版</strong>（<code>download.10jqka.com.cn</code>），在同花顺顶部点「委托」选<strong>【国投证券】</strong>（老版本叫<strong>【安信证券】</strong>）登录你同一个资金账号，然后回 QuantPulse 点一下<strong>「自动扫描并连接」</strong>即可静默连上！
+            <strong>🌟 真正全自动直连【国投证券（原安信证券）】等券商接口（不用触达到人、不靠手机点下单）的 3 条通道：</strong><br/>
+            ① <strong>最推荐 · 官方量化接口 miniQMT：</strong>发一句话给国投/你的券商客户经理（软件内提供一键复制话术）免费开通个人 miniQMT，登录后回 QuantPulse 点一下<strong>「⚡ 一键自动直连官方 QMT 接口」</strong>，自动扫描进程并调用 QMT 内置环境（免装 Python），毫秒级直连柜台全自动查持仓、五档即时成交与撤单！<br/>
+            ② <strong>零门槛 · 免费同花顺电脑版原生直连（0 Python）：</strong>还没开 QMT 也能今日直接全自动交易！点软件内直链下载免费<strong>同花顺电脑版</strong>（<code>download.10jqka.com.cn</code>），顶部点「委托」选<strong>【国投证券】</strong>（老版本叫<strong>【安信证券】</strong>）登录你的资金账号，回 QuantPulse 点<strong>「⚡ 一键原生直连下单端（免 Python）」</strong>即可全自动接管买卖！<br/>
+            ③ <strong>苹果 Mac / 远程托管：</strong>在闲置 Windows 电脑或云电脑运行内置实盘网关（<code>--host 0.0.0.0 --token 口令</code>），Mac 上直接填网关地址和口令即可 24 小时远程全自动交易 A 股。
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>打开软件，点左侧「接实盘账户」→ 选「🇨🇳 A 股（全国券商）」</strong>：顶部自动展示已连实盘与本机环境雷达，点选 <strong>★ 国投证券(原安信)</strong>（其它券商直接点按钮或在右上输入框打名字）。</div></div>
-            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>整段粘贴或打中文名，3 秒填好实仓</strong>：点 <strong>「📋 整段粘贴一键识别」</strong> 一次性自动识别资金与多只持股，或点热门股标签 / 输入中文名自动带出最新参考价与预估市值，最后点 <strong>「⚡ 3秒建好实仓账本」</strong> 立刻完成！</div></div>
-            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>回首页「我的持仓」一眼看盈亏 &amp; 一键复制代码跟单</strong>：马上看到总资产、一共赚/亏了多少钱、每只股票的成本价/最新价/单股盈亏；点击股票代码即可<strong>一键复制 6 位代码</strong>，3 秒切手机 App 跟单买入！</div></div>
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>打开软件，点左侧「接实盘账户 → 🇨🇳 A 股券商直连」</strong>：顶部雷达自动探测运行中的券商进程，点选 <strong>★ 国投证券(原安信)</strong>（或全国任意 100+ 券商）。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>选对应直连通道并点一下蓝色一键连接</strong>：已登录 QMT 点<strong>「官方 QMT 接口」</strong>；用免费同花顺电脑版点<strong>「原生直连（免 Python）」</strong>；Mac 或连云主机点<strong>「远程券商网关」</strong>填地址口令。</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>自动同步真实持仓并启动全自动托管</strong>：首页<strong>「我的持仓」</strong>自动拉取券商真实余额与持股明细；去<strong>「自动赚钱」</strong>（已自动选中你的实盘券商）点启动，软件即 100% 无人值守自动低买高卖！</div></div>
           </div>
           <div class="callout callout-warn">
-            <strong>💡 小贴士：</strong>使用「手机跟单实仓」完全不受电脑锁屏或券商窗口影响，手机/Mac/Windows 都能随时查盈亏并先发一条手机测试通知验通；若进阶使用 Windows 同花顺电脑版自动下单，交易时段请保持同花顺下单窗口不被最小化。
+            <strong>💡 小贴士：</strong>miniQMT 官方接口直连券商柜台，电脑锁屏/最小化也能稳定运行；若使用同花顺独立下单端原生直连，交易时段（9:30–15:00）请保持同花顺下单窗口不被最小化或锁屏。
           </div>
           <details class="tech-fold">
-            <summary>🔧 极客 / 手动端口与命令行参数（普通小白用软件内一键向导即可，不用看这里）</summary>
-            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认免翻墙强制 <code>Proxy: nil</code>，本地桥接端口 <code>18668</code>，内置脚本 <code>quantpulse_ths_qmt_bridge.py</code>（支持 <code>--mode auto|qmt|universal|ths|tdx</code> 与自动注入 QMT <code>bin.x64/Lib/site-packages</code>），亦可离线双击 <code>一键启动实盘桥接-Windows.bat</code>。</p>
+            <summary>🔧 极客 / 手动端口与远程网关命令（普通用户直接使用软件内一键直连即可）</summary>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认免翻墙强制 <code>Proxy: nil</code>，本地桥接端口 <code>18668</code>，内置脚本 <code>quantpulse_ths_qmt_bridge.py</code>（支持 <code>--mode auto|qmt|universal|ths|tdx</code>、<code>POST /order</code> 五档即时成交、<code>POST /cancel</code> 撤单、<code>GET /orders</code> 查委托与 <code>--host 0.0.0.0 --token</code> 远程直连），亦可离线双击 <code>一键启动实盘桥接-Windows.bat</code>。</p>
             <div class="cmd-box">
               <button type="button" class="copy-btn">复制命令</button>
-              <pre>python quantpulse_ths_qmt_bridge.py --mode auto --port 18668 --broker-name "国投证券"</pre>
+              <pre>python quantpulse_ths_qmt_bridge.py --mode auto --host 0.0.0.0 --port 18668 --token 你的口令 --broker-name "国投证券"</pre>
             </div>
           </details>
         </div>
@@ -919,8 +920,8 @@
       </div>
       <div class="faq-grid">
         <details class="faq-item" open>
-          <summary>Q1：电脑上不好下载国投证券（原安信证券）客户端，或者只用苹果 Mac / 手机 App 炒股，怎么办？</summary>
-          <p><strong>完全不用下载券商电脑软件，3 秒就能丝滑用上！</strong>打开软件左侧<strong>「接实盘账户 → 🇨🇳 A 股」</strong>（或直接在首页<strong>「我的持仓」</strong>点「+ 录入/改我的真实持仓」），直接点<strong>「📋 整段粘贴一键识别」</strong>把手机 App / 备忘录里的资金与持股整段粘进去自动识别，或打中文股票名联想 / 点热门龙头标签一键填好；首页立刻每 3 秒自动算你每只股票赚了多少钱，点股票代码还能<strong>一键复制 6 位代码</strong>回手机 App 下单，手机微信/钉钉/飞书提醒还能先点<strong>「🔔 发条测试到手机」</strong>现场验通！如果你想在 Windows 电脑全自动下单但找不到国投官网安装包，软件内也直接给了免费<strong>同花顺电脑版</strong>直达下载，装好后登录选「国投证券」（老版选「安信证券」）再点一下即可自动接通！</p>
+          <summary>Q1：我想让软件直接对接国投证券（原安信证券）等券商接口、100% 全自动托管买卖股票不触达到人，怎么接？</summary>
+          <p><strong>提供 3 条全自动直连通道，全部无人值守自动下单：</strong>① <strong>最推荐 · 券商官方量化接口 miniQMT</strong>：在软件内点「复制话术」发给国投/你的券商客户经理免费开通个人 miniQMT，登录后回软件点「一键自动直连官方 QMT 接口」，免装 Python、毫秒直连券商柜台、锁屏也能跑；② <strong>零门槛免 QMT · 免费同花顺电脑版原生直连</strong>：下免费同花顺电脑版登录国投证券（老版选安信证券）或全国 100+ 券商，QuantPulse 内置纯 Go 原生引擎（0 Python）直接自动读写持仓与下单；③ <strong>Mac 远程全自动托管</strong>：在 Windows 电脑或云桌面跑起内置网关（<code>--host 0.0.0.0 --token 口令</code>），苹果 Mac 填地址口令即可 24 小时远程自动买卖 A 股！</p>
         </details>
         <details class="faq-item" open>
           <summary>Q2：软件以后怎么更新？升级会丢持仓或越占硬盘吗？</summary>
