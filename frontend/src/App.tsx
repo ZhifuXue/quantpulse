@@ -104,6 +104,7 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const promptedBuildRef = useRef<number>(0);
+  const paperSnapshotRef = useRef<{ account: AccountSnapshot; positions: Position[] } | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -128,21 +129,29 @@ export default function App() {
 
   const loadBootstrap = useCallback(async () => {
     const boot = await api.bootstrap();
+    paperSnapshotRef.current = { account: boot.account, positions: boot.positions };
     const prefBroker = boot.preferences.defaultBroker || 'paper';
     let initialAcct = boot.account;
     let initialPos = boot.positions;
     let resolvedBroker = 'paper';
 
     if (prefBroker && prefBroker !== 'paper') {
-      try {
-        const pf = await api.getPortfolio(prefBroker);
-        if (pf.ok && pf.account) {
-          initialAcct = pf.account;
-          initialPos = pf.positions || [];
-          resolvedBroker = prefBroker;
+      const cached = boot.liveSyncPortfolios?.[prefBroker];
+      if (cached && cached.account) {
+        initialAcct = cached.account;
+        initialPos = cached.positions || [];
+        resolvedBroker = prefBroker;
+      } else {
+        try {
+          const pf = await api.getPortfolio(prefBroker);
+          if (pf.ok && pf.account) {
+            initialAcct = pf.account;
+            initialPos = pf.positions || [];
+            resolvedBroker = prefBroker;
+          }
+        } catch {
+          // fallback cleanly to paper if external client offline
         }
-      } catch {
-        // fallback cleanly to paper if external client offline
       }
     }
 
@@ -200,14 +209,51 @@ export default function App() {
         const upd = payload as UpdaterStatus;
         setData((prev) => (prev ? { ...prev, updater: upd } : prev));
         maybeAutoPopupUpdate(upd);
+      } else if (topic === 'envScan' && payload) {
+        setData((prev) => (prev ? { ...prev, envScan: payload as BootstrapData['envScan'] } : prev));
       }
     });
     return stop;
   }, [activeBrokerId, maybeAutoPopupUpdate]);
 
   const handleSwitchAccount = async (brokerId: string) => {
+    // 0ms instant switch from cached snapshot first, then refresh live in background
+    let switchedLocally = false;
+    if (brokerId === 'paper' && paperSnapshotRef.current) {
+      const snap = paperSnapshotRef.current;
+      setActiveBrokerId('paper');
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              account: snap.account,
+              positions: snap.positions,
+              preferences: { ...prev.preferences, defaultBroker: 'paper' },
+            }
+          : prev
+      );
+      switchedLocally = true;
+    } else if (data?.liveSyncPortfolios?.[brokerId]?.account) {
+      const cached = data.liveSyncPortfolios[brokerId];
+      setActiveBrokerId(brokerId);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              account: cached.account,
+              positions: cached.positions || [],
+              preferences: { ...prev.preferences, defaultBroker: brokerId },
+            }
+          : prev
+      );
+      switchedLocally = true;
+    }
+
     try {
       const pf = await api.getPortfolio(brokerId);
+      if (brokerId === 'paper') {
+        paperSnapshotRef.current = { account: pf.account, positions: pf.positions || [] };
+      }
       setActiveBrokerId(brokerId);
       setData((prev) =>
         prev
@@ -216,13 +262,19 @@ export default function App() {
               account: pf.account,
               positions: pf.positions || [],
               orders: pf.orders || prev.orders,
+              liveSyncPortfolios:
+                brokerId !== 'paper'
+                  ? { ...(prev.liveSyncPortfolios || {}), [brokerId]: { account: pf.account, positions: pf.positions || [] } }
+                  : prev.liveSyncPortfolios,
               preferences: { ...prev.preferences, defaultBroker: brokerId },
             }
           : prev
       );
       api.savePreferences({ defaultBroker: brokerId }).catch(() => {});
     } catch (e: unknown) {
-      notify(`切换账户失败：${e instanceof Error ? e.message : String(e)}`);
+      if (!switchedLocally) {
+        notify(`切换账户失败：${e instanceof Error ? e.message : String(e)}`);
+      }
     }
   };
 
@@ -493,6 +545,10 @@ export default function App() {
                         positions: pos,
                         brokers: brokersList,
                         watchlist: wl,
+                        liveSyncPortfolios:
+                          bid !== 'paper'
+                            ? { ...(prev.liveSyncPortfolios || {}), [bid]: { account: acct, positions: pos } }
+                            : prev.liveSyncPortfolios,
                         preferences: { ...prev.preferences, defaultBroker: bid },
                       }
                     : prev
@@ -608,12 +664,17 @@ export default function App() {
               brokers={data.brokers}
               cnBrokers={data.cnBrokers}
               initialBridges={data.bridges}
+              envScan={data.envScan}
+              liveSyncPortfolios={data.liveSyncPortfolios}
+              quotes={quotes}
+              watchlist={data.watchlist}
               aiConfig={data.aiConfig}
               aiProviders={data.aiProviders}
               uiMode={uiMode}
               onBrokersChanged={(brokers) => setData((prev) => (prev ? { ...prev, brokers } : prev))}
               onAccountConnected={(account, positions, watchlist) => {
                 const bid = account.brokerId || 'ths';
+                const nextPos = positions ?? [];
                 setActiveBrokerId(bid);
                 setData((prev) =>
                   prev
@@ -622,11 +683,19 @@ export default function App() {
                         account,
                         positions: positions ?? prev.positions,
                         watchlist: watchlist ?? prev.watchlist,
+                        liveSyncPortfolios:
+                          bid !== 'paper'
+                            ? { ...(prev.liveSyncPortfolios || {}), [bid]: { account, positions: nextPos } }
+                            : prev.liveSyncPortfolios,
                         preferences: { ...prev.preferences, defaultBroker: bid },
                       }
                     : prev
                 );
                 api.savePreferences({ defaultBroker: bid }).catch(() => {});
+              }}
+              onSwitchToAccount={async (bid) => {
+                await handleSwitchAccount(bid);
+                setTab('overview');
               }}
               onGoHome={() => setTab('overview')}
               onAIConfigChanged={(aiConfig) => setData((prev) => (prev ? { ...prev, aiConfig } : prev))}

@@ -37,11 +37,13 @@ type Server struct {
 	Daemon   *autopilot.Daemon
 	Updater  *updater.Manager
 
-	staticFS fs.FS
-	wsMu     sync.Mutex
-	wsConns  map[*websocket.Conn]struct{}
-	upgrader websocket.Upgrader
-	bridges  map[string]BridgeFile
+	staticFS  fs.FS
+	wsMu      sync.Mutex
+	wsConns   map[*websocket.Conn]struct{}
+	upgrader  websocket.Upgrader
+	bridges   map[string]BridgeFile
+	scanMu    sync.RWMutex
+	scanCache *broker.LocalEnvScanResult
 }
 
 type BridgeFile struct {
@@ -133,6 +135,16 @@ func (s *Server) StartBackground() {
 		s.Broadcast("updater", st)
 	})
 	s.Updater.StartHourlyAutoCheck(time.Hour)
+	// Fast non-blocking background environment radar so Real Account onboarding instantly knows installed clients & proxy
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		scan := broker.ScanLocalTradingEnv(ctx, "国投证券")
+		cancel()
+		s.scanMu.Lock()
+		s.scanCache = &scan
+		s.scanMu.Unlock()
+		s.Broadcast("envScan", scan)
+	}()
 	// Periodic throttled live watchlist quote push over WebSocket (every 3s while clients are connected)
 	go func() {
 		ticker := time.NewTicker(3 * time.Second)
@@ -244,6 +256,7 @@ func (s *Server) Handler() http.Handler {
 	// Portfolio, Orders & Execution
 	mux.HandleFunc("/api/portfolio", s.handlePortfolio)
 	mux.HandleFunc("/api/portfolio/sync-holdings", s.handleSyncLiveHoldings)
+	mux.HandleFunc("/api/portfolio/parse-holdings", s.handleParseHoldings)
 	mux.HandleFunc("/api/orders", s.handleOrders)
 	mux.HandleFunc("/api/paper/reset", s.handlePaperReset)
 
@@ -255,6 +268,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/brokers/scan", s.handleBrokerScan)
 	mux.HandleFunc("/api/brokers/one-click-connect", s.handleBrokerOneClickConnect)
 	mux.HandleFunc("/api/brokers/public-ip", s.handleBrokerPublicIP)
+	mux.HandleFunc("/api/brokers/test-webhook", s.handleTestWebhook)
 	mux.HandleFunc("/api/bridges", s.handleBridges)
 
 	// Strategies, Backtesting, Multi-Batch Optimizer, Leaderboard & Custom Scripts
@@ -361,25 +375,43 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		bridgeList = append(bridgeList, bf)
 	}
 	sort.Slice(bridgeList, func(i, j int) bool { return bridgeList[i].ID < bridgeList[j].ID })
+	s.scanMu.RLock()
+	envScan := s.scanCache
+	s.scanMu.RUnlock()
+	livePortfolios := make(map[string]any, len(snap.LiveSyncAccounts))
+	for bid, acct := range snap.LiveSyncAccounts {
+		pmap := snap.LiveSyncPositions[bid]
+		plist := make([]types.Position, 0, len(pmap))
+		for _, p := range pmap {
+			plist = append(plist, p)
+		}
+		sort.Slice(plist, func(i, j int) bool { return plist[i].Symbol < plist[j].Symbol })
+		livePortfolios[bid] = map[string]any{
+			"account":   acct,
+			"positions": plist,
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"preferences":   snap.Preferences,
-		"watchlist":     snap.Watchlist,
-		"account":       snap.PaperAccount,
-		"positions":     positions,
-		"orders":        snap.Orders,
-		"equityHistory": snap.EquityHistory,
-		"brokers":       s.Brokers.ListProfiles(),
-		"cnBrokers":     broker.CNBrokerCatalog(),
-		"bridges":       bridgeList,
-		"strategies":    strategy.ListBuiltinMeta(),
-		"marketPresets": strategy.MarketFrequencyProfiles(),
-		"scripts":       snap.CustomScripts,
-		"bots":          s.Daemon.ListBots(),
-		"risk":          s.Guardian.Config(),
-		"aiConfig":      s.Brain.Config(),
-		"aiProviders":   ai.ProviderPresets(),
-		"auditEvents":   snap.AuditEvents,
-		"updater":       s.Updater.Status(),
+		"preferences":        snap.Preferences,
+		"watchlist":          snap.Watchlist,
+		"account":            snap.PaperAccount,
+		"positions":          positions,
+		"liveSyncPortfolios": livePortfolios,
+		"orders":             snap.Orders,
+		"equityHistory":      snap.EquityHistory,
+		"brokers":            s.Brokers.ListProfiles(),
+		"cnBrokers":          broker.CNBrokerCatalog(),
+		"bridges":            bridgeList,
+		"envScan":            envScan,
+		"strategies":         strategy.ListBuiltinMeta(),
+		"marketPresets":      strategy.MarketFrequencyProfiles(),
+		"scripts":            snap.CustomScripts,
+		"bots":               s.Daemon.ListBots(),
+		"risk":               s.Guardian.Config(),
+		"aiConfig":           s.Brain.Config(),
+		"aiProviders":        ai.ProviderPresets(),
+		"auditEvents":        snap.AuditEvents,
+		"updater":            s.Updater.Status(),
 	})
 }
 
@@ -657,6 +689,51 @@ func (s *Server) handleSyncLiveHoldings(w http.ResponseWriter, r *http.Request) 
 		"brokers":   brokersList,
 		"watchlist": s.Store.Snapshot().Watchlist,
 	})
+}
+
+func (s *Server) handleParseHoldings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	parsed := s.Brokers.ParseHoldingsText(ctx, req.Text)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"holdings":     parsed.Holdings,
+		"detectedCash": parsed.DetectedCash,
+		"hasCash":      parsed.HasCash,
+		"skippedLines": parsed.SkippedLines,
+		"message":      parsed.Message,
+	})
+}
+
+func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		WebhookURL  string `json:"webhookUrl"`
+		BrokerLabel string `json:"brokerLabel"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := broker.SendTestWebhookAlert(r.Context(), req.WebhookURL, req.BrokerLabel); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "✅ 测试提醒已发到你的手机！请查看微信/钉钉/飞书是否收到。"})
 }
 
 func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {

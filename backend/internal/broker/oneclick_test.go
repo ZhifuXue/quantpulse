@@ -388,3 +388,67 @@ func TestSyncLiveHoldingsMultiStockAndLiveMTM(t *testing.T) {
 	}
 }
 
+func TestParseHoldingsTextSilkySmartPaste(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.New(dir)
+	v, _ := vault.New(dir)
+	router := market.NewRouter("")
+	guard := risk.NewGuardian(types.DefaultRiskConfig())
+	reg := NewRegistry(st, v, router, guard)
+
+	messyPaste := `
+可用资金：18.5万
+贵州茅台 100股 成本1520
+510300, 2,000, 3.85
+平安银行(000001)  1000股  成本价11.20元
+宁德时代 300 220.5
+`
+	res := reg.ParseHoldingsText(context.Background(), messyPaste)
+	if !res.HasCash || math.Abs(res.DetectedCash-185000) > 0.01 {
+		t.Fatalf("expected DetectedCash=185000, got hasCash=%v cash=%.2f", res.HasCash, res.DetectedCash)
+	}
+	if len(res.Holdings) != 4 {
+		t.Fatalf("expected 4 parsed holdings, got %d: %+v", len(res.Holdings), res.Holdings)
+	}
+	bySym := map[string]ParsedHoldingItem{}
+	for _, h := range res.Holdings {
+		bySym[h.Symbol] = h
+	}
+	if h, ok := bySym["sh600519"]; !ok || h.Quantity != 100 || math.Abs(h.AvgCost-1520) > 0.01 {
+		t.Fatalf("unexpected sh600519 parse: %+v", h)
+	}
+	if h, ok := bySym["sh510300"]; !ok || h.Quantity != 2000 || math.Abs(h.AvgCost-3.85) > 0.01 {
+		t.Fatalf("unexpected sh510300 parse: %+v", h)
+	}
+	if h, ok := bySym["sz000001"]; !ok || h.Quantity != 1000 || math.Abs(h.AvgCost-11.20) > 0.01 {
+		t.Fatalf("unexpected sz000001 parse: %+v", h)
+	}
+	if h, ok := bySym["sz300750"]; !ok || h.Quantity != 300 || math.Abs(h.AvgCost-220.5) > 0.01 {
+		t.Fatalf("unexpected sz300750 parse: %+v", h)
+	}
+}
+
+func TestSendTestWebhookAlert(t *testing.T) {
+	received := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if b, ok := body["body"].(string); ok {
+			received = b
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	if err := SendTestWebhookAlert(context.Background(), srv.URL, "国投证券"); err != nil {
+		t.Fatalf("SendTestWebhookAlert failed: %v", err)
+	}
+	if !strings.Contains(received, "国投证券") {
+		t.Fatalf("expected webhook payload to include broker label, got %q", received)
+	}
+	if err := SendTestWebhookAlert(context.Background(), "not-a-url", "国投证券"); err == nil {
+		t.Fatal("expected invalid URL to return error")
+	}
+}
+
+

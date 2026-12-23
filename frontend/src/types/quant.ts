@@ -539,16 +539,36 @@ export interface BridgeFile {
   content: string;
 }
 
+export interface ParsedHoldingItem {
+  symbol: string;
+  name: string;
+  quantity: number;
+  avgCost: number;
+  currentPrice: number;
+  sourceLine?: string;
+}
+
+export interface ParseHoldingsResponse {
+  ok: boolean;
+  holdings: ParsedHoldingItem[];
+  detectedCash?: number;
+  hasCash: boolean;
+  skippedLines?: string[];
+  message: string;
+}
+
 export interface BootstrapData {
   preferences: UserPreferences;
   watchlist: WatchlistItem[];
   account: AccountSnapshot;
   positions: Position[];
+  liveSyncPortfolios?: Record<string, { account: AccountSnapshot; positions: Position[] }>;
   orders: Order[];
   equityHistory: EquityPoint[];
   brokers: BrokerProfile[];
   cnBrokers?: CNBrokerPreset[];
   bridges?: BridgeFile[];
+  envScan?: LocalEnvScanResult;
   strategies: StrategyMeta[];
   marketPresets: MarketFrequencyProfile[];
   scripts: CustomScript[];

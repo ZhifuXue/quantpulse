@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
-import { formatBrokerMode } from '../lib/plainText';
+import { formatBrokerMode, formatBrokerShortName, formatMoney, formatPrice } from '../lib/plainText';
 import type {
   AIConfig,
   AIProviderPreset,
@@ -8,8 +8,11 @@ import type {
   BridgeFile,
   BrokerProfile,
   CNBrokerPreset,
+  LocalEnvScanResult,
   OneClickConnectResponse,
   Position,
+  Quote,
+  SearchResult,
   WatchlistItem,
 } from '../types/quant';
 
@@ -17,11 +20,16 @@ interface Props {
   brokers: BrokerProfile[];
   cnBrokers?: CNBrokerPreset[];
   initialBridges?: BridgeFile[];
+  envScan?: LocalEnvScanResult;
+  liveSyncPortfolios?: Record<string, { account: AccountSnapshot; positions: Position[] }>;
+  quotes?: Quote[];
+  watchlist?: WatchlistItem[];
   aiConfig: AIConfig;
   aiProviders: AIProviderPreset[];
   uiMode?: 'beginner' | 'pro';
   onBrokersChanged: (b: BrokerProfile[]) => void;
   onAccountConnected?: (acct: AccountSnapshot, positions?: Position[], watchlist?: WatchlistItem[]) => void;
+  onSwitchToAccount?: (brokerId: string) => Promise<void>;
   onGoHome?: () => void;
   onAIConfigChanged: (c: AIConfig) => void;
   onNotify: (msg: string) => void;
@@ -31,9 +39,20 @@ type WizardMarket = 'cn' | 'mt' | 'crypto' | 'us';
 
 interface HoldingDraftRow {
   symbol: string;
+  name: string;
   quantity: string;
   avgCost: string;
+  livePrice?: number;
 }
+
+const QUICK_CN_STOCKS = [
+  { symbol: 'sh510300', name: '沪深300ETF', defaultQty: '2000' },
+  { symbol: 'sh600519', name: '贵州茅台', defaultQty: '100' },
+  { symbol: 'sz300750', name: '宁德时代', defaultQty: '200' },
+  { symbol: 'sz000001', name: '平安银行', defaultQty: '1000' },
+  { symbol: 'sh600036', name: '招商银行', defaultQty: '500' },
+  { symbol: 'sz002594', name: '比亚迪', defaultQty: '200' },
+];
 
 const FALLBACK_CN_BROKERS: CNBrokerPreset[] = [
   {
@@ -54,27 +73,57 @@ export const BrokersAndAI: React.FC<Props> = ({
   brokers,
   cnBrokers,
   initialBridges,
+  envScan,
+  liveSyncPortfolios,
+  quotes = [],
+  watchlist = [],
   aiConfig,
   aiProviders,
   uiMode = 'beginner',
   onBrokersChanged,
   onAccountConnected,
+  onSwitchToAccount,
   onGoHome,
   onAIConfigChanged,
   onNotify,
 }) => {
+  const savedThs = liveSyncPortfolios?.ths;
   const [wizMarket, setWizMarket] = useState<WizardMarket>('cn');
   const [cnCatalog, setCnCatalog] = useState<CNBrokerPreset[]>(
     cnBrokers && cnBrokers.length > 0 ? cnBrokers : FALLBACK_CN_BROKERS
   );
   const [selectedCNBrand, setSelectedCNBrand] = useState<string>('guotou');
   const [customCNBroker, setCustomCNBroker] = useState<string>('');
-  const [cnCash, setCnCash] = useState<number>(100000);
-  const [cnRows, setCnRows] = useState<HoldingDraftRow[]>([
-    { symbol: '', quantity: '', avgCost: '' },
-  ]);
+  const [cnCash, setCnCash] = useState<number>(savedThs?.account ? Math.round(savedThs.account.cash) : 100000);
+  const [cnRows, setCnRows] = useState<HoldingDraftRow[]>(() =>
+    savedThs?.positions && savedThs.positions.length > 0
+      ? savedThs.positions.map((p) => {
+          const hitName =
+            watchlist.find((w) => w.symbol.toLowerCase() === p.symbol.toLowerCase())?.name ||
+            QUICK_CN_STOCKS.find((s) => s.symbol.toLowerCase() === p.symbol.toLowerCase())?.name ||
+            p.symbol;
+          return {
+            symbol: p.symbol,
+            name: hitName,
+            quantity: String(p.quantity),
+            avgCost: p.avgCost > 0 ? String(Number(p.avgCost.toFixed(3))) : '',
+            livePrice: p.currentPrice > 0 ? p.currentPrice : undefined,
+          };
+        })
+      : [{ symbol: '', name: '', quantity: '', avgCost: '' }]
+  );
   const [cnWebhook, setCnWebhook] = useState<string>('');
+  const [testingWebhook, setTestingWebhook] = useState(false);
   const [cnAccountId, setCnAccountId] = useState<string>('');
+
+  // Smart multi-line paste drawer state
+  const [showSmartPaste, setShowSmartPaste] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [parsingPaste, setParsingPaste] = useState(false);
+
+  // Per-row live stock search autocomplete
+  const [activeSearchRow, setActiveSearchRow] = useState<number>(-1);
+  const [rowSearchHits, setRowSearchHits] = useState<SearchResult[]>([]);
 
   const [mtPlatform, setMtPlatform] = useState<'mt5' | 'mt4'>('mt5');
   const [mtCash, setMtCash] = useState<number>(10000);
@@ -85,6 +134,7 @@ export const BrokersAndAI: React.FC<Props> = ({
   const [restSecret, setRestSecret] = useState<string>('');
   const [restPassphrase, setRestPassphrase] = useState<string>('');
   const [restProxy, setRestProxy] = useState<string>('');
+  const [smartSplitTip, setSmartSplitTip] = useState<string>('');
   const [publicIpInfo, setPublicIpInfo] = useState<string>('');
   const [fetchingIp, setFetchingIp] = useState<boolean>(false);
 
@@ -97,27 +147,67 @@ export const BrokersAndAI: React.FC<Props> = ({
   const [aiKeyInput, setAiKeyInput] = useState('');
   const [aiTesting, setAiTesting] = useState(false);
 
+  const quoteMap = useMemo(
+    () => new Map(quotes.map((q) => [q.symbol.toLowerCase(), q])),
+    [quotes]
+  );
+
   useEffect(() => {
     setAiForm(aiConfig);
   }, [aiConfig]);
 
   useEffect(() => {
-    if (cnBrokers && cnBrokers.length > 0) {
-      setCnCatalog(cnBrokers);
-    } else {
-      api.getCNBrokerCatalog().then((r) => {
-        if (r.brokers && r.brokers.length > 0) setCnCatalog(r.brokers);
-      }).catch(() => {});
-    }
+    if (cnBrokers && cnBrokers.length > 0) setCnCatalog(cnBrokers);
   }, [cnBrokers]);
 
   useEffect(() => {
-    if (initialBridges && initialBridges.length > 0) {
-      setBridges(initialBridges);
-    } else {
-      api.getBridges().then((r) => setBridges(r.bridges || [])).catch(() => {});
-    }
+    if (initialBridges && initialBridges.length > 0) setBridges(initialBridges);
   }, [initialBridges]);
+
+  // Auto-fill detected proxy if present
+  useEffect(() => {
+    if (envScan?.detectedProxy && !restProxy) {
+      setRestProxy(envScan.detectedProxy);
+    }
+  }, [envScan?.detectedProxy]);
+
+  // Live stock autocomplete for whichever holding row the user is typing in
+  useEffect(() => {
+    if (activeSearchRow < 0 || activeSearchRow >= cnRows.length) {
+      setRowSearchHits([]);
+      return;
+    }
+    const q = (cnRows[activeSearchRow]?.symbol || '').trim();
+    if (!q || /^(sh|sz|hk|us)\d{5,6}$/i.test(q)) {
+      setRowSearchHits([]);
+      return;
+    }
+    // Instant local match from watchlist first (zero flicker!)
+    const localHits: SearchResult[] = watchlist
+      .filter((w) => w.name.includes(q) || w.symbol.toLowerCase().includes(q.toLowerCase()))
+      .slice(0, 5)
+      .map((w) => ({
+        symbol: w.symbol,
+        name: w.name,
+        market: w.market,
+        source: w.source,
+        directChina: w.directChina,
+      }));
+    if (localHits.length > 0) {
+      setRowSearchHits(localHits);
+    }
+    const t = window.setTimeout(() => {
+      api
+        .searchSymbols(q)
+        .then((res) => {
+          if (res.results && res.results.length > 0) {
+            setRowSearchHits(res.results.slice(0, 6));
+          }
+        })
+        .catch(() => {});
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [activeSearchRow, cnRows, watchlist]);
 
   const activeCNPreset = useMemo(() => {
     const q = customCNBroker.trim();
@@ -146,6 +236,195 @@ export const BrokersAndAI: React.FC<Props> = ({
 
   const featuredCNBrokers = useMemo(() => cnCatalog.filter((b) => b.featured).slice(0, 12), [cnCatalog]);
 
+  const connectedRealBrokers = useMemo(
+    () => brokers.filter((b) => b.id !== 'paper' && (b.mode === 'live_sync' || (b.connected && b.mode !== 'paper'))),
+    [brokers]
+  );
+
+  const hasWindowsPCClient =
+    (envScan?.qmtDirs?.length || 0) > 0 ||
+    (envScan?.xiadanPaths?.length || 0) > 0 ||
+    (envScan?.tdxPaths?.length || 0) > 0;
+
+  const hasLocalMT =
+    Boolean(envScan?.mt5StateReady || envScan?.mt4StateReady) ||
+    (envScan?.mt5ExpertsDirs?.length || 0) > 0 ||
+    (envScan?.mt4ExpertsDirs?.length || 0) > 0;
+
+  const handleQuickAddStock = (stock: { symbol: string; name: string; defaultQty: string }) => {
+    const livePx = quoteMap.get(stock.symbol.toLowerCase())?.price;
+    const costStr = livePx && livePx > 0 ? formatPrice(livePx) : '';
+    setCnRows((prev) => {
+      // Replace first empty row if available
+      const emptyIdx = prev.findIndex((r) => !r.symbol.trim() && !r.quantity.trim());
+      const nextRow: HoldingDraftRow = {
+        symbol: stock.symbol,
+        name: stock.name,
+        quantity: stock.defaultQty,
+        avgCost: costStr,
+        livePrice: livePx,
+      };
+      if (emptyIdx >= 0) {
+        return prev.map((r, i) => (i === emptyIdx ? nextRow : r));
+      }
+      if (prev.some((r) => r.symbol.toLowerCase() === stock.symbol.toLowerCase())) {
+        onNotify(`${stock.name} 已经在列表里啦，直接修改股数和成本价即可`);
+        return prev;
+      }
+      return [...prev, nextRow];
+    });
+  };
+
+  const handlePickRowSuggestion = (rowIdx: number, hit: SearchResult) => {
+    const livePx = quoteMap.get(hit.symbol.toLowerCase())?.price;
+    setCnRows((prev) =>
+      prev.map((r, i) =>
+        i === rowIdx
+          ? {
+              ...r,
+              symbol: hit.symbol,
+              name: hit.name,
+              quantity: r.quantity || (hit.market === 'CN_STOCK' ? '1000' : '10'),
+              avgCost: r.avgCost || (livePx && livePx > 0 ? formatPrice(livePx) : ''),
+              livePrice: livePx,
+            }
+          : r
+      )
+    );
+    setActiveSearchRow(-1);
+    setRowSearchHits([]);
+  };
+
+  const parseHoldingsLocally = (raw: string) => {
+    const lines = raw.split(/\r?\n|；|;/).map((s) => s.trim()).filter(Boolean);
+    let detectedCash: number | undefined;
+    const rows: HoldingDraftRow[] = [];
+    const seen = new Set<string>();
+    const knownAliases: Array<{ key: string; symbol: string; name: string }> = [
+      ...QUICK_CN_STOCKS.map((s) => ({ key: s.name, symbol: s.symbol, name: s.name })),
+      { key: '茅台', symbol: 'sh600519', name: '贵州茅台' },
+      { key: '宁德', symbol: 'sz300750', name: '宁德时代' },
+      { key: '沪深300', symbol: 'sh510300', name: '沪深300ETF' },
+      { key: '中国平安', symbol: 'sh601318', name: '中国平安' },
+      { key: '招行', symbol: 'sh600036', name: '招商银行' },
+      { key: '平安', symbol: 'sz000001', name: '平安银行' },
+      { key: '长江电力', symbol: 'sh600900', name: '长江电力' },
+      { key: '五粮液', symbol: 'sz000858', name: '五粮液' },
+      { key: '中芯国际', symbol: 'sh688981', name: '中芯国际' },
+      { key: '腾讯', symbol: 'hk00700', name: '腾讯控股' },
+      ...watchlist.map((w) => ({ key: w.name, symbol: w.symbol, name: w.name })),
+    ];
+    for (const line of lines) {
+      if (/(可用|资金|现金|余额|本金)/.test(line)) {
+        const m = line.match(/([0-9]+(?:\.[0-9]+)?)\s*(万|w|W)?/);
+        if (m) {
+          const val = parseFloat(m[1]) * (m[2] ? 10000 : 1);
+          if (val >= 0) detectedCash = val;
+        }
+        continue;
+      }
+      let sym = '';
+      let name = '';
+      const codeMatch = line.match(/(?:^|[^0-9])((?:sh|sz)?[0356]\d{5})(?:[^0-9]|$)/i);
+      if (codeMatch) {
+        const rawCode = codeMatch[1].toLowerCase();
+        sym = /^(sh|sz)/.test(rawCode)
+          ? rawCode
+          : rawCode.startsWith('6') || rawCode.startsWith('5')
+            ? `sh${rawCode}`
+            : `sz${rawCode}`;
+        const hit = knownAliases.find((a) => a.symbol === sym);
+        name = hit?.name || sym;
+      } else {
+        const hit = knownAliases.find((a) => a.key && line.includes(a.key));
+        if (hit) {
+          sym = hit.symbol;
+          name = hit.name;
+        }
+      }
+      if (!sym || seen.has(sym)) continue;
+      // Strip symbol code before scanning numbers
+      const stripped = line.replace(codeMatch ? codeMatch[1] : '', ' ').replace(/300ETF/gi, ' ');
+      const nums = Array.from(stripped.matchAll(/[0-9]+(?:\.[0-9]+)?/g)).map((m) => parseFloat(m[0]));
+      const qty = nums[0] && nums[0] > 0 ? nums[0] : 100;
+      const cost = nums[1] && nums[1] > 0 ? nums[1] : 0;
+      const livePx = quoteMap.get(sym.toLowerCase())?.price;
+      seen.add(sym);
+      rows.push({
+        symbol: sym,
+        name,
+        quantity: String(qty),
+        avgCost: cost > 0 ? String(Number(cost.toFixed(3))) : livePx ? formatPrice(livePx) : '',
+        livePrice: livePx,
+      });
+    }
+    return { detectedCash, rows };
+  };
+
+  const handleParseSmartPaste = async () => {
+    if (!pasteText.trim()) {
+      onNotify('请先在框里粘贴你的持仓文字（例如：贵州茅台 100 1520）');
+      return;
+    }
+    setParsingPaste(true);
+    try {
+      const res = await api.parseHoldingsText(pasteText);
+      if (res.hasCash && typeof res.detectedCash === 'number') {
+        setCnCash(res.detectedCash);
+      }
+      if (res.holdings && res.holdings.length > 0) {
+        setCnRows(
+          res.holdings.map((h) => ({
+            symbol: h.symbol,
+            name: h.name || h.symbol,
+            quantity: String(h.quantity),
+            avgCost: h.avgCost > 0 ? String(Number(h.avgCost.toFixed(3))) : '',
+            livePrice: h.currentPrice > 0 ? h.currentPrice : undefined,
+          }))
+        );
+        setShowSmartPaste(false);
+        setPasteText('');
+      }
+      onNotify(res.message);
+    } catch {
+      // Seamless local fallback when network/proxy blocks secondary API
+      const local = parseHoldingsLocally(pasteText);
+      if (typeof local.detectedCash === 'number') {
+        setCnCash(local.detectedCash);
+      }
+      if (local.rows.length > 0) {
+        setCnRows(local.rows);
+        setShowSmartPaste(false);
+        setPasteText('');
+        onNotify(
+          `已瞬间识别 ${local.rows.length} 只股票${typeof local.detectedCash === 'number' ? ` + 可用资金 ¥${local.detectedCash.toLocaleString()}` : ''}，核对后点下方蓝色按钮保存！`
+        );
+      } else if (typeof local.detectedCash === 'number') {
+        onNotify(`已识别可用资金 ¥${local.detectedCash.toLocaleString()}，请检查下方股票名称或 6 位代码`);
+      } else {
+        onNotify('未能从粘贴文字中识别出股票代码或资金，请按「股票名 股数 成本价」一行一条粘贴');
+      }
+    } finally {
+      setParsingPaste(false);
+    }
+  };
+
+  const handleTestPhoneAlert = async () => {
+    if (!cnWebhook.trim()) {
+      onNotify('请先粘贴企业微信、钉钉或飞书群机器人提醒地址');
+      return;
+    }
+    setTestingWebhook(true);
+    try {
+      const res = await api.testWebhook(cnWebhook.trim(), activeCNPreset.shortName);
+      onNotify(res.ok ? res.message || '✅ 测试提醒已发送到你的手机！' : res.error || '发送失败，请检查地址');
+    } catch (e: unknown) {
+      onNotify(`发送失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
+
   const handleSmartKeyChange = (val: string) => {
     const lines = val
       .split(/\r?\n/)
@@ -157,13 +436,14 @@ export const BrokersAndAI: React.FC<Props> = ({
       if (lines.length >= 3 && cryptoExchange === 'okx' && !restPassphrase) {
         setRestPassphrase(lines[2]);
       }
+      setSmartSplitTip('✅ 已自动识别并拆分好你的钥匙和密钥！直接点「一键连接」即可');
       onNotify('已自动帮你拆分交易钥匙和密码！');
       return;
     }
+    setSmartSplitTip('');
     setRestKey(val);
   };
 
-  // Zero-client multi-stock real account sync (solves Guotou / small brokers / Mac / Phone App with ZERO installs!)
   const handleSyncCNPhoneAccount = async () => {
     setWizBusy('cn_sync');
     setWizResult(null);
@@ -195,16 +475,16 @@ export const BrokersAndAI: React.FC<Props> = ({
         connected: true,
         modeUsed: 'live_sync',
         brokerLabel: activeCNPreset.name,
-        message: `✅ 已建好【${activeCNPreset.name}】实仓账本！已同步 ${res.positions.length} 只持仓，可用资金 ¥${res.account.cash.toLocaleString()}。现在回「我的持仓」就能实时看到每只股票的最新价和赚了多少钱！`,
+        message: `🎉 已丝滑接通【${activeCNPreset.shortName}】实仓！共同步 ${res.positions.length} 只持仓，总资产 ${formatMoney(res.account.equity)}（盈亏 ${formatMoney(res.account.todayPnl, 'CNY', true)}）。`,
         nextSteps: [
-          '去首页「我的持仓」，一眼查看每只股票的最新价格、买入成本和实时盈亏',
-          '随时可以点击「+ 录入/改我的真实持仓」增删股票，完全不需要在电脑上装券商软件',
+          '点击右侧蓝色按钮回「我的持仓」，立刻查看每只股票的最新价与实时赚亏',
+          '以后手机上加减仓，随时点首页「+ 录入/改我的真实持仓」或整段粘贴即可 1 秒同步',
         ],
         broker: res.brokers.find((b) => b.id === 'ths') || brokers[0],
         brokers: res.brokers,
         account: res.account,
       });
-      onNotify(`✅ 【${activeCNPreset.shortName}】手机跟单实仓已建好，可去首页看实时盈亏！`);
+      onNotify(`✅ 【${activeCNPreset.shortName}】实仓已同步，首页已更新实时盈亏！`);
     } catch (e: unknown) {
       onNotify(`保存失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -241,7 +521,7 @@ export const BrokersAndAI: React.FC<Props> = ({
     try {
       const res = await api.getPublicExitIP(restProxy);
       if (res.ok && res.ip) {
-        setPublicIpInfo(res.ip + (res.proxyUsed ? `（已自动识别本机代理）` : ''));
+        setPublicIpInfo(res.ip + (res.proxyUsed ? '（已自动识别本机代理）' : ''));
         if (res.proxyUsed && !restProxy) setRestProxy(res.proxyUsed);
         navigator.clipboard?.writeText(res.ip).catch(() => {});
         onNotify(`已复制你的上网 IP：${res.ip}，直接粘贴进交易所白名单即可！`);
@@ -264,7 +544,7 @@ export const BrokersAndAI: React.FC<Props> = ({
       });
       onAIConfigChanged(res.config);
       setAiKeyInput('');
-      onNotify('AI 助手配置已安全保存');
+      onNotify('AI 助手设置已加密保存');
     } catch (e: unknown) {
       onNotify(`保存失败：${e instanceof Error ? e.message : String(e)}`);
     }
@@ -284,15 +564,57 @@ export const BrokersAndAI: React.FC<Props> = ({
 
   const activePreset = aiProviders.find((p) => p.id === aiForm.provider);
 
+  // Estimate live preview equity for user confidence before clicking save
+  const draftHoldingsValue = cnRows.reduce((sum, r) => {
+    const q = Number(r.quantity);
+    if (!Number.isFinite(q) || q <= 0) return sum;
+    const px = r.livePrice || quoteMap.get(r.symbol.toLowerCase())?.price || Number(r.avgCost) || 0;
+    return sum + q * px;
+  }, 0);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Main Simplified 4-Market Real Account Onboarding */}
+      {/* Connected Real Accounts Quick Strip */}
+      {connectedRealBrokers.length > 0 && (
+        <div
+          className="qp-card"
+          style={{
+            padding: '12px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            background: 'rgba(5, 150, 105, 0.06)',
+            borderColor: 'rgba(5, 150, 105, 0.28)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--emerald)' }}>✅ 已接通的真实账户：</span>
+            {connectedRealBrokers.map((rb) => (
+              <button
+                key={rb.id}
+                type="button"
+                className="qp-btn qp-btn-sm"
+                style={{ borderColor: 'rgba(5, 150, 105, 0.35)' }}
+                onClick={() => (onSwitchToAccount ? onSwitchToAccount(rb.id) : onGoHome?.())}
+              >
+                <span className="qp-dot ok" />
+                {formatBrokerShortName(rb.id, brokers)} · 看持仓 →
+              </button>
+            ))}
+          </div>
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>随时可在下方补充或切换其它市场账户</span>
+        </div>
+      )}
+
+      {/* Main Silky 4-Market Real Account Wizard */}
       <div className="qp-card" style={{ borderColor: 'var(--accent-border)', padding: '20px 22px' }}>
         <div className="qp-card-header" style={{ marginBottom: 14 }}>
           <div>
-            <h2 className="qp-card-title" style={{ fontSize: 18 }}>30 秒接入你的真实账户</h2>
+            <h2 className="qp-card-title" style={{ fontSize: 18 }}>⚡ 30 秒丝滑接入你的真实账户</h2>
             <div className="qp-card-sub" style={{ marginTop: 3 }}>
-              不用敲命令行，不用填端口！先选你炒什么市场，按页面提示点一下就能用。
+              打开即自动检测本机环境：不用敲命令、不用配端口、支持整段粘贴持仓秒识别。
             </div>
           </div>
           <a
@@ -306,13 +628,13 @@ export const BrokersAndAI: React.FC<Props> = ({
           </a>
         </div>
 
-        {/* 4 Simple Market Tabs */}
-        <div className="qp-grid-4" style={{ marginBottom: 16 }}>
+        {/* 4 Clean Market Tabs */}
+        <div className="qp-grid-4" style={{ marginBottom: 14 }}>
           {[
-            { id: 'cn' as const, title: '🇨🇳 A 股（全国券商）', sub: '国投证券等100+家 · 不用装电脑端也能用' },
-            { id: 'mt' as const, title: '🥇 黄金 / 外汇', sub: 'MT5 / MT4 一键装插件直连' },
-            { id: 'crypto' as const, title: '₿ 炒币', sub: '币安 / 欧易 · 自动找代理' },
-            { id: 'us' as const, title: '🇺🇸 美股', sub: 'Alpaca · 粘贴钥匙即通' },
+            { id: 'cn' as const, title: '🇨🇳 A 股（全国券商）', sub: '国投证券等100+家 · 支持整段粘贴持仓' },
+            { id: 'mt' as const, title: '🥇 黄金 / 外汇', sub: hasLocalMT ? '✨ 已检测到本机 MT 终端' : 'MT5 / MT4 一键装插件直连' },
+            { id: 'crypto' as const, title: '₿ 炒币（币安/欧易）', sub: envScan?.detectedProxy ? '✨ 已自动发现本机代理' : '粘贴钥匙自动找代理' },
+            { id: 'us' as const, title: '🇺🇸 美股直连', sub: 'Alpaca 免费10万模拟 / 真钱' },
           ].map((item) => {
             const active = wizMarket === item.id;
             return (
@@ -343,9 +665,32 @@ export const BrokersAndAI: React.FC<Props> = ({
           })}
         </div>
 
-        {/* --- MARKET 1: CHINA A-SHARES (ZERO-CLIENT PHONE SYNC FIRST!) --- */}
+        {/* --- MARKET 1: CHINA A-SHARES --- */}
         {wizMarket === 'cn' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* Automatic Environment Radar Pill */}
+            <div
+              style={{
+                padding: '9px 13px',
+                borderRadius: 9,
+                fontSize: 12.5,
+                background: hasWindowsPCClient ? 'rgba(5, 150, 105, 0.08)' : 'var(--bg-canvas)',
+                border: `1px solid ${hasWindowsPCClient ? 'rgba(5, 150, 105, 0.3)' : 'var(--border-hairline)'}`,
+                color: 'var(--text-secondary)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span>
+                {hasWindowsPCClient
+                  ? '✨ 自动体检惊喜：已在你电脑上发现券商客户端，既可直接用下方「3 秒手机跟单」，也可展开最下方一键电脑全自动下单！'
+                  : '✨ 自动体检完成：未检测到本机券商电脑端，已直接为你准备好最省事的「免装软件 · 3 秒手机跟单实仓」，完全不用费劲找客户端！'}
+              </span>
+            </div>
+
             {/* Step 1: Pick Broker */}
             <div style={{ background: 'var(--bg-canvas)', border: '1px solid var(--border-hairline)', borderRadius: 11, padding: '12px 14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
@@ -378,7 +723,7 @@ export const BrokersAndAI: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* PRIMARY RECOMMENDED PATH: Zero PC Client Needed (Solves "电脑上本来就不好下国投客户端") */}
+            {/* PRIMARY RECOMMENDED PATH: Zero-Client Silky Multi-Holding Sync */}
             <div
               style={{
                 background: 'var(--bg-canvas)',
@@ -391,21 +736,72 @@ export const BrokersAndAI: React.FC<Props> = ({
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 15 }}>
-                      🌟 推荐方式：不用下载任何券商电脑软件 · 3 秒同步【{activeCNPreset.shortName}】实仓
-                    </strong>
-                    <span className="qp-tag green">手机炒股 / 苹果Mac / Windows 通用</span>
-                  </div>
-                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4, lineHeight: 1.55 }}>
-                    电脑上不好找、不好装【{activeCNPreset.shortName}】客户端？<strong>完全不用装！</strong>
-                    把你手机 App 里现在的可用资金和持有的股票填进来，首页立刻实时算每只股票赚了多少钱；策略到买卖点自动弹窗 + 手机微信/钉钉提醒，你在手机 App 点一下下单就行。
-                  </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 15 }}>
+                    🌟 第 2 步：录入【{activeCNPreset.shortName}】资金与持仓（不用装任何券商软件）
+                  </strong>
+                  <span className="qp-tag green">手机 / Mac / Win 通用</span>
                 </div>
+                <button
+                  type="button"
+                  id="btn-toggle-smart-paste"
+                  className={`qp-btn qp-btn-sm ${showSmartPaste ? 'qp-btn-primary' : ''}`}
+                  onClick={() => setShowSmartPaste((v) => !v)}
+                >
+                  {showSmartPaste ? '收起整段粘贴' : '📋 整段粘贴一键识别（最省事）'}
+                </button>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '0.9fr 1.1fr', gap: 10 }}>
+              {/* Silky Smart Multi-Line Paste Box */}
+              {showSmartPaste && (
+                <div
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--accent-border)',
+                    borderRadius: 10,
+                    padding: '12px 14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                    直接把手机国投 App / 同花顺 / 备忘录 / 微信里的持仓文字一整段粘进来，软件自动拆出<strong>可用资金 + 每只股票中文名、股数和成本价</strong>：
+                  </div>
+                  <textarea
+                    id="textarea-smart-paste"
+                    className="qp-input"
+                    rows={4}
+                    style={{ height: 'auto', padding: '8px 10px', fontSize: 12.5, lineHeight: 1.5, resize: 'vertical' }}
+                    value={pasteText}
+                    onChange={(e) => setPasteText(e.target.value)}
+                    placeholder={`直接粘贴，格式随意，例如：\n可用资金 18万\n贵州茅台 100股 成本1520\n510300 2000 3.85\n平安银行 1000 11.20`}
+                  />
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      id="btn-run-smart-paste"
+                      className="qp-btn qp-btn-sm qp-btn-primary"
+                      disabled={parsingPaste}
+                      onClick={handleParseSmartPaste}
+                    >
+                      {parsingPaste ? '正在智能识别并拉最新股价...' : '✨ 一键智能识别并填入下方'}
+                    </button>
+                    <button
+                      type="button"
+                      className="qp-btn qp-btn-sm"
+                      onClick={() =>
+                        setPasteText('可用资金 18万\n沪深300ETF 2000 3.85\n平安银行 1000 11.20')
+                      }
+                    >
+                      填入示例体验一下
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Cash + Phone Notification Row with 1-Click Test Ping */}
+              <div style={{ display: 'grid', gridTemplateColumns: '0.82fr 1.18fr', gap: 10 }}>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
                     手机 App 里的可用资金（元）
@@ -421,119 +817,212 @@ export const BrokersAndAI: React.FC<Props> = ({
                 </div>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-                    手机买卖提醒地址（选填 · 支持企业微信/钉钉/飞书机器人）
+                    手机买卖提醒地址（选填 · 企业微信/钉钉/飞书机器人）
                   </label>
-                  <input
-                    className="qp-input"
-                    style={{ height: 36 }}
-                    value={cnWebhook}
-                    onChange={(e) => setCnWebhook(e.target.value)}
-                    placeholder="没有就留空，软件内也会直接弹窗提醒"
-                  />
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      className="qp-input"
+                      style={{ height: 36, flex: 1 }}
+                      value={cnWebhook}
+                      onChange={(e) => setCnWebhook(e.target.value)}
+                      placeholder="留空也能用（软件内自动弹窗提醒）"
+                    />
+                    {cnWebhook.trim() && (
+                      <button
+                        type="button"
+                        className="qp-btn qp-btn-sm"
+                        style={{ height: 36, whiteSpace: 'nowrap' }}
+                        disabled={testingWebhook}
+                        onClick={handleTestPhoneAlert}
+                      >
+                        {testingWebhook ? '发送中...' : '🔔 发条测试到手机'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              {/* Multi-stock real holding rows */}
+              {/* Quick-Add Popular Stock Chips */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>点一下快速加常见股：</span>
+                {QUICK_CN_STOCKS.map((st) => (
+                  <button
+                    key={st.symbol}
+                    type="button"
+                    className="qp-btn qp-btn-sm"
+                    style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                    onClick={() => handleQuickAddStock(st)}
+                  >
+                    + {st.name}
+                  </button>
+                ))}
+              </div>
+
+              {/* Multi-Stock Rows with Chinese Name Autocomplete + Live Market Value Preview */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 650 }}>
-                    我现在手里已经买好的股票（可填多只，目前空仓可留空）
+                    我现在手里持有的股票（支持直接打中文名如“茅台”，选中自动带最新价）
                   </span>
                   <button
                     type="button"
                     className="qp-btn qp-btn-sm"
-                    onClick={() => setCnRows((prev) => [...prev, { symbol: '', quantity: '', avgCost: '' }])}
+                    onClick={() => setCnRows((prev) => [...prev, { symbol: '', name: '', quantity: '', avgCost: '' }])}
                   >
-                    + 再加一只股票
+                    + 再加一行
                   </button>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {cnRows.map((row, idx) => (
-                    <div
-                      key={idx}
-                      style={{ display: 'grid', gridTemplateColumns: '1.35fr 0.85fr 0.85fr auto', gap: 8, alignItems: 'center' }}
-                    >
-                      <input
-                        className="qp-input mono"
-                        style={{ height: 34, fontSize: 12.5 }}
-                        value={row.symbol}
-                        onChange={(e) =>
-                          setCnRows((prev) => prev.map((r, i) => (i === idx ? { ...r, symbol: e.target.value } : r)))
-                        }
-                        placeholder="股票代码（如 600519 或 510300）"
-                      />
-                      <input
-                        className="qp-input num"
-                        type="number"
-                        style={{ height: 34, fontSize: 12.5 }}
-                        value={row.quantity}
-                        onChange={(e) =>
-                          setCnRows((prev) => prev.map((r, i) => (i === idx ? { ...r, quantity: e.target.value } : r)))
-                        }
-                        placeholder="持有股数（如 1000）"
-                      />
-                      <input
-                        className="qp-input num"
-                        type="number"
-                        step="0.001"
-                        style={{ height: 34, fontSize: 12.5 }}
-                        value={row.avgCost}
-                        onChange={(e) =>
-                          setCnRows((prev) => prev.map((r, i) => (i === idx ? { ...r, avgCost: e.target.value } : r)))
-                        }
-                        placeholder="买入成本价（元）"
-                      />
-                      {cnRows.length > 1 ? (
-                        <button
-                          type="button"
-                          className="qp-btn qp-btn-sm"
-                          onClick={() => setCnRows((prev) => prev.filter((_, i) => i !== idx))}
-                        >
-                          删
-                        </button>
-                      ) : (
-                        <span style={{ width: 32 }} />
-                      )}
-                    </div>
-                  ))}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  {cnRows.map((row, idx) => {
+                    const livePx = row.livePrice || quoteMap.get(row.symbol.toLowerCase())?.price || 0;
+                    const qNum = Number(row.quantity) || 0;
+                    const estVal = qNum > 0 && (livePx > 0 || Number(row.avgCost) > 0)
+                      ? qNum * (livePx > 0 ? livePx : Number(row.avgCost))
+                      : 0;
+                    return (
+                      <div
+                        key={idx}
+                        style={{ display: 'grid', gridTemplateColumns: '1.45fr 0.78fr 0.85fr 0.78fr auto', gap: 8, alignItems: 'center' }}
+                      >
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            className="qp-input"
+                            style={{ height: 34, fontSize: 12.5 }}
+                            value={row.name && row.name !== row.symbol ? `${row.name} (${row.symbol})` : row.symbol}
+                            onFocus={() => setActiveSearchRow(idx)}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setActiveSearchRow(idx);
+                              setCnRows((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, symbol: v, name: '', livePrice: undefined } : r))
+                              );
+                            }}
+                            placeholder="打股票中文名或代码（如 茅台 / 510300）"
+                          />
+                          {activeSearchRow === idx && rowSearchHits.length > 0 && (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                top: 36,
+                                left: 0,
+                                right: 0,
+                                zIndex: 35,
+                                background: 'var(--bg-surface)',
+                                border: '1px solid var(--border-strong)',
+                                borderRadius: 9,
+                                boxShadow: 'var(--shadow-md)',
+                                maxHeight: 190,
+                                overflowY: 'auto',
+                              }}
+                            >
+                              {rowSearchHits.map((hit) => {
+                                const hPx = quoteMap.get(hit.symbol.toLowerCase())?.price;
+                                return (
+                                  <div
+                                    key={hit.symbol}
+                                    onMouseDown={(ev) => {
+                                      ev.preventDefault();
+                                      handlePickRowSuggestion(idx, hit);
+                                    }}
+                                    style={{
+                                      padding: '7px 10px',
+                                      cursor: 'pointer',
+                                      borderBottom: '1px solid var(--border-hairline)',
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      fontSize: 12.5,
+                                    }}
+                                  >
+                                    <span>
+                                      <strong>{hit.name}</strong>{' '}
+                                      <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>{hit.symbol}</span>
+                                    </span>
+                                    {hPx ? <span className="mono" style={{ color: 'var(--accent)' }}>{formatPrice(hPx)}</span> : null}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                        <input
+                          className="qp-input num"
+                          type="number"
+                          style={{ height: 34, fontSize: 12.5 }}
+                          value={row.quantity}
+                          onChange={(e) =>
+                            setCnRows((prev) => prev.map((r, i) => (i === idx ? { ...r, quantity: e.target.value } : r)))
+                          }
+                          placeholder="持有股数"
+                        />
+                        <input
+                          className="qp-input num"
+                          type="number"
+                          step="0.001"
+                          style={{ height: 34, fontSize: 12.5 }}
+                          value={row.avgCost}
+                          onChange={(e) =>
+                            setCnRows((prev) => prev.map((r, i) => (i === idx ? { ...r, avgCost: e.target.value } : r)))
+                          }
+                          placeholder={livePx > 0 ? `现价 ${formatPrice(livePx)}` : '买入成本价'}
+                        />
+                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', textAlign: 'right' }}>
+                          {estVal > 0 ? `≈ ¥${Math.round(estVal).toLocaleString()}` : '--'}
+                        </div>
+                        {cnRows.length > 1 ? (
+                          <button
+                            type="button"
+                            className="qp-btn qp-btn-sm"
+                            onClick={() => setCnRows((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            删
+                          </button>
+                        ) : (
+                          <span style={{ width: 32 }} />
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', paddingTop: 2 }}>
                 <button
                   type="button"
                   id="btn-cn-live-sync"
                   className="qp-btn qp-btn-primary"
-                  style={{ height: 40, padding: '0 22px', fontWeight: 700 }}
+                  style={{ height: 40, padding: '0 24px', fontWeight: 700 }}
                   disabled={wizBusy !== ''}
                   onClick={handleSyncCNPhoneAccount}
                 >
                   {wizBusy === 'cn_sync'
-                    ? '正在拉取实时股价并建立实仓...'
-                    : `⚡ 3秒建好【${activeCNPreset.shortName}】实仓账本（免装电脑端）`}
+                    ? '正在联网算盈亏并建好实仓...'
+                    : `⚡ 3秒建好【${activeCNPreset.shortName}】实仓并算盈亏`}
                 </button>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  彻底独立于免费模拟盘，严格按 A 股 T+1 和真实税费计算
+                <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  预计同步总资产：<strong>{formatMoney((cnCash || 0) + draftHoldingsValue)}</strong>
                 </span>
               </div>
             </div>
 
-            {/* OPTIONAL PATH 2: Windows PC Auto-Trading (with direct 同花顺 download link so user doesn't have to hunt for Guotou PC app!) */}
+            {/* OPTIONAL PATH 2: Windows PC Auto-Trading (auto-opened if PC client was already detected!) */}
             <details
+              open={hasWindowsPCClient}
               style={{
                 background: 'var(--bg-canvas)',
-                border: '1px solid var(--border-hairline)',
+                border: `1px solid ${hasWindowsPCClient ? 'var(--emerald)' : 'var(--border-hairline)'}`,
                 borderRadius: 11,
                 padding: '12px 16px',
               }}
             >
               <summary style={{ cursor: 'pointer', fontWeight: 650, fontSize: 13.5, color: 'var(--text-primary)' }}>
-                电脑进阶方式：我想让 Windows 电脑全自动下单（找不到国投电脑端？点这里看最简单办法）
+                {hasWindowsPCClient
+                  ? '✨ 已在电脑上发现券商客户端：点此一键开启 Windows 全自动下单'
+                  : '电脑进阶方式：我想让 Windows 电脑全自动下单（没装国投电脑端点这里 1 分钟搞定）'}
               </summary>
               <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
                 <div>
-                  <strong>为什么找不到国投证券电脑端？</strong> 国内券商电脑软件藏得都很深。其实你根本不用去国投官网翻安装包——直接装一个免费的<strong>「同花顺电脑版」</strong>最省事：打开同花顺 → 点顶部「委托」→ 券商列表选<strong>【国投证券】</strong>（老版本叫<strong>【安信证券】</strong>），用你手机上的资金账号和密码就能直接登进去！
+                  <strong>找不到国投证券电脑端？</strong> 不用去官网翻安装包——直接装免费的<strong>「同花顺电脑版」</strong>最省事：打开同花顺 → 点顶部「委托」→ 选<strong>【国投证券】</strong>（老版本叫<strong>【安信证券】</strong>），用你手机上的资金账号直接登录，回来点下方按钮就能自动连上！
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <a
@@ -572,7 +1061,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                       })
                     }
                   >
-                    {wizBusy === 'cn_pc' ? '正在扫描电脑端...' : `自动扫描并连接本机【${activeCNPreset.shortName}】客户端`}
+                    {wizBusy === 'cn_pc' ? '正在扫描电脑端...' : `⚡ 自动扫描并连接本机【${activeCNPreset.shortName}】客户端`}
                   </button>
                 </div>
               </div>
@@ -591,6 +1080,11 @@ export const BrokersAndAI: React.FC<Props> = ({
                   <button type="button" className={`qp-seg-btn ${mtPlatform === 'mt4' ? 'active' : ''}`} onClick={() => setMtPlatform('mt4')}>MT4</button>
                 </div>
               </div>
+              {hasLocalMT && (
+                <div style={{ fontSize: 12, color: 'var(--emerald)', fontWeight: 600 }}>
+                  ✨ 已自动检测到你电脑上的 MT 终端目录，点下方按钮直接装好插件！
+                </div>
+              )}
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
                 点一下下方按钮，软件会自动把连接插件装进你电脑里的 {mtPlatform.toUpperCase()} 目录（完全不用装 Python），并自动适配不同平台的黄金代码后缀。
               </div>
@@ -645,12 +1139,45 @@ export const BrokersAndAI: React.FC<Props> = ({
                   </div>
                 )}
               </div>
-              {wizMarket === 'crypto' && (
-                <button type="button" className="qp-btn qp-btn-sm" disabled={fetchingIp} onClick={handleFetchPublicIP}>
-                  {fetchingIp ? '查询中...' : '📋 一键复制我的上网 IP（绑白名单用）'}
-                </button>
-              )}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {wizMarket === 'crypto' ? (
+                  <>
+                    <a
+                      href={
+                        cryptoExchange === 'binance'
+                          ? 'https://www.binance.com/zh-CN/my/settings/api-management'
+                          : 'https://www.okx.com/zh-hans/account/my-api'
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                      className="qp-btn qp-btn-sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      去{cryptoExchange === 'binance' ? '币安' : '欧易'}创建钥匙 ↗
+                    </a>
+                    <button type="button" className="qp-btn qp-btn-sm" disabled={fetchingIp} onClick={handleFetchPublicIP}>
+                      {fetchingIp ? '查询中...' : '📋 一键复制我的上网 IP'}
+                    </button>
+                  </>
+                ) : (
+                  <a
+                    href="https://app.alpaca.markets/signup"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="qp-btn qp-btn-sm"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    去 Alpaca 免费领 10 万美元模拟盘 ↗
+                  </a>
+                )}
+              </div>
             </div>
+
+            {envScan?.detectedProxy && (
+              <div style={{ fontSize: 12, color: 'var(--emerald)', fontWeight: 600 }}>
+                ✨ 已自动检测到你电脑上的上网代理（{envScan.detectedProxy}），无需手动设置，直接粘钥匙即可！
+              </div>
+            )}
 
             {publicIpInfo && wizMarket === 'crypto' && (
               <div style={{ fontSize: 12.5, color: 'var(--emerald)', fontWeight: 600 }}>
@@ -660,8 +1187,8 @@ export const BrokersAndAI: React.FC<Props> = ({
 
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
               {wizMarket === 'crypto'
-                ? '🛡️ 安全提醒：在交易所创建钥匙时，只勾选「读取」和「交易」，千万不要勾选「提币」！所有钥匙只加密存在你自己的电脑里。'
-                : '💡 注册 alpaca.markets 免费送 10 万美元美股模拟账户，把生成的两行钥匙粘进来就能连。'}
+                ? '🛡️ 安全提醒：建钥匙时只勾选「读取」和「交易」，千万不要勾选「提币」！把两行钥匙一起粘到第一格会自动拆分。'
+                : '💡 注册后把生成的两行钥匙粘进来点一键连接，软件会自动区分模拟盘和真钱实盘。'}
             </div>
 
             <div className="qp-grid-3">
@@ -670,7 +1197,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                 style={{ height: 36, fontSize: 12.5 }}
                 value={restKey}
                 onChange={(e) => handleSmartKeyChange(e.target.value)}
-                placeholder="粘贴第一把钥匙 (Key)"
+                placeholder="粘贴第一把钥匙（支持整段粘贴自动拆）"
               />
               <input
                 className="qp-input mono"
@@ -695,10 +1222,14 @@ export const BrokersAndAI: React.FC<Props> = ({
                   style={{ height: 36, fontSize: 12.5 }}
                   value={restProxy}
                   onChange={(e) => setRestProxy(e.target.value)}
-                  placeholder="上网代理（留空即可，软件自动找）"
+                  placeholder={envScan?.detectedProxy ? `已自动填 ${envScan.detectedProxy}` : '上网代理（留空软件自动找）'}
                 />
               )}
             </div>
+
+            {smartSplitTip && (
+              <div style={{ fontSize: 12, color: 'var(--emerald)', fontWeight: 600 }}>{smartSplitTip}</div>
+            )}
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -760,7 +1291,7 @@ export const BrokersAndAI: React.FC<Props> = ({
               </div>
               {wizResult.connected && onGoHome && (
                 <button type="button" className="qp-btn qp-btn-sm qp-btn-primary" onClick={onGoHome}>
-                  去「我的持仓」查看盈亏 →
+                  立刻去「我的持仓」看盈亏 →
                 </button>
               )}
             </div>
@@ -775,7 +1306,7 @@ export const BrokersAndAI: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Collapsible Optional AI Decision Assistant (Tucked away cleanly for simplicity) */}
+      {/* Collapsible Optional AI Decision Assistant */}
       <details className="qp-card" style={{ padding: '14px 18px' }} open={uiMode === 'pro'}>
         <summary style={{ cursor: 'pointer', fontWeight: 650, fontSize: 14, color: 'var(--text-primary)' }}>
           🤖 可选功能：接入 AI 大模型辅助判断（默认关闭，不填也能完整自动赚钱）

@@ -506,9 +506,27 @@ export const CommandCenter: React.FC<Props> = ({
                         <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--text-primary)' }}>
                           {p.displayName}
                         </div>
-                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                          {p.symbol}
-                        </div>
+                        <button
+                          type="button"
+                          className="mono"
+                          title="点一下复制代码，方便去手机券商 App 粘贴下单"
+                          onClick={() => {
+                            const bare = p.symbol.replace(/^(sh|sz|hk|us)/i, '');
+                            navigator.clipboard?.writeText(bare).catch(() => {});
+                            onNotify(`已复制代码 ${bare}（${p.displayName}），去手机券商 App 粘贴即可下单`);
+                          }}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            cursor: 'pointer',
+                            fontSize: 11.5,
+                            color: 'var(--text-muted)',
+                            textDecoration: 'underline dotted',
+                          }}
+                        >
+                          {p.symbol} · 点此复制代码
+                        </button>
                       </td>
                       <td className="qp-right mono">
                         <div style={{ fontWeight: 650 }}>{p.quantity.toLocaleString()}</div>

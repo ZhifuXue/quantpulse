@@ -117,7 +117,17 @@ st, sync_res = req("/api/portfolio/sync-holdings", "POST", {
 })
 assert st == 200 and sync_res["ok"] and len(sync_res["positions"]) == 2 and abs(sync_res["account"]["cash"] - 180000) < 1.0, f"sync-holdings failed: {sync_res}"
 assert all(p["currentPrice"] > 0 for p in sync_res["positions"]), f"expected live prices on synced holdings: {sync_res['positions']}"
-print(f"  [PASS] 30s One-Click & Multi-Holding Real-Account Engine verified ({len(cat_res['brokers'])} CN brokers, 2 live-priced Guotou holdings isolated from Paper)")
+
+# Test Silky-Smooth Smart Multi-Line Holdings Paste Parser + Phone Notification Test Validation
+st, parsed = req("/api/portfolio/parse-holdings", "POST", {
+    "text": "可用资金 18万\n贵州茅台 100股 成本1520\n510300 2000 3.85",
+})
+assert st == 200 and parsed["ok"] and parsed["hasCash"] and abs(parsed["detectedCash"] - 180000) < 1.0, f"parse-holdings cash failed: {parsed}"
+assert len(parsed["holdings"]) == 2, f"expected 2 parsed holdings, got: {parsed}"
+assert all(h["currentPrice"] > 0 for h in parsed["holdings"]), f"expected live prices on parsed holdings: {parsed['holdings']}"
+st_wh, wh_err = req("/api/brokers/test-webhook", "POST", {"webhookUrl": ""})
+assert st_wh == 200 and not wh_err["ok"] and wh_err.get("error"), f"expected ok=false + error on empty webhookUrl, got: {st_wh} {wh_err}"
+print(f"  [PASS] 30s One-Click, Smart Paste Parser ({len(parsed['holdings'])} live-priced stocks + 180k cash) & Multi-Holding Engine verified ({len(cat_res['brokers'])} CN brokers)")
 
 # Test Live 8-Strategy Leaderboard Backtest
 st, lb = req("/api/backtest/leaderboard?symbol=sh600519&interval=1d&riskLevel=70")

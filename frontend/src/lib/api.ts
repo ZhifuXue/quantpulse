@@ -264,6 +264,18 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
+  parseHoldingsText: (text: string) =>
+    request<import('../types/quant').ParseHoldingsResponse>('/api/portfolio/parse-holdings', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+
+  testWebhook: (webhookUrl: string, brokerLabel = '') =>
+    request<{ ok: boolean; message?: string; error?: string }>('/api/brokers/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ webhookUrl, brokerLabel }),
+    }),
+
   getUpdaterStatus: () =>
     request<{ ok: boolean; status: UpdaterStatus }>('/api/updater/status'),
 
