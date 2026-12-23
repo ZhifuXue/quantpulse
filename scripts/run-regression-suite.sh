@@ -102,7 +102,22 @@ assert st == 200 and guotou_buy["ok"] and guotou_buy["order"]["status"] == "FILL
 assert guotou_buy["account"]["brokerId"] == "ths" and guotou_buy["account"]["cash"] < 200000, f"expected isolated ths account update, got: {guotou_buy['account']}"
 st, boot_after_ths = req("/api/bootstrap")
 assert abs(boot_after_ths["account"]["cash"] - 1000000) < 1.0, f"paper cash leaked after ths live_sync buy: {boot_after_ths['account']}"
-print(f"  [PASS] 30s One-Click Real-Account Engine verified ({len(cat_res['brokers'])} CN brokers, Guotou/Anxin live_sync isolated from Paper)")
+
+# Test Multi-Stock Zero-Client Real Holdings Sync (bare 6-digit codes + live price enrichment)
+st, sync_res = req("/api/portfolio/sync-holdings", "POST", {
+    "brokerId": "ths",
+    "brokerBrand": "国投证券",
+    "updateCash": True,
+    "cash": 180000,
+    "replaceAll": True,
+    "holdings": [
+        {"symbol": "510300", "quantity": 2000, "avgCost": 3.85},
+        {"symbol": "000001", "quantity": 1000, "avgCost": 11.20},
+    ],
+})
+assert st == 200 and sync_res["ok"] and len(sync_res["positions"]) == 2 and abs(sync_res["account"]["cash"] - 180000) < 1.0, f"sync-holdings failed: {sync_res}"
+assert all(p["currentPrice"] > 0 for p in sync_res["positions"]), f"expected live prices on synced holdings: {sync_res['positions']}"
+print(f"  [PASS] 30s One-Click & Multi-Holding Real-Account Engine verified ({len(cat_res['brokers'])} CN brokers, 2 live-priced Guotou holdings isolated from Paper)")
 
 # Test Live 8-Strategy Leaderboard Backtest
 st, lb = req("/api/backtest/leaderboard?symbol=sh600519&interval=1d&riskLevel=70")

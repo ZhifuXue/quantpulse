@@ -328,3 +328,63 @@ func TestSmartSecretCleanAndLocalProxyReachable(t *testing.T) {
 		t.Fatal("expected dead port 127.0.0.1:1 to fail proxy reachability check")
 	}
 }
+
+func TestSyncLiveHoldingsMultiStockAndLiveMTM(t *testing.T) {
+	if got := NormalizeHoldingSymbol("600519"); got != "sh600519" {
+		t.Fatalf("NormalizeHoldingSymbol(600519) = %q, want sh600519", got)
+	}
+	if got := NormalizeHoldingSymbol("300750"); got != "sz300750" {
+		t.Fatalf("NormalizeHoldingSymbol(300750) = %q, want sz300750", got)
+	}
+	if got := NormalizeHoldingSymbol("00700"); got != "hk00700" {
+		t.Fatalf("NormalizeHoldingSymbol(00700) = %q, want hk00700", got)
+	}
+
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := market.NewRouter("")
+	guard := risk.NewGuardian(types.DefaultRiskConfig())
+	reg := NewRegistry(st, v, router, guard)
+
+	acct, pos, _, err := reg.SyncLiveHoldings(context.Background(), SyncLiveHoldingsRequest{
+		BrokerID:    "ths",
+		BrokerBrand: "国投证券",
+		UpdateCash:  true,
+		Cash:        150000,
+		ReplaceAll:  true,
+		Holdings: []LiveSyncHoldingInput{
+			{Symbol: "510300", Quantity: 2000, AvgCost: 3.80},
+			{Symbol: "000001", Quantity: 1000, AvgCost: 11.20},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SyncLiveHoldings failed: %v", err)
+	}
+	if len(pos) != 2 || math.Abs(acct.Cash-150000) > 0.01 || !strings.Contains(acct.BrokerName, "国投证券") {
+		t.Fatalf("unexpected synced real account: acct=%+v pos=%+v", acct, pos)
+	}
+
+	// Verify deterministic live Mark-To-Market recalculation
+	mtmAcct, mtmPos, ok := reg.MarkLiveSyncToMarket("ths", map[string]float64{
+		"sh510300": 4.30,  // +0.50 * 2000 = +1000
+		"sz000001": 12.20, // +1.00 * 1000 = +1000
+	})
+	if !ok || len(mtmPos) != 2 {
+		t.Fatalf("MarkLiveSyncToMarket failed: ok=%v pos=%+v", ok, mtmPos)
+	}
+	if math.Abs(mtmAcct.UnrealizedPnL-2000.0) > 0.01 || math.Abs(mtmAcct.TodayPnL-2000.0) > 0.01 {
+		t.Fatalf("expected +2000.00 unrealized P&L, got %+v", mtmAcct)
+	}
+	wantEquity := 150000.0 + 2000*4.30 + 1000*12.20
+	if math.Abs(mtmAcct.Equity-wantEquity) > 0.01 {
+		t.Fatalf("expected equity %.2f, got %.2f", wantEquity, mtmAcct.Equity)
+	}
+}
+

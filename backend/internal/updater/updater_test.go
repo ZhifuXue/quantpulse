@@ -80,3 +80,71 @@ func TestZeroBloatSequentialUpdatesAndTamperRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsPortableVsSetupDetectionAndAsyncDownload(t *testing.T) {
+	if got := RecommendedPackageKeyForExe("windows", "amd64", `C:\Users\Alice\Desktop\QuantPulse-Portable-1.0.0-Windows-x64.exe`); got != "win-x64-portable" {
+		t.Fatalf("expected win-x64-portable for desktop portable exe, got %s", got)
+	}
+	if got := RecommendedPackageKeyForExe("windows", "amd64", `C:\Users\Alice\AppData\Local\Programs\QuantPulse\QuantPulse.exe`); got != "win-x64-setup" {
+		t.Fatalf("expected win-x64-setup for installed setup exe, got %s", got)
+	}
+	if got := RecommendedPackageKeyForExe("windows", "arm64", `C:\QuantPulse.exe`); got != "win-arm64-portable" {
+		t.Fatalf("expected win-arm64-portable, got %s", got)
+	}
+
+	payload := []byte("QUANTPULSE-ASYNC-UPDATE-BINARY-PAYLOAD-OK")
+	sum := sha256.Sum256(payload)
+	validSHA := hex.EncodeToString(sum[:])
+
+	var srvURL string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				App:            "QuantPulse",
+				Version:        "9.9.9",
+				BuildTimestamp: 2000000000,
+				Packages: map[string]PackageAsset{
+					"win-x64-portable": {
+						Name:      "QuantPulse-Portable-9.9.9-Windows-x64.exe",
+						URL:       srvURL + "/html-interstitial",
+						MirrorURL: srvURL + "/real-binary.exe",
+						SizeBytes: int64(len(payload)),
+						SHA256:    validSHA,
+					},
+				},
+			})
+		case "/html-interstitial":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<html><body>Google Drive virus scan interstitial</body></html>"))
+		case "/real-binary.exe":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(payload)
+		}
+	}))
+	defer ts.Close()
+	srvURL = ts.URL
+
+	mgr := NewManager(t.TempDir(), nil)
+	done := make(chan UpdateStatus, 1)
+	mgr.SetStatusCallback(func(st UpdateStatus) {
+		if st.DownloadState == "ready" || st.DownloadState == "error" {
+			select {
+			case done <- st:
+			default:
+			}
+		}
+	})
+	if _, err := mgr.CheckNow(srvURL + "/manifest.json"); err != nil {
+		t.Fatal(err)
+	}
+	st0 := mgr.DownloadPackageAsync("win-x64-portable")
+	if st0.DownloadState != "downloading" {
+		t.Fatalf("expected immediate downloading state, got %+v", st0)
+	}
+	finalSt := <-done
+	if finalSt.DownloadState != "ready" || !finalSt.VerifiedSHA256 || finalSt.ProgressPct != 100 {
+		t.Fatalf("expected async fallback from HTML interstitial to mirror binary to succeed, got %+v", finalSt)
+	}
+}
+

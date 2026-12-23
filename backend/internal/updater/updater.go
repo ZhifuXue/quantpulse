@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,12 +35,12 @@ var DefaultManifestURLs = []string{
 }
 
 type PackageAsset struct {
-	Name              string `json:"name"`
-	URL               string `json:"url"`
-	MirrorURL         string `json:"mirrorUrl,omitempty"`
-	DriveViewURL      string `json:"driveViewUrl,omitempty"`
-	SizeBytes         int64  `json:"sizeBytes"`
-	SHA256            string `json:"sha256"`
+	Name         string `json:"name"`
+	URL          string `json:"url"`
+	MirrorURL    string `json:"mirrorUrl,omitempty"`
+	DriveViewURL string `json:"driveViewUrl,omitempty"`
+	SizeBytes    int64  `json:"sizeBytes"`
+	SHA256       string `json:"sha256"`
 }
 
 type ReleaseManifest struct {
@@ -99,19 +101,20 @@ type ApplyResult struct {
 }
 
 type Manager struct {
-	mu           sync.RWMutex
-	dataDir      string
-	updatesDir   string
-	localVer     string
-	localCommit  string
-	localTS      int64
-	status       UpdateStatus
-	httpClient   *http.Client
-	dlClient     *http.Client
-	manifestURLs []string
-	stopCh       chan struct{}
-	stopOnce     sync.Once
-	onExitApp    func()
+	mu             sync.RWMutex
+	dataDir        string
+	updatesDir     string
+	localVer       string
+	localCommit    string
+	localTS        int64
+	status         UpdateStatus
+	httpClient     *http.Client
+	dlClient       *http.Client
+	manifestURLs   []string
+	stopCh         chan struct{}
+	stopOnce       sync.Once
+	onExitApp      func()
+	onStatusChange func(UpdateStatus)
 }
 
 func NewManager(dataDir string, onExitApp func()) *Manager {
@@ -123,6 +126,7 @@ func NewManager(dataDir string, onExitApp func()) *Manager {
 	if ts > 0 {
 		iso = time.Unix(ts, 0).UTC().Format(time.RFC3339)
 	}
+	exePath, _ := os.Executable()
 
 	m := &Manager{
 		dataDir:      dataDir,
@@ -144,7 +148,7 @@ func NewManager(dataDir string, onExitApp func()) *Manager {
 			PollIntervalSeconds: 3600,
 			HasUpdate:           false,
 			Reason:              "up_to_date",
-			RecommendedKey:      RecommendedPackageKey(runtime.GOOS, runtime.GOARCH),
+			RecommendedKey:      RecommendedPackageKeyForExe(runtime.GOOS, runtime.GOARCH, exePath),
 			DownloadState:       "idle",
 			PreservedDir:        dataDir,
 		},
@@ -154,6 +158,23 @@ func NewManager(dataDir string, onExitApp func()) *Manager {
 	// staging folders, and .old/.new binaries from previous upgrades at startup!
 	m.CleanupStaleArtifacts()
 	return m
+}
+
+// SetStatusCallback registers a listener notified whenever update check or download progress changes.
+func (m *Manager) SetStatusCallback(cb func(UpdateStatus)) {
+	m.mu.Lock()
+	m.onStatusChange = cb
+	m.mu.Unlock()
+}
+
+func (m *Manager) emitStatus() {
+	m.mu.RLock()
+	cb := m.onStatusChange
+	st := m.status
+	m.mu.RUnlock()
+	if cb != nil {
+		cb(st)
+	}
 }
 
 func resolveLocalBuildIdentity() (string, int64, string) {
@@ -174,10 +195,29 @@ func resolveLocalBuildIdentity() (string, int64, string) {
 }
 
 func RecommendedPackageKey(goos, goarch string) string {
+	return RecommendedPackageKeyForExe(goos, goarch, "")
+}
+
+// RecommendedPackageKeyForExe distinguishes Windows NSIS installed builds from green single-file Portable builds
+// so Portable users always swap their exact running .exe in place instead of spawning a duplicate Program Files install.
+func RecommendedPackageKeyForExe(goos, goarch, exePath string) string {
 	switch goos {
 	case "windows":
 		if goarch == "arm64" {
 			return "win-arm64-portable"
+		}
+		if exePath != "" {
+			low := strings.ToLower(strings.ReplaceAll(exePath, "/", `\`))
+			base := strings.ToLower(filepath.Base(low))
+			if strings.Contains(base, "portable") {
+				return "win-x64-portable"
+			}
+			dir := filepath.Dir(exePath)
+			_, hasUninst := os.Stat(filepath.Join(dir, "Uninstall QuantPulse.exe"))
+			inInstallDir := strings.Contains(low, `\programs\quantpulse\`) || strings.Contains(low, `\program files\quantpulse\`)
+			if hasUninst != nil && !inInstallDir {
+				return "win-x64-portable"
+			}
 		}
 		return "win-x64-setup"
 	case "darwin":
@@ -312,7 +352,7 @@ func (m *Manager) StartHourlyAutoCheck(interval time.Duration) {
 	}
 	go func() {
 		select {
-		case <-time.After(3 * time.Second):
+		case <-time.After(2 * time.Second):
 			_, _ = m.CheckNow("")
 		case <-m.stopCh:
 			return
@@ -343,6 +383,34 @@ func (m *Manager) Status() UpdateStatus {
 	st := m.status
 	m.mu.Unlock()
 	return st
+}
+
+// detectLocalHTTPProxy quickly checks local Clash/v2rayN/Surge proxy ports as a fallback when direct GitHub/Drive fails.
+func detectLocalHTTPProxy() string {
+	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if val := strings.TrimSpace(os.Getenv(envKey)); val != "" {
+			return val
+		}
+	}
+	for _, port := range []int{7890, 7897, 10809, 10808, 6152, 1080, 20171} {
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		if conn, err := net.DialTimeout("tcp", addr, 160*time.Millisecond); err == nil {
+			_ = conn.Close()
+			return "http://" + addr
+		}
+	}
+	return ""
+}
+
+func clientWithProxy(proxyStr string, timeout time.Duration) *http.Client {
+	pu, err := url.Parse(proxyStr)
+	if err != nil {
+		return nil
+	}
+	return &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(pu)},
+		Timeout:   timeout,
+	}
 }
 
 func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
@@ -377,16 +445,18 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.status.LastCheckedAt = nowISO
 	m.status.UpdateCacheBytes = dirSizeBytes(m.updatesDir)
 
 	if best == nil {
 		if lastErr == nil {
-			lastErr = errors.New("离线模式：无法连接云端更新清单（本地交易与策略引擎完全正常）")
+			lastErr = errors.New("暂时无法连接更新服务器（本地看盘和交易不受影响，可稍后再试或开启代理）")
 		}
 		m.status.CheckError = lastErr.Error()
-		return m.status, lastErr
+		st := m.status
+		m.mu.Unlock()
+		m.emitStatus()
+		return st, lastErr
 	}
 
 	m.status.CheckError = ""
@@ -398,43 +468,94 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 	hasUpd, reason := CompareBuilds(m.localVer, m.localTS, best.Version, best.BuildTimestamp)
 	m.status.HasUpdate = hasUpd
 	m.status.Reason = reason
-	return m.status, nil
+	st := m.status
+	m.mu.Unlock()
+	m.emitStatus()
+	return st, nil
 }
 
 func (m *Manager) fetchManifest(rawURL string) (*ReleaseManifest, error) {
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
+	doFetch := func(cl *http.Client) (*ReleaseManifest, error) {
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Cache-Control", "no-cache")
+		req.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
+		resp, err := cl.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("更新清单响应异常 (HTTP %d)", resp.StatusCode)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		if err != nil {
+			return nil, err
+		}
+		var mf ReleaseManifest
+		if err := json.Unmarshal(raw, &mf); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(mf.Version) == "" {
+			return nil, errors.New("更新清单缺少版本号")
+		}
+		return &mf, nil
 	}
-	req.Header.Set("Cache-Control", "no-cache")
-	req.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return nil, err
+
+	mf, err := doFetch(m.httpClient)
+	if err == nil {
+		return mf, nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("manifest HTTP %d", resp.StatusCode)
+	// If direct access failed (common on GitHub in Mainland China), try local proxy automatically.
+	if px := detectLocalHTTPProxy(); px != "" {
+		if pcl := clientWithProxy(px, 10*time.Second); pcl != nil {
+			if mf2, err2 := doFetch(pcl); err2 == nil {
+				return mf2, nil
+			}
+		}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return nil, err
+	return nil, err
+}
+
+// DownloadPackageAsync starts downloading the update package in the background so the UI can show
+// a live 0% -> 100% progress bar and auto-apply as soon as verification completes.
+func (m *Manager) DownloadPackageAsync(pkgKey string) UpdateStatus {
+	m.mu.Lock()
+	if m.status.DownloadState == "downloading" {
+		st := m.status
+		m.mu.Unlock()
+		return st
 	}
-	var mf ReleaseManifest
-	if err := json.Unmarshal(raw, &mf); err != nil {
-		return nil, err
+	if pkgKey == "" {
+		pkgKey = m.status.RecommendedKey
 	}
-	if strings.TrimSpace(mf.Version) == "" {
-		return nil, errors.New("manifest missing version")
-	}
-	return &mf, nil
+	m.status.DownloadState = "downloading"
+	m.status.DownloadKey = pkgKey
+	m.status.DownloadedBytes = 0
+	m.status.ProgressPct = 1
+	m.status.DownloadError = ""
+	m.status.VerifiedSHA256 = false
+	st := m.status
+	m.mu.Unlock()
+	m.emitStatus()
+
+	go func(key string) {
+		_, _ = m.downloadPackageInternal(key, true)
+	}(pkgKey)
+	return st
 }
 
 // DownloadPackage clears old staging caches FIRST, streams the new installer with progress tracking,
-// and strictly validates SHA-256 before marking ready.
+// and strictly validates file integrity before marking ready.
 func (m *Manager) DownloadPackage(pkgKey string) (UpdateStatus, error) {
+	return m.downloadPackageInternal(pkgKey, false)
+}
+
+func (m *Manager) downloadPackageInternal(pkgKey string, alreadyMarkedDownloading bool) (UpdateStatus, error) {
 	m.mu.Lock()
-	if m.status.DownloadState == "downloading" {
+	if !alreadyMarkedDownloading && m.status.DownloadState == "downloading" {
 		st := m.status
 		m.mu.Unlock()
 		return st, nil
@@ -447,7 +568,13 @@ func (m *Manager) DownloadPackage(pkgKey string) (UpdateStatus, error) {
 
 	if manifest == nil {
 		if _, err := m.CheckNow(""); err != nil {
-			return m.Status(), err
+			m.mu.Lock()
+			m.status.DownloadState = "error"
+			m.status.DownloadError = err.Error()
+			st := m.status
+			m.mu.Unlock()
+			m.emitStatus()
+			return st, err
 		}
 		m.mu.RLock()
 		manifest = m.status.LatestManifest
@@ -455,7 +582,14 @@ func (m *Manager) DownloadPackage(pkgKey string) (UpdateStatus, error) {
 	}
 	asset, ok := manifest.Packages[pkgKey]
 	if !ok {
-		return m.Status(), fmt.Errorf("未在清单中找到适配当前平台的安装包 (%s)", pkgKey)
+		err := fmt.Errorf("未找到适配当前电脑的安装包 (%s)", pkgKey)
+		m.mu.Lock()
+		m.status.DownloadState = "error"
+		m.status.DownloadError = err.Error()
+		st := m.status
+		m.mu.Unlock()
+		m.emitStatus()
+		return st, err
 	}
 
 	// Zero-bloat guarantee: wipe any prior downloads before writing the new one
@@ -466,10 +600,11 @@ func (m *Manager) DownloadPackage(pkgKey string) (UpdateStatus, error) {
 	m.status.DownloadKey = pkgKey
 	m.status.DownloadedBytes = 0
 	m.status.TotalBytes = asset.SizeBytes
-	m.status.ProgressPct = 0
+	m.status.ProgressPct = 1
 	m.status.DownloadError = ""
 	m.status.VerifiedSHA256 = false
 	m.mu.Unlock()
+	m.emitStatus()
 
 	urls := []string{asset.URL}
 	if asset.MirrorURL != "" && asset.MirrorURL != asset.URL {
@@ -492,7 +627,7 @@ func (m *Manager) DownloadPackage(pkgKey string) (UpdateStatus, error) {
 		}
 		if asset.SHA256 != "" && !strings.EqualFold(hashHex, strings.TrimSpace(asset.SHA256)) {
 			_ = os.Remove(partPath)
-			lastErr = fmt.Errorf("SHA-256 校验失败（已自动删除损坏文件）：期望 %s 实际 %s", asset.SHA256, hashHex)
+			lastErr = errors.New("安装包安全校验未通过（已自动删除不完整文件），请重试或去官网下载覆盖安装")
 			continue
 		}
 		if err := os.Rename(partPath, finalPath); err != nil {
@@ -510,6 +645,7 @@ func (m *Manager) DownloadPackage(pkgKey string) (UpdateStatus, error) {
 		m.status.UpdateCacheBytes = dirSizeBytes(m.updatesDir)
 		st := m.status
 		m.mu.Unlock()
+		m.emitStatus()
 		return st, nil
 	}
 
@@ -517,69 +653,102 @@ func (m *Manager) DownloadPackage(pkgKey string) (UpdateStatus, error) {
 	m.status.DownloadState = "error"
 	if lastErr != nil {
 		m.status.DownloadError = lastErr.Error()
+	} else {
+		m.status.DownloadError = "下载新版安装包失败，请检查网络后重试或点下方按钮去官网下载覆盖安装"
 	}
 	st := m.status
 	m.mu.Unlock()
+	m.emitStatus()
 	return st, lastErr
 }
 
 func (m *Manager) streamDownload(rawURL, destPart string, expectedSize int64) (string, int64, error) {
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", 0, err
-	}
-	req.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
-	resp, err := m.dlClient.Do(req)
-	if err != nil {
-		return "", 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", 0, fmt.Errorf("download HTTP %d", resp.StatusCode)
-	}
-	total := resp.ContentLength
-	if total <= 0 {
-		total = expectedSize
-	}
+	doStream := func(cl *http.Client) (string, int64, error) {
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			return "", 0, err
+		}
+		req.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
+		resp, err := cl.Do(req)
+		if err != nil {
+			return "", 0, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return "", 0, fmt.Errorf("下载线路返回异常 (HTTP %d)", resp.StatusCode)
+		}
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		if strings.Contains(ct, "text/html") {
+			return "", 0, errors.New("云盘下载线路返回了网页提示页，自动切换备用线路")
+		}
+		total := resp.ContentLength
+		if total <= 0 {
+			total = expectedSize
+		}
 
-	f, err := os.Create(destPart)
-	if err != nil {
-		return "", 0, err
-	}
-	defer f.Close()
+		f, err := os.Create(destPart)
+		if err != nil {
+			return "", 0, err
+		}
+		defer f.Close()
 
-	hasher := sha256.New()
-	buf := make([]byte, 64*1024)
-	var written int64
-	for {
-		nr, rerr := resp.Body.Read(buf)
-		if nr > 0 {
-			if _, werr := f.Write(buf[:nr]); werr != nil {
-				return "", written, werr
-			}
-			_, _ = hasher.Write(buf[:nr])
-			written += int64(nr)
-			pct := 0
-			if total > 0 {
-				pct = int((written * 100) / total)
-				if pct > 99 {
-					pct = 99
+		hasher := sha256.New()
+		buf := make([]byte, 64*1024)
+		var written int64
+		lastEmitPct := 0
+		lastEmitAt := time.Now()
+		for {
+			nr, rerr := resp.Body.Read(buf)
+			if nr > 0 {
+				if _, werr := f.Write(buf[:nr]); werr != nil {
+					return "", written, werr
+				}
+				_, _ = hasher.Write(buf[:nr])
+				written += int64(nr)
+				pct := 1
+				if total > 0 {
+					pct = int((written * 100) / total)
+					if pct < 1 {
+						pct = 1
+					}
+					if pct > 99 {
+						pct = 99
+					}
+				}
+				m.mu.Lock()
+				m.status.DownloadedBytes = written
+				m.status.TotalBytes = total
+				m.status.ProgressPct = pct
+				m.mu.Unlock()
+				if pct-lastEmitPct >= 3 || time.Since(lastEmitAt) >= 350*time.Millisecond {
+					lastEmitPct = pct
+					lastEmitAt = time.Now()
+					m.emitStatus()
 				}
 			}
-			m.mu.Lock()
-			m.status.DownloadedBytes = written
-			m.status.TotalBytes = total
-			m.status.ProgressPct = pct
-			m.mu.Unlock()
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				return "", written, rerr
+			}
 		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return "", written, rerr
+		return hex.EncodeToString(hasher.Sum(nil)), written, nil
+	}
+
+	hashHex, nBytes, err := doStream(m.dlClient)
+	if err == nil {
+		return hashHex, nBytes, nil
+	}
+	if px := detectLocalHTTPProxy(); px != "" {
+		if pcl := clientWithProxy(px, 15*time.Minute); pcl != nil {
+			_ = os.Remove(destPart)
+			if h2, n2, err2 := doStream(pcl); err2 == nil {
+				return h2, n2, nil
+			}
 		}
 	}
-	return hex.EncodeToString(hasher.Sum(nil)), written, nil
+	return "", 0, err
 }
 
 // ApplyInPlace atomically swaps the installed app in-place, relaunches cleanly, and deletes ALL temporary
@@ -591,7 +760,7 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 	m.mu.RUnlock()
 
 	if state != "ready" || pkgPath == "" {
-		return ApplyResult{}, errors.New("请先下载并完成 SHA-256 校验后再执行原地热更新")
+		return ApplyResult{}, errors.New("请先下载新版安装包后再执行更新")
 	}
 	if _, err := os.Stat(pkgPath); err != nil {
 		return ApplyResult{}, fmt.Errorf("安装包不存在: %w", err)
@@ -635,7 +804,7 @@ open -n "$TARGET"
 `, pkgPath, targetApp)
 		res.Strategy = "macos_atomic_bundle_swap"
 		res.ScriptPath = scriptPath
-		res.Message = fmt.Sprintf("macOS 原地原子替换 %s（更新后自动删除旧包与缓存，100%% 保留 ~/.quantpulse 配置与策略）", targetApp)
+		res.Message = "正在原地更新 macOS 新版本并自动重新打开，您的持仓和设置已 100% 保留！"
 		if dryRun {
 			return res, nil
 		}
@@ -648,7 +817,7 @@ open -n "$TARGET"
 		}
 		res.Relaunching = true
 		go func() {
-			time.Sleep(350 * time.Millisecond)
+			time.Sleep(400 * time.Millisecond)
 			if m.onExitApp != nil {
 				m.onExitApp()
 			}
@@ -659,49 +828,41 @@ open -n "$TARGET"
 	case "windows":
 		scriptPath := filepath.Join(m.updatesDir, "apply_win_inplace.cmd")
 		if strings.Contains(strings.ToLower(filepath.Base(pkgPath)), "setup") {
-			script := fmt.Sprintf(`@echo off
-timeout /t 1 /nobreak >nul
-"%s" /S
-del /f /q "%s" 2>nul
-del /f /q "%%~f0" 2>nul
-`, pkgPath, pkgPath)
+			script := fmt.Sprintf("@echo off\r\ntimeout /t 2 /nobreak >nul\r\n\"%s\" /S\r\ndel /f /q \"%s\" 2>nul\r\ndel /f /q \"%%~f0\" 2>nul\r\n", pkgPath, pkgPath)
 			res.Strategy = "windows_nsis_silent_inplace"
 			res.ScriptPath = scriptPath
-			res.Message = "Windows NSIS 静默原地覆盖升级（自动清理旧程序与临时安装包，100% 保留本地配置与秘钥）"
+			res.Message = "正在静默覆盖安装新版本并自动重新打开，您的持仓和设置已 100% 保留！"
 			if dryRun {
 				return res, nil
 			}
 			if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 				return res, err
 			}
-			if err := exec.Command("cmd", "/C", "start", "", "/B", scriptPath).Start(); err != nil {
+			cmd := exec.Command("cmd", "/C", scriptPath)
+			configureSilentCmd(cmd)
+			if err := cmd.Start(); err != nil {
 				return res, err
 			}
 		} else {
-			script := fmt.Sprintf(`@echo off
-timeout /t 1 /nobreak >nul
-move /Y "%s" "%s.old" >nul 2>nul
-move /Y "%s" "%s" >nul
-del /f /q "%s.old" 2>nul
-start "" "%s"
-del /f /q "%%~f0" 2>nul
-`, exePath, exePath, pkgPath, exePath, exePath, exePath)
+			script := fmt.Sprintf("@echo off\r\nfor /L %%%%i in (1,1,15) do (\r\n  timeout /t 1 /nobreak >nul\r\n  move /Y \"%s\" \"%s.old\" >nul 2>nul && goto :swapped\r\n)\r\n:swapped\r\nmove /Y \"%s\" \"%s\" >nul 2>nul\r\ndel /f /q \"%s.old\" 2>nul\r\nstart \"\" \"%s\"\r\ndel /f /q \"%%~f0\" 2>nul\r\n", exePath, exePath, pkgPath, exePath, exePath, exePath)
 			res.Strategy = "windows_portable_atomic_swap"
 			res.ScriptPath = scriptPath
-			res.Message = "Windows 绿色版原子原地替换（零冗余磁盘占用，自动重启恢复工作区）"
+			res.Message = "正在原地替换绿色版程序并自动重新打开，您的持仓和设置已 100% 保留！"
 			if dryRun {
 				return res, nil
 			}
 			if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 				return res, err
 			}
-			if err := exec.Command("cmd", "/C", "start", "", "/B", scriptPath).Start(); err != nil {
+			cmd := exec.Command("cmd", "/C", scriptPath)
+			configureSilentCmd(cmd)
+			if err := cmd.Start(); err != nil {
 				return res, err
 			}
 		}
 		res.Relaunching = true
 		go func() {
-			time.Sleep(350 * time.Millisecond)
+			time.Sleep(400 * time.Millisecond)
 			if m.onExitApp != nil {
 				m.onExitApp()
 			}
@@ -711,11 +872,10 @@ del /f /q "%%~f0" 2>nul
 
 	default:
 		res.Strategy = "linux_atomic_binary_swap"
-		res.Message = "Linux 原地原子替换就绪（自动清理旧版本与临时更新包）"
+		res.Message = "正在原地更新程序并清理临时文件，您的持仓和设置已 100% 保留！"
 		if dryRun {
 			return res, nil
 		}
-		// Real in-place swap for self-tests or Linux desktop
 		tmpTarget := exePath + ".new"
 		if data, err := os.ReadFile(pkgPath); err == nil {
 			_ = os.WriteFile(tmpTarget, data, 0o755)

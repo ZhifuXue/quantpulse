@@ -1,20 +1,31 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, connectLiveSocket } from './lib/api';
-import type { BootstrapData, Quote } from './types/quant';
+import { formatBotSignal } from './lib/plainText';
+import type { AccountSnapshot, BootstrapData, Position, Quote, UpdaterStatus } from './types/quant';
 import { CommandCenter } from './components/CommandCenter';
+import { SmartAutopilotWizard } from './components/SmartAutopilotWizard';
 import { TradeTerminal } from './components/TradeTerminal';
 import { StrategyMatrix } from './components/StrategyMatrix';
 import { ScriptStudio } from './components/ScriptStudio';
 import { BrokersAndAI } from './components/BrokersAndAI';
 import { RiskAndUpdates } from './components/RiskAndUpdates';
+import { UpdatePromptModal } from './components/UpdatePromptModal';
 
-type TabKey = 'overview' | 'terminal' | 'strategies' | 'scripts' | 'brokers' | 'risk';
+type TabKey = 'overview' | 'autopilot' | 'terminal' | 'brokers' | 'strategies' | 'scripts' | 'risk';
 
-const NAV_ITEMS: { key: TabKey; label: string; title: string; icon: React.ReactNode }[] = [
+interface NavDef {
+  key: TabKey;
+  label: string;
+  title: string;
+  proOnly?: boolean;
+  icon: React.ReactNode;
+}
+
+const NAV_ITEMS: NavDef[] = [
   {
     key: 'overview',
-    label: '总览驾驶舱',
-    title: '资产总览与全托管集群',
+    label: '我的持仓',
+    title: '我的持仓与盈亏',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <rect x="3" y="3" width="7" height="9" rx="2" />
@@ -25,9 +36,19 @@ const NAV_ITEMS: { key: TabKey; label: string; title: string; icon: React.ReactN
     ),
   },
   {
+    key: 'autopilot',
+    label: '自动赚钱',
+    title: '一键自动托管交易',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+      </svg>
+    ),
+  },
+  {
     key: 'terminal',
-    label: '行情与实盘',
-    title: '多市场实时行情与风控下单终端',
+    label: '看行情买卖',
+    title: '看实时行情与手动买卖',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <path d="M3 17l6-6 4 4 8-8" />
@@ -36,9 +57,21 @@ const NAV_ITEMS: { key: TabKey; label: string; title: string; icon: React.ReactN
     ),
   },
   {
+    key: 'brokers',
+    label: '接实盘账户',
+    title: '接入真实账户',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+      </svg>
+    ),
+  },
+  {
     key: 'strategies',
-    label: '反机构策略矩阵',
-    title: '反机构超额掠食策略矩阵 · 保守到激进',
+    label: '策略回测实验室',
+    title: '策略矩阵与历史回测',
+    proOnly: true,
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <polygon points="12 2 2 7 12 12 22 7 12 2" />
@@ -49,8 +82,9 @@ const NAV_ITEMS: { key: TabKey; label: string; title: string; icon: React.ReactN
   },
   {
     key: 'scripts',
-    label: '分市场脚本工坊',
-    title: '分市场最优频率定制脚本工坊',
+    label: '自定义脚本',
+    title: '自定义策略脚本工坊',
+    proOnly: true,
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <polyline points="16 18 22 12 16 6" />
@@ -58,35 +92,18 @@ const NAV_ITEMS: { key: TabKey; label: string; title: string; icon: React.ReactN
       </svg>
     ),
   },
-  {
-    key: 'brokers',
-    label: '接口与 AI 大脑',
-    title: '交易接口与 AI 决策中心',
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-        <circle cx="12" cy="12" r="3" />
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-      </svg>
-    ),
-  },
-  {
-    key: 'risk',
-    label: '风控与原地更新',
-    title: '硬风控防火墙、审计与零残留原地热更新',
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-      </svg>
-    ),
-  },
 ];
 
 export default function App() {
   const [data, setData] = useState<BootstrapData | null>(null);
+  const [activeBrokerId, setActiveBrokerId] = useState<string>('paper');
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [tab, setTab] = useState<TabKey>('overview');
   const [toast, setToast] = useState<string>('');
   const [wsLive, setWsLive] = useState(true);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const promptedBuildRef = useRef<number>(0);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -95,18 +112,71 @@ export default function App() {
     }, 4200);
   }, []);
 
-  const loadBootstrap = useCallback(async () => {
-    const boot = await api.bootstrap();
-    setData(boot);
-    document.documentElement.setAttribute('data-theme', boot.preferences.theme || 'light');
-    document.documentElement.setAttribute('data-color-scheme', boot.preferences.colorScheme || 'cn_red_up');
-    const qRes = await api.getQuotes(boot.watchlist.map((w) => w.symbol));
-    setQuotes(qRes.quotes || []);
+  const maybeAutoPopupUpdate = useCallback((upd: UpdaterStatus) => {
+    if (!upd.hasUpdate) return;
+    const remoteTs = upd.latestManifest?.buildTimestamp || 1;
+    if (promptedBuildRef.current === remoteTs) return;
+    try {
+      const dismissed = Number(window.localStorage.getItem('qp_dismissed_update_ts') || '0');
+      if (dismissed === remoteTs) return;
+    } catch {
+      // ignore storage restrictions
+    }
+    promptedBuildRef.current = remoteTs;
+    setUpdateModalOpen(true);
   }, []);
 
+  const loadBootstrap = useCallback(async () => {
+    const boot = await api.bootstrap();
+    const prefBroker = boot.preferences.defaultBroker || 'paper';
+    let initialAcct = boot.account;
+    let initialPos = boot.positions;
+    let resolvedBroker = 'paper';
+
+    if (prefBroker && prefBroker !== 'paper') {
+      try {
+        const pf = await api.getPortfolio(prefBroker);
+        if (pf.ok && pf.account) {
+          initialAcct = pf.account;
+          initialPos = pf.positions || [];
+          resolvedBroker = prefBroker;
+        }
+      } catch {
+        // fallback cleanly to paper if external client offline
+      }
+    }
+
+    setActiveBrokerId(resolvedBroker);
+    setData({ ...boot, account: initialAcct, positions: initialPos });
+    document.documentElement.setAttribute('data-theme', boot.preferences.theme || 'light');
+    document.documentElement.setAttribute('data-color-scheme', boot.preferences.colorScheme || 'cn_red_up');
+    maybeAutoPopupUpdate(boot.updater);
+
+    api
+      .getQuotes(boot.watchlist.map((w) => w.symbol))
+      .then((qRes) => setQuotes(qRes.quotes || []))
+      .catch(() => {});
+  }, [maybeAutoPopupUpdate]);
+
   useEffect(() => {
-    loadBootstrap().catch((e) => notify(`初始化失败: ${e.message}`));
+    loadBootstrap().catch((e) => notify(`启动失败: ${e.message}`));
   }, [loadBootstrap, notify]);
+
+  // Automatic quiet update check 2.5s after opening app (pops up automatically if a newer version exists!)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      api
+        .checkUpdates()
+        .then((res) => {
+          if (res.status) {
+            setData((prev) => (prev ? { ...prev, updater: res.status } : prev));
+            maybeAutoPopupUpdate(res.status);
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [maybeAutoPopupUpdate]);
 
   useEffect(() => {
     const stop = connectLiveSocket((topic, payload) => {
@@ -114,13 +184,47 @@ export default function App() {
       if (topic === 'quotes' && Array.isArray(payload)) {
         setQuotes(payload as Quote[]);
       } else if (topic === 'account' && payload) {
-        setData((prev) => (prev ? { ...prev, account: payload as BootstrapData['account'] } : prev));
+        const incoming = payload as AccountSnapshot;
+        setData((prev) => {
+          if (!prev) return prev;
+          if (incoming.brokerId && incoming.brokerId !== activeBrokerId && prev.account.brokerId === activeBrokerId) {
+            return prev;
+          }
+          return { ...prev, account: incoming };
+        });
+      } else if (topic === 'positions' && Array.isArray(payload)) {
+        setData((prev) => (prev ? { ...prev, positions: payload as Position[] } : prev));
       } else if (topic === 'bots' && Array.isArray(payload)) {
         setData((prev) => (prev ? { ...prev, bots: payload as BootstrapData['bots'] } : prev));
+      } else if (topic === 'updater' && payload) {
+        const upd = payload as UpdaterStatus;
+        setData((prev) => (prev ? { ...prev, updater: upd } : prev));
+        maybeAutoPopupUpdate(upd);
       }
     });
     return stop;
-  }, []);
+  }, [activeBrokerId, maybeAutoPopupUpdate]);
+
+  const handleSwitchAccount = async (brokerId: string) => {
+    try {
+      const pf = await api.getPortfolio(brokerId);
+      setActiveBrokerId(brokerId);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              account: pf.account,
+              positions: pf.positions || [],
+              orders: pf.orders || prev.orders,
+              preferences: { ...prev.preferences, defaultBroker: brokerId },
+            }
+          : prev
+      );
+      api.savePreferences({ defaultBroker: brokerId }).catch(() => {});
+    } catch (e: unknown) {
+      notify(`切换账户失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
 
   const toggleTheme = async () => {
     if (!data) return;
@@ -138,67 +242,71 @@ export default function App() {
     await api.savePreferences({ colorScheme: next }).catch(() => {});
   };
 
+  const setUIMode = async (next: 'beginner' | 'pro') => {
+    if (!data) return;
+    document.documentElement.setAttribute('data-ui-mode', next);
+    setData({ ...data, preferences: { ...data.preferences, uiMode: next } });
+    if (next === 'beginner' && (tab === 'scripts' || tab === 'strategies')) {
+      setTab('overview');
+    }
+    await api.savePreferences({ uiMode: next }).catch(() => {});
+    notify(next === 'beginner' ? '已切回极简模式，只保留最常用功能' : '已开启专业模式，左侧新增策略回测与脚本工坊');
+  };
+
   const handleToggleKillSwitch = async () => {
     if (!data) return;
     const next = !data.risk.killSwitchActive;
     const res = await api.setKillSwitch(next);
     setData({ ...data, risk: res.risk, bots: res.bots });
-    notify(next ? '已触发紧急一键全停熔断：所有托管策略已停止且禁止发单！' : '紧急熔断已解除，系统恢复就绪');
+    notify(next ? '已全部暂停！所有自动策略均已停止下单' : '已解除暂停保护，可以正常交易');
   };
 
   const handleDeployBot = async (payload: Record<string, unknown>) => {
     try {
       const res = await api.createBot(payload);
       setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
-      notify(`全托管机器人已启动：${res.bot.name}（${res.bot.interval} / 每 ${res.bot.pollIntervalSec}s 巡检）`);
+      notify(`已开启自动盯盘：${res.bot.displayName || res.bot.symbol}`);
     } catch (e: unknown) {
       notify(`启动失败: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
+  const handleCloseUpdateModal = () => {
+    if (data?.updater.hasUpdate && data.updater.latestManifest?.buildTimestamp) {
+      try {
+        window.localStorage.setItem('qp_dismissed_update_ts', String(data.updater.latestManifest.buildTimestamp));
+      } catch {
+        // ignore
+      }
+    }
+    setUpdateModalOpen(false);
+  };
+
   if (!data) {
     return (
       <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
-        正在启动 QuantPulse 脉动量化原生引擎...
+        正在打开 QuantPulse 脉动量化...
       </div>
     );
   }
 
   const uiMode: 'beginner' | 'pro' = data.preferences.uiMode === 'pro' ? 'pro' : 'beginner';
-  const visibleNavItems =
-    uiMode === 'beginner'
-      ? NAV_ITEMS.filter((n) => n.key !== 'scripts').map((n) => {
-          if (n.key === 'overview') return { ...n, label: '一键智驾总览', title: '一键智驾总览' };
-          if (n.key === 'strategies') return { ...n, label: '逐品种真数据体检', title: '逐品种真数据体检' };
-          if (n.key === 'terminal') return { ...n, label: '实时行情看盘', title: '实时行情与风控看盘' };
-          if (n.key === 'brokers') return { ...n, label: '接入真实账户', title: '接入真实账户与 AI 大脑' };
-          if (n.key === 'risk') return { ...n, label: '安全护盾与更新', title: '安全护盾与原地热更新' };
-          return n;
-        })
-      : NAV_ITEMS;
-
-  const setUIMode = async (next: 'beginner' | 'pro') => {
-    document.documentElement.setAttribute('data-ui-mode', next);
-    setData({ ...data, preferences: { ...data.preferences, uiMode: next } });
-    if (next === 'beginner' && tab === 'scripts') {
-      setTab('overview');
-    }
-    await api.savePreferences({ uiMode: next }).catch(() => {});
-    notify(next === 'beginner' ? '已切换至【新手极简智驾模式】：保留一键智驾与30秒极简接户向导' : '已切换至【专业极客终端模式】：开放全部脚本工坊与手动参数配置');
-  };
-
+  const visibleNavItems = NAV_ITEMS.filter((item) => !item.proOnly || uiMode === 'pro');
   const runningCount = data.bots.filter((b) => b.status === 'running').length;
-  const activeNav = visibleNavItems.find((n) => n.key === tab) || NAV_ITEMS.find((n) => n.key === tab) || NAV_ITEMS[0];
+  const pageTitle =
+    tab === 'risk'
+      ? '安全保护与版本管理'
+      : visibleNavItems.find((n) => n.key === tab)?.title || '我的持仓与盈亏';
 
   return (
-    <div className="qp-shell">
-      {/* Crisp Left Sidebar */}
+    <div className="qp-shell" onClick={() => settingsOpen && setSettingsOpen(false)}>
+      {/* Minimal, Calm Left Sidebar */}
       <aside className="qp-sidebar">
         <div className="qp-brand">
           <img src="/favicon.svg" alt="QuantPulse" className="qp-brand-logo" />
           <div>
             <div className="qp-brand-title">QuantPulse</div>
-            <div className="qp-brand-sub">脉动量化 · {uiMode === 'beginner' ? '智驾极简版' : 'Native Pro'}</div>
+            <div className="qp-brand-sub">脉动量化</div>
           </div>
         </div>
 
@@ -213,38 +321,56 @@ export default function App() {
               {item.icon}
               <span>{item.label}</span>
               {item.key === 'overview' && runningCount > 0 && <span className="qp-nav-badge">{runningCount}</span>}
-              {item.key === 'risk' && data.updater.hasUpdate && <span className="qp-nav-badge">NEW</span>}
             </button>
           ))}
         </nav>
 
+        {/* Bottom-Left Compact Status & Prominent Update Button */}
         <div className="qp-sidebar-foot">
-          <div className="qp-health-card">
-            <div style={{ fontWeight: 650, color: 'var(--text-primary)', display: 'flex', alignItems: 'center' }}>
-              <span className={`qp-dot ${wsLive ? 'ok' : 'warn'}`} />
-              原生 Go 引擎在线
+          <div className="qp-health-card" style={{ gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
+              <span style={{ fontWeight: 650, color: 'var(--text-primary)', display: 'flex', alignItems: 'center' }}>
+                <span className={`qp-dot ${wsLive ? 'ok' : 'warn'}`} />
+                {wsLive ? '行情与引擎正常' : '正在重连...'}
+              </span>
+              <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                v{data.updater.localVersion}
+              </span>
             </div>
-            <div className="qp-health-row">
-              <span>国内腾讯/同花顺</span>
-              <span style={{ color: 'var(--emerald)', fontWeight: 600 }}>免翻墙直连</span>
-            </div>
-            <div className="qp-health-row">
-              <span>AI 决策大脑</span>
-              <span className="mono">{data.aiConfig.mode === 'off' ? '纯量化' : data.aiConfig.provider}</span>
-            </div>
-            <div className="qp-health-row">
-              <span>版本 / 缓存</span>
-              <span className="mono">v{data.updater.localVersion} · {data.updater.updateCacheBytes}B</span>
-            </div>
-            <div className="qp-health-row" style={{ marginTop: 4 }}>
-              <span>使用与接户说明</span>
+
+            <button
+              type="button"
+              id="btn-sidebar-update"
+              className={`qp-btn qp-btn-sm ${data.updater.hasUpdate ? 'qp-btn-primary' : ''}`}
+              style={{ width: '100%', height: 32, fontWeight: 650 }}
+              onClick={() => setUpdateModalOpen(true)}
+            >
+              {data.updater.hasUpdate ? '🔔 发现新版本 · 点此更新' : '检查软件更新'}
+            </button>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, paddingTop: 2 }}>
+              <button
+                type="button"
+                id="nav-risk"
+                onClick={() => setTab('risk')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  cursor: 'pointer',
+                  color: tab === 'risk' ? 'var(--accent)' : 'var(--text-muted)',
+                  fontWeight: tab === 'risk' ? 650 : 500,
+                }}
+              >
+                安全风控设置
+              </button>
               <a
                 href="https://zhifuxue.github.io/quantpulse/#quickstart"
                 target="_blank"
                 rel="noreferrer"
                 style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'none' }}
               >
-                官网教程 ↗
+                小白教程 ↗
               </a>
             </div>
           </div>
@@ -253,76 +379,99 @@ export default function App() {
 
       {/* Main Workspace */}
       <div className="qp-main">
+        {/* Ultra-Clean Top Header: Only Title + Update Button + Safety Stop + Settings Gear */}
         <header className="qp-header">
           <div className="qp-header-left">
-            <h1 className="qp-page-title">{activeNav.title}</h1>
-            <span className="qp-tag green">免翻墙直连</span>
-            {(tab === 'overview' || tab === 'strategies') && <span className="qp-tag amber">默认进取最高收益</span>}
-            {data.risk.killSwitchActive && <span className="qp-tag red">熔断锁定中</span>}
+            <h1 className="qp-page-title">{pageTitle}</h1>
+            {data.risk.killSwitchActive && <span className="qp-tag red">已暂停全部下单</span>}
           </div>
 
           <div className="qp-header-right">
-            <div className="qp-seg" title="新手推荐极简智驾，专业用户可展开脚本工坊与实盘密钥管理">
-              <button
-                type="button"
-                id="btn-mode-beginner"
-                className={`qp-seg-btn ${uiMode === 'beginner' ? 'active' : ''}`}
-                onClick={() => setUIMode('beginner')}
-              >
-                新手极简智驾
-              </button>
-              <button
-                type="button"
-                id="btn-mode-pro"
-                className={`qp-seg-btn ${uiMode === 'pro' ? 'active' : ''}`}
-                onClick={() => setUIMode('pro')}
-              >
-                专业极客终端
-              </button>
-            </div>
             <button
-              id="btn-quick-guide"
-              className="qp-btn qp-btn-sm"
-              onClick={() => {
-                if (tab === 'brokers') {
-                  window.open('https://zhifuxue.github.io/quantpulse/#accounts', '_blank', 'noopener,noreferrer');
-                  return;
-                }
-                setTab('brokers');
-              }}
-              title="一键接入国投证券等全国100+券商、MT4/MT5、币安/欧易、美股账户"
+              type="button"
+              id="btn-header-update"
+              className={`qp-btn qp-btn-sm ${data.updater.hasUpdate ? 'qp-btn-primary' : ''}`}
+              onClick={() => setUpdateModalOpen(true)}
             >
-              ⚡ 接入真实账户
+              {data.updater.hasUpdate ? '⬆ 有新版本 · 一键更新' : '检查更新'}
             </button>
+
             <button
-              id="btn-color-scheme"
-              className="qp-btn qp-btn-sm"
-              onClick={toggleColorScheme}
-              title="切换红涨绿跌（A股习惯）或绿涨红跌（国际习惯）"
-            >
-              {data.preferences.colorScheme === 'cn_red_up' ? '红涨绿跌' : '绿涨红跌'}
-            </button>
-            <button
-              id="btn-theme-toggle"
-              className="qp-btn qp-btn-sm"
-              onClick={toggleTheme}
-              title="切换清爽浅色或深色护眼终端"
-            >
-              {data.preferences.theme === 'dark' ? '浅色清爽' : '深色专业'}
-            </button>
-            <button
+              type="button"
               id="btn-kill-switch"
               className={`qp-btn qp-btn-sm qp-btn-danger ${data.risk.killSwitchActive ? 'armed' : ''}`}
               onClick={handleToggleKillSwitch}
             >
-              {data.risk.killSwitchActive ? '解除紧急熔断' : '紧急一键全停'}
+              {data.risk.killSwitchActive ? '恢复自动交易' : '紧急全部停止'}
             </button>
+
+            <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                id="btn-header-settings"
+                className="qp-btn qp-btn-sm"
+                onClick={() => setSettingsOpen((v) => !v)}
+              >
+                ⚙ 设置
+              </button>
+              {settingsOpen && (
+                <div
+                  className="qp-card"
+                  style={{
+                    position: 'absolute',
+                    top: 38,
+                    right: 0,
+                    width: 230,
+                    padding: 12,
+                    zIndex: 60,
+                    boxShadow: '0 12px 32px rgba(15, 23, 42, 0.16)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <button type="button" className="qp-btn qp-btn-sm" style={{ justifyContent: 'space-between' }} onClick={toggleTheme}>
+                    <span>界面颜色</span>
+                    <strong>{data.preferences.theme === 'dark' ? '深色护眼' : '浅色清爽'}</strong>
+                  </button>
+                  <button type="button" className="qp-btn qp-btn-sm" style={{ justifyContent: 'space-between' }} onClick={toggleColorScheme}>
+                    <span>涨跌颜色</span>
+                    <strong>{data.preferences.colorScheme === 'cn_red_up' ? '红涨绿跌' : '绿涨红跌'}</strong>
+                  </button>
+                  <button
+                    type="button"
+                    className="qp-btn qp-btn-sm"
+                    style={{ justifyContent: 'space-between' }}
+                    onClick={() => {
+                      setUIMode(uiMode === 'pro' ? 'beginner' : 'pro');
+                      setSettingsOpen(false);
+                    }}
+                  >
+                    <span>专业极客菜单</span>
+                    <strong>{uiMode === 'pro' ? '已开启' : '已隐藏'}</strong>
+                  </button>
+                  <button
+                    type="button"
+                    className="qp-btn qp-btn-sm"
+                    style={{ justifyContent: 'space-between' }}
+                    onClick={() => {
+                      setTab('risk');
+                      setSettingsOpen(false);
+                    }}
+                  >
+                    <span>安全风控与缓存</span>
+                    <strong>打开 →</strong>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
         <main className="qp-content">
           {tab === 'overview' && (
             <CommandCenter
+              activeBrokerId={activeBrokerId}
               account={data.account}
               positions={data.positions}
               equityHistory={data.equityHistory}
@@ -330,11 +479,26 @@ export default function App() {
               quotes={quotes}
               watchlist={data.watchlist}
               brokers={data.brokers}
-              strategies={data.strategies}
-              marketPresets={data.marketPresets}
               risk={data.risk}
               theme={data.preferences.theme}
               uiMode={uiMode}
+              onSwitchAccount={handleSwitchAccount}
+              onHoldingsSynced={(bid, acct, pos, brokersList, wl) => {
+                setActiveBrokerId(bid);
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        account: acct,
+                        positions: pos,
+                        brokers: brokersList,
+                        watchlist: wl,
+                        preferences: { ...prev.preferences, defaultBroker: bid },
+                      }
+                    : prev
+                );
+                api.savePreferences({ defaultBroker: bid }).catch(() => {});
+              }}
               onOpenSymbol={(sym) => {
                 setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });
                 setTab('terminal');
@@ -342,20 +506,36 @@ export default function App() {
               onBotAction={async (id, action) => {
                 const res = await api.botAction(id, action);
                 setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
-                if (action === 'run_once') notify(`已完成手动巡检：${res.bot.lastSignal} (${res.bot.lastReason})`);
+                if (action === 'run_once') {
+                  notify(`已刷新策略状态：${formatBotSignal(res.bot.lastSignal)}`);
+                }
               }}
               onDeleteBot={async (id) => {
                 const res = await api.deleteBot(id);
                 setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
-                notify('托管机器人已移除');
-              }}
-              onQuickCreateBot={handleDeployBot}
-              onAutopilotLaunched={(bots, risk, account, msg) => {
-                setData((prev) => (prev ? { ...prev, bots, risk, account } : prev));
-                notify(msg);
+                notify('已移除这条自动交易策略');
               }}
               onNotify={notify}
               onJumpTab={(t) => setTab(t as TabKey)}
+            />
+          )}
+
+          {tab === 'autopilot' && (
+            <SmartAutopilotWizard
+              watchlist={data.watchlist}
+              brokers={data.brokers}
+              killSwitchActive={data.risk.killSwitchActive}
+              onLaunched={(bots, risk, account, msg) => {
+                setData((prev) => (prev ? { ...prev, bots, risk, account } : prev));
+                notify(msg);
+                setTab('overview');
+              }}
+              onNotify={notify}
+              onOpenSymbol={(sym) => {
+                setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });
+                setTab('terminal');
+              }}
+              onOpenConnectWizard={() => setTab('brokers')}
             />
           )}
 
@@ -371,6 +551,7 @@ export default function App() {
               orders={data.orders}
               theme={data.preferences.theme}
               colorScheme={data.preferences.colorScheme}
+              uiMode={uiMode}
               onSelectSymbol={(sym) => {
                 setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });
                 api.savePreferences({ activeSymbol: sym }).catch(() => {});
@@ -381,7 +562,7 @@ export default function App() {
               }}
               onWatchlistChanged={(watchlist) => setData({ ...data, watchlist })}
               onOrderSuccess={async (acct, positions) => {
-                const pf = await api.getPortfolio('paper');
+                const pf = await api.getPortfolio(activeBrokerId);
                 setData((prev) =>
                   prev
                     ? {
@@ -431,7 +612,23 @@ export default function App() {
               aiProviders={data.aiProviders}
               uiMode={uiMode}
               onBrokersChanged={(brokers) => setData((prev) => (prev ? { ...prev, brokers } : prev))}
-              onAccountConnected={(account) => setData((prev) => (prev ? { ...prev, account } : prev))}
+              onAccountConnected={(account, positions, watchlist) => {
+                const bid = account.brokerId || 'ths';
+                setActiveBrokerId(bid);
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        account,
+                        positions: positions ?? prev.positions,
+                        watchlist: watchlist ?? prev.watchlist,
+                        preferences: { ...prev.preferences, defaultBroker: bid },
+                      }
+                    : prev
+                );
+                api.savePreferences({ defaultBroker: bid }).catch(() => {});
+              }}
+              onGoHome={() => setTab('overview')}
               onAIConfigChanged={(aiConfig) => setData((prev) => (prev ? { ...prev, aiConfig } : prev))}
               onNotify={notify}
             />
@@ -444,16 +641,27 @@ export default function App() {
               updater={data.updater}
               onRiskChanged={(risk) => setData({ ...data, risk })}
               onUpdaterChanged={(updater) => setData({ ...data, updater })}
+              onOpenUpdateModal={() => setUpdateModalOpen(true)}
               onPaperReset={async () => {
                 const res = await api.resetPaper(1000000);
+                setActiveBrokerId('paper');
                 setData((prev) => (prev ? { ...prev, account: res.account, positions: [] } : prev));
-                notify('模拟托管账户已重置为 1,000,000 初始资金');
+                notify('免费模拟盘已重置为 ¥1,000,000');
               }}
               onNotify={notify}
             />
           )}
         </main>
       </div>
+
+      {/* Automatic New-Version Update Popup Modal */}
+      <UpdatePromptModal
+        open={updateModalOpen}
+        updater={data.updater}
+        onUpdaterChanged={(updater) => setData((prev) => (prev ? { ...prev, updater } : prev))}
+        onClose={handleCloseUpdateModal}
+        onNotify={notify}
+      />
 
       {toast && <div className="qp-toast">{toast}</div>}
     </div>

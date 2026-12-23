@@ -1,0 +1,198 @@
+import type { BrokerProfile, WatchlistItem } from '../types/quant';
+
+/**
+ * 全站统一大白话转换工具：
+ * 彻底杜绝 FILLED / SUBMITTED / REJECTED / BUY / SELL / HOLD / PAPER / live_sync / 1d 等英文和专业黑话直接暴露给用户。
+ */
+
+export function formatOrderStatus(status: string): { label: string; tone: 'green' | 'blue' | 'red' | 'amber' | '' } {
+  const s = (status || '').toUpperCase();
+  switch (s) {
+    case 'FILLED':
+      return { label: '已成交', tone: 'green' };
+    case 'PARTIALLY_FILLED':
+      return { label: '部分成交', tone: 'blue' };
+    case 'SUBMITTED':
+    case 'NEW':
+    case 'PENDING':
+      return { label: '已提交', tone: 'blue' };
+    case 'REJECTED':
+      return { label: '风控未通过', tone: 'red' };
+    case 'CANCELED':
+    case 'CANCELLED':
+      return { label: '已撤单', tone: 'amber' };
+    default:
+      return { label: status || '处理中', tone: '' };
+  }
+}
+
+export function formatOrderSide(side: string): string {
+  const s = (side || '').toUpperCase();
+  if (s === 'BUY') return '买入';
+  if (s === 'SELL') return '卖出';
+  return side || '--';
+}
+
+export function formatBotSignal(sig: string): string {
+  const s = (sig || '').toUpperCase();
+  switch (s) {
+    case 'INIT':
+    case '':
+      return '准备就绪，等待行情';
+    case 'HOLD':
+      return '暂不操作（继续观望）';
+    case 'BUY':
+      return '发现买点（建议买入）';
+    case 'SELL':
+      return '发现卖点（建议卖出）';
+    case 'CLOSE':
+      return '触发保护（建议卖出落袋）';
+    case 'SHORT':
+      return '发现看空机会（做空）';
+    default:
+      return sig;
+  }
+}
+
+export function formatBotStatus(status: string): { label: string; tone: 'green' | 'red' | 'amber' } {
+  switch ((status || '').toLowerCase()) {
+    case 'running':
+      return { label: '自动运行中', tone: 'green' };
+    case 'halted':
+      return { label: '已触发安全保护', tone: 'red' };
+    default:
+      return { label: '已暂停', tone: 'amber' };
+  }
+}
+
+export function formatBrokerMode(mode: string): string {
+  switch ((mode || '').toLowerCase()) {
+    case 'paper':
+      return '免费模拟盘';
+    case 'live_sync':
+      return '手机跟单实仓';
+    case 'bridge':
+      return '电脑自动实仓';
+    case 'live':
+      return '真钱实盘';
+    case 'testnet':
+      return '免费测试盘';
+    default:
+      return '模拟盘';
+  }
+}
+
+export function formatBrokerShortName(brokerId: string, brokers: BrokerProfile[] = []): string {
+  const id = (brokerId || 'paper').toLowerCase();
+  if (id === 'paper') return '免费模拟盘';
+  const found = brokers.find((b) => b.id === id);
+  const customLabel = found?.meta?.brokerLabel;
+  if (customLabel) {
+    const clean = customLabel.replace(/（[^）]*）/g, '').trim() || customLabel;
+    return `${clean}（${found?.mode === 'live_sync' ? '手机实仓' : '电脑实仓'}）`;
+  }
+  switch (id) {
+    case 'ths':
+      return 'A股实仓账户';
+    case 'tencent':
+      return '腾讯自选股/A股实仓';
+    case 'mt5':
+      return '黄金/外汇 (MT5)';
+    case 'mt4':
+      return '黄金/外汇 (MT4)';
+    case 'binance':
+      return '币安账户';
+    case 'okx':
+      return '欧易账户';
+    case 'alpaca':
+      return '美股账户';
+    default:
+      return found?.name || brokerId;
+  }
+}
+
+export function formatInterval(iv: string): string {
+  switch ((iv || '').toLowerCase()) {
+    case '1m':
+      return '1分钟';
+    case '5m':
+      return '5分钟';
+    case '15m':
+      return '15分钟';
+    case '30m':
+      return '30分钟';
+    case '60m':
+    case '1h':
+      return '1小时';
+    case '4h':
+      return '4小时';
+    case '1d':
+      return '每天（日线）';
+    case '1w':
+      return '每周（周线）';
+    default:
+      return iv || '日线';
+  }
+}
+
+export function formatDataSource(src: string, directChina?: boolean): string {
+  if (directChina) return '国内直连';
+  switch ((src || '').toLowerCase()) {
+    case 'tencent':
+    case 'ths':
+    case 'sina':
+    case 'eastmoney':
+      return '国内直连';
+    case 'yahoo':
+      return '国际行情';
+    case 'binance':
+      return '币安行情';
+    case 'okx':
+      return '欧易行情';
+    case 'mt4':
+    case 'mt5':
+      return '黄金外汇行情';
+    default:
+      return '实时行情';
+  }
+}
+
+export function formatSymbolName(
+  symbol: string,
+  watchlist: WatchlistItem[] = [],
+  quoteName?: string
+): string {
+  if (quoteName && quoteName.trim() && quoteName !== symbol) return quoteName;
+  const hit = watchlist.find((w) => w.symbol.toLowerCase() === (symbol || '').toLowerCase());
+  if (hit && hit.name) return hit.name;
+  return symbol;
+}
+
+export function formatCurrencySymbol(currency?: string): string {
+  switch ((currency || 'CNY').toUpperCase()) {
+    case 'USD':
+    case 'USDT':
+      return '$';
+    case 'HKD':
+      return 'HK$';
+    default:
+      return '¥';
+  }
+}
+
+export function formatMoney(val: number, currency = 'CNY', showSign = false): string {
+  const sym = formatCurrencySymbol(currency);
+  const abs = Math.abs(val || 0).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  if (val < 0) return `-${sym}${abs}`;
+  if (showSign && val > 0) return `+${sym}${abs}`;
+  return `${sym}${abs}`;
+}
+
+export function formatPrice(price: number): string {
+  if (!price || !Number.isFinite(price)) return '--';
+  if (price < 10) return price.toFixed(3);
+  return price.toFixed(2);
+}

@@ -605,7 +605,9 @@ body,
   background: var(--bg-hover);
 }
 
-.qp-right {
+.qp-right,
+.qp-table th.qp-right,
+.qp-table td.qp-right {
   text-align: right;
 }
 

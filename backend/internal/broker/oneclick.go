@@ -895,6 +895,365 @@ func isNetworkError(err error) bool {
 		strings.Contains(s, "tls")
 }
 
+// NormalizeHoldingSymbol turns bare 6-digit A-share or 5-digit HK codes into canonical QuantPulse symbols (e.g. "600519" -> "sh600519").
+func NormalizeHoldingSymbol(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "sh") || strings.HasPrefix(low, "sz") || strings.HasPrefix(low, "hk") || strings.HasPrefix(low, "us") {
+		if strings.HasPrefix(low, "us") {
+			return "us" + strings.ToUpper(s[2:])
+		}
+		return low
+	}
+	digitsOnly := true
+	for _, ch := range s {
+		if ch < '0' || ch > '9' {
+			digitsOnly = false
+			break
+		}
+	}
+	if digitsOnly && len(s) == 6 {
+		if strings.HasPrefix(s, "6") || strings.HasPrefix(s, "5") || strings.HasPrefix(s, "9") {
+			return "sh" + s
+		}
+		return "sz" + s
+	}
+	if digitsOnly && len(s) == 5 {
+		return "hk" + s
+	}
+	return strings.ToUpper(s)
+}
+
+// SyncLiveHoldingsRequest lets zero-client users (e.g. 国投证券手机 App / Mac) batch-add, edit, or remove real holdings & cash.
+type SyncLiveHoldingsRequest struct {
+	BrokerID    string                 `json:"brokerId"`
+	BrokerBrand string                 `json:"brokerBrand,omitempty"`
+	UpdateCash  bool                   `json:"updateCash,omitempty"`
+	Cash        float64                `json:"cash,omitempty"`
+	ReplaceAll  bool                   `json:"replaceAll,omitempty"`
+	WebhookURL  string                 `json:"webhookUrl,omitempty"`
+	Holdings    []LiveSyncHoldingInput `json:"holdings,omitempty"`
+}
+
+// SyncLiveHoldings updates an isolated real-account sync ledger with multiple stocks and enriches live prices immediately.
+func (r *Registry) SyncLiveHoldings(ctx context.Context, req SyncLiveHoldingsRequest) (types.AccountSnapshot, []types.Position, []types.BrokerProfile, error) {
+	id := strings.ToLower(strings.TrimSpace(req.BrokerID))
+	if id == "" || id == "paper" {
+		id = "ths"
+	}
+	ad, err := r.Get(id)
+	if err != nil {
+		return types.AccountSnapshot{}, nil, nil, err
+	}
+
+	snap := r.store.Snapshot()
+	existingAcct, hasAcct := snap.LiveSyncAccounts[id]
+	existingPosMap := snap.LiveSyncPositions[id]
+
+	label := ""
+	if strings.TrimSpace(req.BrokerBrand) != "" {
+		label = ResolveCNBroker(req.BrokerBrand).Name
+	} else if prof := ad.Profile(); prof.Meta != nil && prof.Meta["brokerLabel"] != "" {
+		label = prof.Meta["brokerLabel"]
+	} else if hasAcct && existingAcct.BrokerName != "" {
+		label = strings.TrimSuffix(existingAcct.BrokerName, " [手机跟单实仓]")
+		label = strings.TrimSuffix(label, " [免客户端实盘同步]")
+	} else {
+		label = ResolveCNBroker("guotou").Name
+	}
+
+	currency := "CNY"
+	if id == "mt4" || id == "mt5" || id == "binance" || id == "okx" || id == "alpaca" {
+		currency = "USD"
+	}
+
+	posMap := make(map[string]types.Position)
+	if !req.ReplaceAll {
+		for k, v := range existingPosMap {
+			posMap[k] = v
+		}
+	}
+
+	now := time.Now().UTC().Unix()
+	var symsToQuote []string
+	seenSym := make(map[string]bool)
+
+	for _, h := range req.Holdings {
+		sym := NormalizeHoldingSymbol(h.Symbol)
+		if sym == "" {
+			continue
+		}
+		key := strings.ToLower(sym)
+		if h.Quantity <= 0 {
+			delete(posMap, key)
+			continue
+		}
+		cost := h.AvgCost
+		if cost <= 0 {
+			if prev, ok := posMap[key]; ok && prev.AvgCost > 0 {
+				cost = prev.AvgCost
+			}
+		}
+		mkt := market.ClassifySymbol(sym)
+		posMap[key] = types.Position{
+			BrokerID:     id,
+			Symbol:       sym,
+			Market:       mkt,
+			Quantity:     h.Quantity,
+			AvailableQty: h.Quantity,
+			AvgCost:      cost,
+			CurrentPrice: cost,
+			MarketValue:  h.Quantity * cost,
+			OpenedAt:     now - 86400,
+			LastBuyDay:   "",
+		}
+	}
+
+	for _, p := range posMap {
+		if !seenSym[p.Symbol] {
+			seenSym[p.Symbol] = true
+			symsToQuote = append(symsToQuote, p.Symbol)
+		}
+	}
+
+	// Fetch fresh real-time market quotes so user immediately sees real live price & profit/loss!
+	livePrices := make(map[string]float64)
+	liveNames := make(map[string]string)
+	if len(symsToQuote) > 0 && r.router != nil {
+		qctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		quotes := r.router.GetBatchQuotes(qctx, symsToQuote)
+		cancel()
+		for _, q := range quotes {
+			if q.Price > 0 {
+				livePrices[strings.ToLower(q.Symbol)] = q.Price
+			}
+			if q.DisplayName != "" {
+				liveNames[strings.ToLower(q.Symbol)] = q.DisplayName
+			}
+		}
+	}
+
+	cash := 100000.0
+	if hasAcct {
+		cash = existingAcct.Cash
+	}
+	if req.UpdateCash && req.Cash >= 0 {
+		cash = req.Cash
+	}
+
+	mv := 0.0
+	costBasis := 0.0
+	unreal := 0.0
+	positions := make([]types.Position, 0, len(posMap))
+	for k, p := range posMap {
+		if px, ok := livePrices[k]; ok && px > 0 {
+			p.CurrentPrice = px
+		}
+		if p.AvgCost <= 0 && p.CurrentPrice > 0 {
+			p.AvgCost = p.CurrentPrice
+		}
+		if p.CurrentPrice <= 0 {
+			p.CurrentPrice = p.AvgCost
+		}
+		p.MarketValue = p.Quantity * p.CurrentPrice
+		p.UnrealizedPnL = (p.CurrentPrice - p.AvgCost) * p.Quantity
+		if p.AvgCost > 0 {
+			p.UnrealizedPct = (p.CurrentPrice - p.AvgCost) / p.AvgCost * 100.0
+		}
+		posMap[k] = p
+		mv += p.MarketValue
+		costBasis += p.Quantity * p.AvgCost
+		unreal += p.UnrealizedPnL
+		positions = append(positions, p)
+	}
+
+	equity := cash + mv
+	baseCostEquity := cash + costBasis
+	if baseCostEquity <= 0 {
+		baseCostEquity = equity
+	}
+	realized := 0.0
+	if hasAcct {
+		realized = existingAcct.RealizedPnL
+	}
+	totalPnl := unreal + realized
+	totalPnlPct := 0.0
+	if baseCostEquity > 0 {
+		totalPnlPct = (totalPnl / baseCostEquity) * 100.0
+	}
+	peak := equity
+	if hasAcct && existingAcct.PeakEquity > peak {
+		peak = existingAcct.PeakEquity
+	}
+	ddPct := 0.0
+	if peak > 0 && equity < peak {
+		ddPct = (peak - equity) / peak * 100.0
+	}
+
+	acct := types.AccountSnapshot{
+		BrokerID:      id,
+		BrokerName:    label + " [手机跟单实仓]",
+		Mode:          "live_sync",
+		Currency:      currency,
+		InitialEquity: baseCostEquity,
+		Cash:          cash,
+		MarketValue:   mv,
+		Equity:        equity,
+		BuyingPower:   cash,
+		RealizedPnL:   realized,
+		UnrealizedPnL: unreal,
+		TodayPnL:      totalPnl,
+		TodayPnLPct:   totalPnlPct,
+		PeakEquity:    peak,
+		DrawdownPct:   ddPct,
+		UpdatedAt:     now,
+	}
+
+	_ = r.store.Update(func(st *store.PersistedState) {
+		if st.LiveSyncAccounts == nil {
+			st.LiveSyncAccounts = make(map[string]types.AccountSnapshot)
+		}
+		if st.LiveSyncPositions == nil {
+			st.LiveSyncPositions = make(map[string]map[string]types.Position)
+		}
+		st.LiveSyncAccounts[id] = acct
+		st.LiveSyncPositions[id] = posMap
+
+		// Auto-register holding symbols in watchlist so the 3s live quote ticker always tracks them!
+		wlSeen := make(map[string]bool, len(st.Watchlist))
+		for _, w := range st.Watchlist {
+			wlSeen[strings.ToLower(w.Symbol)] = true
+		}
+		for k, p := range posMap {
+			if !wlSeen[k] {
+				name := liveNames[k]
+				if name == "" {
+					name = p.Symbol
+				}
+				src := "tencent"
+				directCN := true
+				if p.Market == types.MarketCrypto {
+					src = "binance"
+					directCN = false
+				} else if p.Market == types.MarketForex {
+					src = "mt5"
+				}
+				st.Watchlist = append(st.Watchlist, store.WatchlistItem{
+					Symbol:      p.Symbol,
+					Name:        name,
+					Market:      p.Market,
+					Source:      src,
+					DirectChina: directCN,
+				})
+				wlSeen[k] = true
+			}
+		}
+	})
+
+	meta := map[string]string{
+		"brokerBrand": ResolveCNBroker(label).ID,
+		"brokerLabel": label,
+	}
+	if strings.TrimSpace(req.WebhookURL) != "" {
+		meta["webhookUrl"] = strings.TrimSpace(req.WebhookURL)
+	}
+	_, _ = r.Configure(id, BrokerUpdatePayload{
+		Enabled: true,
+		Mode:    "live_sync",
+		Meta:    meta,
+	})
+	if lb, ok := ad.(*LocalBridgeAdapter); ok {
+		lb.setConnected(true, 1, fmt.Sprintf("【%s】手机跟单实仓已同步（%d 只持仓 · 总资产 %.2f）", label, len(positions), acct.Equity))
+	}
+	r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("已同步【%s】真实持仓与资金", label), fmt.Sprintf("可用资金 %.2f · 持仓 %d 只", acct.Cash, len(positions)))
+	return acct, positions, r.ListProfiles(), nil
+}
+
+// MarkLiveSyncToMarket recalculates live prices and real-time profit/loss for a zero-client real-account ledger.
+func (r *Registry) MarkLiveSyncToMarket(brokerID string, prices map[string]float64) (types.AccountSnapshot, []types.Position, bool) {
+	snap := r.store.Snapshot()
+	acct, ok := snap.LiveSyncAccounts[brokerID]
+	if !ok {
+		return types.AccountSnapshot{}, nil, false
+	}
+	posMap := snap.LiveSyncPositions[brokerID]
+	lowerPrices := make(map[string]float64, len(prices))
+	for k, v := range prices {
+		if v > 0 {
+			lowerPrices[strings.ToLower(k)] = v
+		}
+	}
+
+	mv := 0.0
+	costBasis := 0.0
+	unreal := 0.0
+	updatedMap := make(map[string]types.Position, len(posMap))
+	positions := make([]types.Position, 0, len(posMap))
+	todayCN := shanghaiTodayStr()
+
+	for k, p := range posMap {
+		if px, exists := lowerPrices[strings.ToLower(p.Symbol)]; exists && px > 0 {
+			p.CurrentPrice = px
+		}
+		if p.CurrentPrice <= 0 {
+			p.CurrentPrice = p.AvgCost
+		}
+		if p.Market == types.MarketCNStock && p.LastBuyDay != "" && p.LastBuyDay != todayCN {
+			p.AvailableQty = p.Quantity
+		}
+		p.MarketValue = p.Quantity * p.CurrentPrice
+		p.UnrealizedPnL = (p.CurrentPrice - p.AvgCost) * p.Quantity
+		if p.AvgCost > 0 {
+			p.UnrealizedPct = (p.CurrentPrice - p.AvgCost) / p.AvgCost * 100.0
+		}
+		updatedMap[k] = p
+		mv += p.MarketValue
+		costBasis += p.Quantity * p.AvgCost
+		unreal += p.UnrealizedPnL
+		positions = append(positions, p)
+	}
+
+	acct.MarketValue = mv
+	acct.UnrealizedPnL = unreal
+	acct.Equity = acct.Cash + mv
+	acct.BuyingPower = acct.Cash
+	baseEquity := acct.Cash + costBasis
+	if baseEquity <= 0 {
+		baseEquity = acct.InitialEquity
+	}
+	if baseEquity <= 0 {
+		baseEquity = acct.Equity
+	}
+	acct.TodayPnL = unreal + acct.RealizedPnL
+	if baseEquity > 0 {
+		acct.TodayPnLPct = (acct.TodayPnL / baseEquity) * 100.0
+	}
+	if acct.Equity > acct.PeakEquity {
+		acct.PeakEquity = acct.Equity
+	}
+	if acct.PeakEquity > 0 && acct.Equity < acct.PeakEquity {
+		acct.DrawdownPct = (acct.PeakEquity - acct.Equity) / acct.PeakEquity * 100.0
+	} else {
+		acct.DrawdownPct = 0
+	}
+	acct.UpdatedAt = time.Now().UTC().Unix()
+
+	_ = r.store.Update(func(st *store.PersistedState) {
+		if st.LiveSyncAccounts == nil {
+			st.LiveSyncAccounts = make(map[string]types.AccountSnapshot)
+		}
+		if st.LiveSyncPositions == nil {
+			st.LiveSyncPositions = make(map[string]map[string]types.Position)
+		}
+		st.LiveSyncAccounts[brokerID] = acct
+		st.LiveSyncPositions[brokerID] = updatedMap
+	})
+	return acct, positions, true
+}
+
 // initLiveSyncAccount initializes or updates an isolated real-account ledger for zero-plugin live_sync mode.
 func (r *Registry) initLiveSyncAccount(brokerID, brokerLabel, currency string, initialCash float64, holdings []LiveSyncHoldingInput) types.AccountSnapshot {
 	if initialCash <= 0 {
@@ -905,9 +1264,9 @@ func (r *Registry) initLiveSyncAccount(brokerID, brokerLabel, currency string, i
 	}
 	now := time.Now().UTC().Unix()
 	posMap := make(map[string]types.Position, len(holdings))
-	mv := 0.0
+	var syms []string
 	for _, h := range holdings {
-		sym := strings.TrimSpace(h.Symbol)
+		sym := NormalizeHoldingSymbol(h.Symbol)
 		if sym == "" || h.Quantity <= 0 {
 			continue
 		}
@@ -917,7 +1276,6 @@ func (r *Registry) initLiveSyncAccount(brokerID, brokerLabel, currency string, i
 		}
 		mkt := market.ClassifySymbol(sym)
 		val := h.Quantity * cost
-		mv += val
 		posMap[strings.ToLower(sym)] = types.Position{
 			BrokerID:     brokerID,
 			Symbol:       sym,
@@ -930,19 +1288,62 @@ func (r *Registry) initLiveSyncAccount(brokerID, brokerLabel, currency string, i
 			OpenedAt:     now - 86400,
 			LastBuyDay:   "",
 		}
+		syms = append(syms, sym)
 	}
+
+	// Best-effort live price enrichment so P&L shows up right away
+	livePrices := make(map[string]float64)
+	if len(syms) > 0 && r.router != nil {
+		qctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		for _, q := range r.router.GetBatchQuotes(qctx, syms) {
+			if q.Price > 0 {
+				livePrices[strings.ToLower(q.Symbol)] = q.Price
+			}
+		}
+		cancel()
+	}
+
+	mv := 0.0
+	costBasis := 0.0
+	unreal := 0.0
+	for k, p := range posMap {
+		if px, ok := livePrices[k]; ok && px > 0 {
+			p.CurrentPrice = px
+		}
+		p.MarketValue = p.Quantity * p.CurrentPrice
+		p.UnrealizedPnL = (p.CurrentPrice - p.AvgCost) * p.Quantity
+		if p.AvgCost > 0 {
+			p.UnrealizedPct = (p.CurrentPrice - p.AvgCost) / p.AvgCost * 100.0
+		}
+		posMap[k] = p
+		mv += p.MarketValue
+		costBasis += p.Quantity * p.AvgCost
+		unreal += p.UnrealizedPnL
+	}
+
 	equity := initialCash + mv
+	baseCostEquity := initialCash + costBasis
+	if baseCostEquity <= 0 {
+		baseCostEquity = equity
+	}
+	todayPct := 0.0
+	if baseCostEquity > 0 {
+		todayPct = (unreal / baseCostEquity) * 100.0
+	}
 	acct := types.AccountSnapshot{
 		BrokerID:      brokerID,
-		BrokerName:    brokerLabel + " [免客户端实盘同步]",
+		BrokerName:    brokerLabel + " [手机跟单实仓]",
 		Mode:          "live_sync",
 		Currency:      currency,
-		InitialEquity: equity,
+		InitialEquity: baseCostEquity,
 		Cash:          initialCash,
 		MarketValue:   mv,
 		Equity:        equity,
 		PeakEquity:    equity,
 		BuyingPower:   initialCash,
+		UnrealizedPnL: unreal,
+		TodayPnL:      unreal,
+		TodayPnLPct:   todayPct,
 		UpdatedAt:     now,
 	}
 	_ = r.store.Update(func(st *store.PersistedState) {

@@ -1,20 +1,28 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { api } from '../lib/api';
+import {
+  formatBotSignal,
+  formatBotStatus,
+  formatBrokerShortName,
+  formatMoney,
+  formatPrice,
+  formatSymbolName,
+} from '../lib/plainText';
 import type {
   AccountSnapshot,
   BotInstance,
   BrokerProfile,
   EquityPoint,
-  MarketFrequencyProfile,
   Position,
   Quote,
   RiskConfig,
-  StrategyMeta,
+  SearchResult,
   WatchlistItem,
 } from '../types/quant';
 import { EquityChart } from './EquityChart';
-import { SmartAutopilotWizard } from './SmartAutopilotWizard';
 
 interface Props {
+  activeBrokerId: string;
   account: AccountSnapshot;
   positions: Position[];
   equityHistory: EquityPoint[];
@@ -22,21 +30,26 @@ interface Props {
   quotes: Quote[];
   watchlist: WatchlistItem[];
   brokers: BrokerProfile[];
-  strategies: StrategyMeta[];
-  marketPresets: MarketFrequencyProfile[];
   risk: RiskConfig;
   theme: 'light' | 'dark';
   uiMode: 'beginner' | 'pro';
+  onSwitchAccount: (brokerId: string) => Promise<void>;
+  onHoldingsSynced: (
+    brokerId: string,
+    acct: AccountSnapshot,
+    positions: Position[],
+    brokers: BrokerProfile[],
+    watchlist: WatchlistItem[]
+  ) => void;
   onOpenSymbol: (symbol: string) => void;
   onBotAction: (id: string, action: 'start' | 'pause' | 'run_once') => Promise<void>;
   onDeleteBot: (id: string) => Promise<void>;
-  onQuickCreateBot: (payload: Record<string, unknown>) => Promise<void>;
-  onAutopilotLaunched: (bots: BotInstance[], risk: RiskConfig, account: AccountSnapshot, msg: string) => void;
   onNotify: (msg: string) => void;
   onJumpTab: (tab: string) => void;
 }
 
 export const CommandCenter: React.FC<Props> = ({
+  activeBrokerId,
   account,
   positions,
   equityHistory,
@@ -44,336 +57,635 @@ export const CommandCenter: React.FC<Props> = ({
   quotes,
   watchlist,
   brokers,
-  strategies,
-  marketPresets,
-  risk,
   theme,
   uiMode,
+  onSwitchAccount,
+  onHoldingsSynced,
   onOpenSymbol,
   onBotAction,
   onDeleteBot,
-  onQuickCreateBot,
-  onAutopilotLaunched,
   onNotify,
   onJumpTab,
 }) => {
-  const [quickSym, setQuickSym] = useState('sh600519');
-  const [quickStrat, setQuickStrat] = useState('symbol_apex_fusion');
-  const [quickBroker, setQuickBroker] = useState('paper');
-  const [quickCash, setQuickCash] = useState(300000);
-  const [creating, setCreating] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [switchingBroker, setSwitchingBroker] = useState(false);
 
-  const runningBots = bots.filter((b) => b.status === 'running').length;
-  const pnlClass = account.todayPnl >= 0 ? 'pos' : 'neg';
+  // Quick zero-client real holding entry form (no PC broker software required!)
+  const [symQuery, setSymQuery] = useState('');
+  const [symSelected, setSymSelected] = useState('');
+  const [searchHits, setSearchHits] = useState<SearchResult[]>([]);
+  const [qtyInput, setQtyInput] = useState('1000');
+  const [costInput, setCostInput] = useState('');
+  const [cashInput, setCashInput] = useState('');
+  const [savingHolding, setSavingHolding] = useState(false);
 
-  const handleQuickDeploy = async () => {
-    setCreating(true);
+  useEffect(() => {
+    const q = symQuery.trim();
+    if (!q || q === symSelected) {
+      setSearchHits([]);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      api
+        .searchSymbols(q)
+        .then((res) => setSearchHits((res.results || []).slice(0, 6)))
+        .catch(() => setSearchHits([]));
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [symQuery, symSelected]);
+
+  const quoteMap = new Map(quotes.map((q) => [q.symbol.toLowerCase(), q]));
+
+  // Find connected real accounts for 1-click switcher
+  const realBrokers = brokers.filter(
+    (b) => b.id !== 'paper' && (b.mode === 'live_sync' || (b.connected && b.mode !== 'paper'))
+  );
+  const isRealMode = activeBrokerId !== 'paper';
+  const curCurrency = account.currency || 'CNY';
+
+  // Compute live enriched holdings so every single stock ALWAYS shows live price & exact profit/loss
+  const enrichedPositions = positions.map((p) => {
+    const q = quoteMap.get(p.symbol.toLowerCase());
+    const livePx = q && q.price > 0 ? q.price : p.currentPrice > 0 ? p.currentPrice : p.avgCost;
+    const cost = p.avgCost > 0 ? p.avgCost : livePx;
+    const marketVal = p.quantity * livePx;
+    const pnl = (livePx - cost) * p.quantity;
+    const pnlPct = cost > 0 ? ((livePx - cost) / cost) * 100 : 0;
+    const name = formatSymbolName(p.symbol, watchlist, q?.displayName);
+    return {
+      ...p,
+      displayName: name,
+      livePrice: livePx,
+      dayChangePct: q?.changePct ?? null,
+      liveMarketValue: marketVal,
+      livePnl: pnl,
+      livePnlPct: pnlPct,
+    };
+  });
+
+  const liveTotalMV = enrichedPositions.reduce((sum, p) => sum + p.liveMarketValue, 0);
+  const liveTotalUnreal = enrichedPositions.reduce((sum, p) => sum + p.livePnl, 0);
+  const displayEquity = account.cash + liveTotalMV;
+  const totalPnl = liveTotalUnreal + (account.realizedPnl || 0);
+  const baseCost =
+    account.cash + enrichedPositions.reduce((sum, p) => sum + p.quantity * (p.avgCost || p.livePrice), 0);
+  const totalPnlPct = baseCost > 0 ? (totalPnl / baseCost) * 100 : account.todayPnlPct || 0;
+  const pnlClass = totalPnl >= 0 ? 'pos' : 'neg';
+
+  const handleSelectAccount = async (bid: string) => {
+    if (bid === activeBrokerId) return;
+    setSwitchingBroker(true);
     try {
-      await onQuickCreateBot({
-        symbol: quickSym,
-        strategyId: quickStrat,
-        brokerId: quickBroker,
-        allocatedCash: quickCash,
-        riskLevel: 88,
-        autoStart: true,
-      });
+      await onSwitchAccount(bid);
     } finally {
-      setCreating(false);
+      setSwitchingBroker(false);
     }
   };
 
+  const handleSaveRealHolding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetBroker = isRealMode ? activeBrokerId : 'ths';
+    const rawSym = (symSelected || symQuery).trim();
+    const qty = Number(qtyInput);
+    const cost = Number(costInput);
+    const hasCashEdit = cashInput.trim() !== '' && Number(cashInput) >= 0;
+
+    if (!rawSym && !hasCashEdit) {
+      onNotify('请输入股票代码/名称，或者填写可用资金');
+      return;
+    }
+    if (rawSym && (!Number.isFinite(qty) || qty <= 0)) {
+      onNotify('请填写正确的持股数量（例如 100、500、1000）');
+      return;
+    }
+
+    setSavingHolding(true);
+    try {
+      const res = await api.syncLiveHoldings({
+        brokerId: targetBroker,
+        updateCash: hasCashEdit,
+        cash: hasCashEdit ? Number(cashInput) : undefined,
+        replaceAll: false,
+        holdings: rawSym ? [{ symbol: rawSym, quantity: qty, avgCost: cost > 0 ? cost : 0 }] : [],
+      });
+      onHoldingsSynced(targetBroker, res.account, res.positions, res.brokers, res.watchlist);
+      setSymQuery('');
+      setSymSelected('');
+      setCostInput('');
+      setCashInput('');
+      setShowAddForm(false);
+      onNotify('已保存！现在就能在首页实时看到这只股票的最新价和盈亏啦');
+    } catch (err: unknown) {
+      onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSavingHolding(false);
+    }
+  };
+
+  const handleRemoveRealHolding = async (sym: string, name: string) => {
+    if (!isRealMode) {
+      onOpenSymbol(sym);
+      return;
+    }
+    try {
+      const res = await api.syncLiveHoldings({
+        brokerId: activeBrokerId,
+        replaceAll: false,
+        holdings: [{ symbol: sym, quantity: 0, avgCost: 0 }],
+      });
+      onHoldingsSynced(activeBrokerId, res.account, res.positions, res.brokers, res.watchlist);
+      onNotify(`已从实仓记录中移除 ${name}`);
+    } catch (err: unknown) {
+      onNotify(`移除失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const runningBots = bots.filter((b) => b.status === 'running').length;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Top 4 Institutional KPI Cards */}
+      {/* Clean Account Switcher Bar */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 600 }}>当前查看账户：</span>
+          <div className="qp-seg">
+            <button
+              type="button"
+              id="btn-acct-paper"
+              className={`qp-seg-btn ${activeBrokerId === 'paper' ? 'active' : ''}`}
+              disabled={switchingBroker}
+              onClick={() => handleSelectAccount('paper')}
+            >
+              免费模拟盘
+            </button>
+            {realBrokers.map((rb) => (
+              <button
+                key={rb.id}
+                type="button"
+                id={`btn-acct-${rb.id}`}
+                className={`qp-seg-btn ${activeBrokerId === rb.id ? 'active' : ''}`}
+                disabled={switchingBroker}
+                onClick={() => handleSelectAccount(rb.id)}
+              >
+                {rb.meta?.brokerLabel ? `${rb.meta.brokerLabel}实仓` : formatBrokerShortName(rb.id, brokers)}
+              </button>
+            ))}
+          </div>
+          {realBrokers.length === 0 && (
+            <button
+              type="button"
+              className="qp-btn qp-btn-sm"
+              onClick={() => setShowAddForm(true)}
+            >
+              + 录入我的真实持仓（免装券商软件）
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            id="btn-open-record-holding"
+            className="qp-btn qp-btn-sm"
+            onClick={() => setShowAddForm((v) => !v)}
+          >
+            {showAddForm ? '收起录入' : '+ 录入/改我的真实持仓'}
+          </button>
+          <button
+            type="button"
+            className="qp-btn qp-btn-sm qp-btn-primary"
+            onClick={() => onJumpTab('autopilot')}
+          >
+            开启自动赚钱 →
+          </button>
+        </div>
+      </div>
+
+      {/* Top 4 Crystal-Clear Asset Numbers */}
       <div className="qp-grid-4">
         <div className="qp-card">
           <div className="qp-kpi-label">
-            <span>总资产净值 ({account.currency})</span>
-            <span className="qp-tag blue">{account.mode === 'paper' ? '仿真托管' : '实盘直连'}</span>
-          </div>
-          <div className="qp-kpi-val num">
-            {account.equity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </div>
-          <div className="qp-kpi-foot num">
-            <span>可用资金 {account.cash.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
-            <span>·</span>
-            <span>持仓 {positions.length} 笔</span>
-          </div>
-        </div>
-
-        <div className="qp-card">
-          <div className="qp-kpi-label">
-            <span>累计 / 当日净盈亏</span>
-            <span className={`qp-tag ${account.todayPnl >= 0 ? 'green' : 'red'}`}>
-              {account.todayPnlPct >= 0 ? '+' : ''}{account.todayPnlPct.toFixed(2)}%
+            <span>总资产</span>
+            <span className={`qp-tag ${isRealMode ? 'green' : 'blue'}`}>
+              {isRealMode ? '我的实仓' : '免费模拟盘'}
             </span>
           </div>
-          <div className={`qp-kpi-val num ${pnlClass}`}>
-            {account.todayPnl >= 0 ? '+' : ''}
-            {account.todayPnl.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </div>
-          <div className="qp-kpi-foot num">
-            <span>已实现 {account.realizedPnl >= 0 ? '+' : ''}{account.realizedPnl.toFixed(2)}</span>
-            <span>·</span>
-            <span>浮动 {account.unrealizedPnl >= 0 ? '+' : ''}{account.unrealizedPnl.toFixed(2)}</span>
-          </div>
-        </div>
-
-        <div className="qp-card">
-          <div className="qp-kpi-label">
-            <span>全托管机器人集群</span>
-            <span className={`qp-tag ${runningBots > 0 ? 'green' : ''}`}>{runningBots} 运行中</span>
-          </div>
-          <div className="qp-kpi-val num">
-            {runningBots} <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-muted)' }}>/ {bots.length}</span>
-          </div>
+          <div className="qp-kpi-val num">{formatMoney(displayEquity, curCurrency)}</div>
           <div className="qp-kpi-foot">
-            <span>已按多批次真数据最优频率自动调度</span>
+            <span>{isRealMode ? formatBrokerShortName(activeBrokerId, brokers) : '零风险练手，随时可切真钱实仓'}</span>
           </div>
         </div>
 
         <div className="qp-card">
           <div className="qp-kpi-label">
-            <span>硬风控守护水位</span>
-            <span className={`qp-tag ${risk.killSwitchActive ? 'red' : 'green'}`}>
-              {risk.killSwitchActive ? '熔断已激活' : '守护正常'}
+            <span>一共赚/亏了多少钱</span>
+            <span className={`qp-tag ${totalPnl >= 0 ? 'green' : 'red'}`}>
+              {totalPnlPct >= 0 ? '+' : ''}{totalPnlPct.toFixed(2)}%
             </span>
           </div>
-          <div className="qp-kpi-val num">
-            -{account.drawdownPct.toFixed(2)}%
+          <div
+            className={`qp-kpi-val num ${pnlClass}`}
+            style={{ color: totalPnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}
+          >
+            {formatMoney(totalPnl, curCurrency, true)}
           </div>
           <div className="qp-kpi-foot num">
-            <span>回撤红线 -{risk.maxDrawdownPct}%</span>
-            <span>·</span>
-            <span>日亏熔断 -{risk.maxDailyLossPct}%</span>
+            <span>当前持仓浮盈 {formatMoney(liveTotalUnreal, curCurrency, true)}</span>
           </div>
         </div>
-      </div>
 
-      {/* Zero-Friction Beginner 3-Step Smart Autopilot Wizard */}
-      <SmartAutopilotWizard
-        watchlist={watchlist}
-        brokers={brokers}
-        killSwitchActive={risk.killSwitchActive}
-        onLaunched={onAutopilotLaunched}
-        onNotify={onNotify}
-        onOpenSymbol={onOpenSymbol}
-        onOpenConnectWizard={() => onJumpTab('brokers')}
-      />
-
-      {/* Main Split: Equity Curve + (Pro mode only) Manual Quick Deploy */}
-      <div style={{ display: 'grid', gridTemplateColumns: uiMode === 'pro' ? '1.65fr 1fr' : '1fr', gap: 14 }}>
         <div className="qp-card">
-          <div className="qp-card-header">
-            <div>
-              <h2 className="qp-card-title">账户实时净值与水下回撤曲线</h2>
-              <div className="qp-card-sub">本地零延迟撮合与实盘同步 · 严格复式记账校验</div>
-            </div>
-            <button className="qp-btn qp-btn-sm" onClick={() => onJumpTab('strategies')}>
-              进入逐品种真数据体检总表 →
-            </button>
+          <div className="qp-kpi-label">
+            <span>手里股票值多少钱</span>
+            <span className="qp-tag">{enrichedPositions.length} 只持仓</span>
           </div>
-          <EquityChart points={equityHistory} height={240} theme={theme} showBenchmark />
+          <div className="qp-kpi-val num">{formatMoney(liveTotalMV, curCurrency)}</div>
+          <div className="qp-kpi-foot">
+            <span>行情价格每 3 秒自动刷新</span>
+          </div>
         </div>
 
-        {uiMode === 'pro' && (
-          <div className="qp-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-            <div>
-              <div className="qp-card-header">
-                <div>
-                  <h2 className="qp-card-title">专业手动部署托管实例</h2>
-                  <div className="qp-card-sub">自定义指定单一标的、策略与资金</div>
-                </div>
-                <span className="qp-tag amber">默认进取最高收益 · 牛熊全周期</span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>交易标的</label>
-                  <select className="qp-select" value={quickSym} onChange={(e) => setQuickSym(e.target.value)}>
-                    {watchlist.map((w) => (
-                      <option key={w.symbol} value={w.symbol}>{w.name} ({w.symbol})</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>核心策略</label>
-                  <select className="qp-select" value={quickStrat} onChange={(e) => setQuickStrat(e.target.value)}>
-                    {strategies.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        [{s.riskLabel}] {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="qp-grid-2">
-                  <div>
-                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>交易通道</label>
-                    <select className="qp-select" value={quickBroker} onChange={(e) => setQuickBroker(e.target.value)}>
-                      <option value="paper">高仿真模拟托管</option>
-                      <option value="tencent">腾讯自选股 (免翻墙)</option>
-                      <option value="ths">同花顺 / QMT (免翻墙)</option>
-                      <option value="mt5">MetaTrader 5</option>
-                      <option value="mt4">MetaTrader 4</option>
-                      <option value="binance">币安 Binance</option>
-                      <option value="okx">欧易 OKX</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>分配托管资金</label>
-                    <input
-                      type="number"
-                      className="qp-input num"
-                      value={quickCash}
-                      min={1000}
-                      step={10000}
-                      onChange={(e) => setQuickCash(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <button
-              className="qp-btn qp-btn-primary"
-              style={{ width: '100%', marginTop: 14, height: 38 }}
-              disabled={creating || risk.killSwitchActive}
-              onClick={handleQuickDeploy}
-            >
-              {creating ? '正在初始化托管引擎...' : '立即启动全托管机器人'}
-            </button>
+        <div className="qp-card">
+          <div className="qp-kpi-label">
+            <span>账上还能买多少（可用资金）</span>
           </div>
-        )}
+          <div className="qp-kpi-val num">{formatMoney(account.cash, curCurrency)}</div>
+          <div className="qp-kpi-foot">
+            <span>正在自动盯盘：{runningBots} 个策略</span>
+          </div>
+        </div>
       </div>
 
-      {/* Active Autonomous Bots */}
-      <div className="qp-card">
+      {/* Inline Zero-Client Real Holding Entry Drawer */}
+      {showAddForm && (
+        <form
+          onSubmit={handleSaveRealHolding}
+          className="qp-card"
+          style={{ borderColor: 'var(--accent)', background: 'var(--bg-surface)', padding: '16px 18px' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+            <div>
+              <strong style={{ fontSize: 14.5 }}>录入我手里的真实股票（不用装任何券商电脑软件）</strong>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                不管是国投证券还是其他手机 App，填上股票名称、持股数和成本价，软件立刻自动联网算每只股票赚了多少钱！
+              </div>
+            </div>
+            <button type="button" className="qp-btn qp-btn-sm" onClick={() => setShowAddForm(false)}>
+              取消
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 0.8fr 0.85fr 1fr auto', gap: 8, alignItems: 'start' }}>
+            <div style={{ position: 'relative' }}>
+              <input
+                className="qp-input"
+                value={symQuery}
+                onChange={(e) => {
+                  setSymQuery(e.target.value);
+                  setSymSelected('');
+                }}
+                placeholder="搜股票名或代码（如 茅台 / 510300）"
+              />
+              {searchHits.length > 0 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 38,
+                    left: 0,
+                    right: 0,
+                    zIndex: 30,
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-strong)',
+                    borderRadius: 9,
+                    boxShadow: 'var(--shadow-md)',
+                    maxHeight: 210,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {searchHits.map((r) => (
+                    <div
+                      key={r.symbol}
+                      onClick={() => {
+                        setSymSelected(r.symbol);
+                        setSymQuery(`${r.name} (${r.symbol})`);
+                        setSearchHits([]);
+                      }}
+                      style={{
+                        padding: '8px 10px',
+                        cursor: 'pointer',
+                        borderBottom: '1px solid var(--border-hairline)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <strong>{r.name}</strong>
+                      <span className="mono" style={{ color: 'var(--text-muted)' }}>{r.symbol}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <input
+              className="qp-input num"
+              type="number"
+              value={qtyInput}
+              onChange={(e) => setQtyInput(e.target.value)}
+              placeholder="持有股数（如 1000）"
+            />
+            <input
+              className="qp-input num"
+              type="number"
+              step="0.001"
+              value={costInput}
+              onChange={(e) => setCostInput(e.target.value)}
+              placeholder="买入成本价（元）"
+            />
+            <input
+              className="qp-input num"
+              type="number"
+              value={cashInput}
+              onChange={(e) => setCashInput(e.target.value)}
+              placeholder="账上可用资金（选填）"
+            />
+            <button
+              type="submit"
+              id="btn-save-real-holding"
+              className="qp-btn qp-btn-primary"
+              disabled={savingHolding}
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {savingHolding ? '计算中...' : '保存并算盈亏'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* MAIN HERO CARD: What Stocks I Hold, Exact Price, and Profit/Loss */}
+      <div className="qp-card" id="card-my-holdings">
         <div className="qp-card-header">
           <div>
-            <h2 className="qp-card-title">正在运行的全托管策略实例</h2>
-            <div className="qp-card-sub">内置 T+1 防误卖、防乌龙指、最大回撤熔断及可选 AI 协同决策</div>
+            <h2 className="qp-card-title" style={{ fontSize: 16.5 }}>我现在持有的股票与盈亏</h2>
+            <div className="qp-card-sub">
+              清楚列出每只股票的持股数量、买入成本、现在最新价，以及到底赚了还是亏了多少钱
+            </div>
           </div>
-          <span className="qp-tag">{marketPresets.length} 大市场频率已自动校准</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="qp-btn qp-btn-sm"
+              onClick={() => onJumpTab('terminal')}
+            >
+              去手动买/卖股票 →
+            </button>
+          </div>
         </div>
 
-        {bots.length === 0 ? (
-          <div style={{ padding: '22px 0', textAlign: 'center', color: 'var(--text-muted)' }}>
-            暂无托管机器人。可在上方「一键启动全托管交易」或进入「策略矩阵」回测后一键部署。
+        {enrichedPositions.length === 0 ? (
+          <div
+            style={{
+              padding: '32px 16px',
+              textAlign: 'center',
+              background: 'var(--bg-canvas)',
+              borderRadius: 12,
+              border: '1px dashed var(--border-strong)',
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 650, color: 'var(--text-primary)', marginBottom: 6 }}>
+              目前还没有持仓股票
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16 }}>
+              你可以把手机券商 App（如国投证券）里现在拿着的股票记进来实时盯盈亏，也可以先用免费模拟盘让软件帮你自动买卖
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="qp-btn qp-btn-primary"
+                onClick={() => setShowAddForm(true)}
+              >
+                + 录入我手里持有的股票（不用下券商软件）
+              </button>
+              <button
+                type="button"
+                className="qp-btn"
+                onClick={() => onJumpTab('autopilot')}
+              >
+                去开启自动赚钱（模拟盘免费试）
+              </button>
+            </div>
           </div>
         ) : (
           <div className="qp-table-wrap">
             <table className="qp-table">
               <thead>
                 <tr>
-                  <th>实例名称</th>
-                  <th>标的 / 通道</th>
-                  <th>市场定制频率</th>
-                  <th>状态</th>
-                  <th>最新信号与决策依据</th>
-                  <th className="qp-right">巡检 / 成交</th>
+                  <th>股票 / 品种</th>
+                  <th className="qp-right">持有数量</th>
+                  <th className="qp-right">买入成本价</th>
+                  <th className="qp-right">现在最新价</th>
+                  <th className="qp-right">最新市值</th>
+                  <th className="qp-right">这只股票赚/亏多少</th>
                   <th className="qp-right">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {bots.map((b) => (
-                  <tr key={b.id}>
-                    <td style={{ fontWeight: 600 }}>{b.name}</td>
-                    <td>
-                      <button
-                        className="qp-btn qp-btn-sm"
-                        style={{ padding: '0 8px' }}
-                        onClick={() => onOpenSymbol(b.symbol)}
-                      >
-                        <span className="mono">{b.symbol}</span> · {b.brokerId.toUpperCase()}
-                      </button>
-                    </td>
-                    <td>
-                      <span className="qp-tag blue mono">
-                        {b.interval} / 每{b.pollIntervalSec || 10}s
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`qp-tag ${b.status === 'running' ? 'green' : b.status === 'halted' ? 'red' : 'amber'}`}>
-                        {b.status === 'running' ? '托管运行中' : b.status === 'halted' ? '风控挂起' : '已暂停'}
-                      </span>
-                    </td>
-                    <td style={{ maxWidth: 340 }}>
-                      <div style={{ fontWeight: 600, fontSize: 12 }}>
-                        {b.lastSignal} {b.lastPrice > 0 ? <span className="mono">@ {b.lastPrice.toFixed(2)}</span> : null}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {b.lastError || b.lastReason}
-                      </div>
-                    </td>
-                    <td className="qp-right mono">
-                      {b.cyclesRun} / {b.tradesExecuted}
-                    </td>
-                    <td className="qp-right">
-                      <div style={{ display: 'inline-flex', gap: 6 }}>
-                        <button className="qp-btn qp-btn-sm" onClick={() => onBotAction(b.id, 'run_once')}>立即巡检</button>
-                        {b.status === 'running' ? (
-                          <button className="qp-btn qp-btn-sm" onClick={() => onBotAction(b.id, 'pause')}>暂停</button>
-                        ) : (
-                          <button className="qp-btn qp-btn-sm qp-btn-primary" onClick={() => onBotAction(b.id, 'start')}>启动</button>
+                {enrichedPositions.map((p) => {
+                  const isUp = p.livePnl >= 0;
+                  const dayUp = (p.dayChangePct ?? 0) >= 0;
+                  return (
+                    <tr key={`${p.brokerId}-${p.symbol}`}>
+                      <td>
+                        <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--text-primary)' }}>
+                          {p.displayName}
+                        </div>
+                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          {p.symbol}
+                        </div>
+                      </td>
+                      <td className="qp-right mono">
+                        <div style={{ fontWeight: 650 }}>{p.quantity.toLocaleString()}</div>
+                        {p.market === 'CN_STOCK' && p.availableQty < p.quantity && (
+                          <div style={{ fontSize: 11, color: 'var(--amber)' }}>
+                            今日可卖 {p.availableQty}
+                          </div>
                         )}
-                        <button className="qp-btn qp-btn-sm qp-btn-danger" onClick={() => onDeleteBot(b.id)}>移除</button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="qp-right mono">{formatPrice(p.avgCost)}</td>
+                      <td className="qp-right mono">
+                        <div style={{ fontWeight: 700, fontSize: 13.5 }}>{formatPrice(p.livePrice)}</div>
+                        {p.dayChangePct !== null && (
+                          <div className={dayUp ? 'pos' : 'neg'} style={{ fontSize: 11.5 }}>
+                            今日 {dayUp ? '+' : ''}{p.dayChangePct.toFixed(2)}%
+                          </div>
+                        )}
+                      </td>
+                      <td className="qp-right mono" style={{ fontWeight: 600 }}>
+                        {formatMoney(p.liveMarketValue, curCurrency)}
+                      </td>
+                      <td className="qp-right mono">
+                        <div className={isUp ? 'pos' : 'neg'} style={{ fontWeight: 750, fontSize: 14 }}>
+                          {formatMoney(p.livePnl, curCurrency, true)}
+                        </div>
+                        <div className={isUp ? 'pos' : 'neg'} style={{ fontSize: 11.5 }}>
+                          {isUp ? '+' : ''}{p.livePnlPct.toFixed(2)}%
+                        </div>
+                      </td>
+                      <td className="qp-right">
+                        <div style={{ display: 'inline-flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="qp-btn qp-btn-sm"
+                            onClick={() => onOpenSymbol(p.symbol)}
+                          >
+                            看走势 / 买卖
+                          </button>
+                          {isRealMode && (
+                            <button
+                              type="button"
+                              className="qp-btn qp-btn-sm"
+                              onClick={() => handleRemoveRealHolding(p.symbol, p.displayName)}
+                              title="从实仓同步列表删除这条持仓"
+                            >
+                              删除
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
 
-      {/* Live Multi-Market Watchlist Grid */}
+      {/* Compact Active Auto-Trading Strategies List (Plain Chinese Only!) */}
       <div className="qp-card">
         <div className="qp-card-header">
           <div>
-            <h2 className="qp-card-title">全球多市场实时行情看板</h2>
-            <div className="qp-card-sub">A股/港股/美股通过腾讯自选股与同花顺免翻墙直连 · 外汇/黄金与币安/OKX 毫秒同步</div>
+            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>正在自动帮我盯盘的策略 ({bots.length})</h2>
+            <div className="qp-card-sub">全自动按行情买卖，触发风控自动保护，随时可以点暂停</div>
           </div>
-          <button className="qp-btn qp-btn-sm" onClick={() => onJumpTab('terminal')}>打开实盘终端 →</button>
+          <button type="button" className="qp-btn qp-btn-sm" onClick={() => onJumpTab('autopilot')}>
+            + 添加自动交易策略
+          </button>
         </div>
-        <div className="qp-grid-4">
-          {quotes.map((q) => {
-            const up = q.changePct >= 0;
-            return (
-              <div
-                key={q.symbol}
-                onClick={() => onOpenSymbol(q.symbol)}
-                style={{
-                  border: '1px solid var(--border-hairline)',
-                  borderRadius: 10,
-                  padding: '11px 13px',
-                  cursor: 'pointer',
-                  background: 'var(--bg-canvas)',
-                  transition: 'border-color 0.12s ease',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <span style={{ fontWeight: 650, fontSize: 13 }}>{q.displayName || q.symbol}</span>
-                  <span className={`qp-tag ${q.directChina ? 'green' : ''}`} style={{ fontSize: 10.5 }}>
-                    {q.directChina ? '免翻墙' : q.source.toUpperCase()}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                  <span className="mono" style={{ fontSize: 16, fontWeight: 700 }}>
-                    {q.price < 10 ? q.price.toFixed(4) : q.price.toFixed(2)}
-                  </span>
-                  <span className={`mono ${up ? 'pos' : 'neg'}`} style={{ fontWeight: 650, fontSize: 12.5 }}>
-                    {up ? '+' : ''}{q.changePct.toFixed(2)}%
-                  </span>
-                </div>
-                <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
-                  {q.symbol} · {q.source} · {q.latencyMs > 0 ? `${q.latencyMs}ms` : '缓存'}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+
+        {bots.length === 0 ? (
+          <div style={{ padding: '16px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+            还没有开启自动交易。点击右上角「开启自动赚钱」，选几只喜欢的股票点一下就能自动运行。
+          </div>
+        ) : (
+          <div className="qp-table-wrap">
+            <table className="qp-table">
+              <thead>
+                <tr>
+                  <th>盯盘股票</th>
+                  <th>使用账户</th>
+                  <th>运行状态</th>
+                  <th>最新提示</th>
+                  <th className="qp-right">已成交次数</th>
+                  <th className="qp-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bots.map((b) => {
+                  const st = formatBotStatus(b.status);
+                  const symLabel = formatSymbolName(b.symbol, watchlist, b.displayName);
+                  return (
+                    <tr key={b.id}>
+                      <td>
+                        <button
+                          type="button"
+                          className="qp-btn qp-btn-sm"
+                          style={{ padding: '0 8px' }}
+                          onClick={() => onOpenSymbol(b.symbol)}
+                        >
+                          <strong>{symLabel}</strong>
+                          <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>{b.symbol}</span>
+                        </button>
+                      </td>
+                      <td style={{ fontSize: 12.5 }}>{formatBrokerShortName(b.brokerId, brokers)}</td>
+                      <td>
+                        <span className={`qp-tag ${st.tone}`}>{st.label}</span>
+                      </td>
+                      <td style={{ maxWidth: 320 }}>
+                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>
+                          {formatBotSignal(b.lastSignal)}
+                          {b.lastPrice > 0 ? (
+                            <span className="mono" style={{ color: 'var(--text-muted)', marginLeft: 6 }}>
+                              参考价 {formatPrice(b.lastPrice)}
+                            </span>
+                          ) : null}
+                        </div>
+                        {(b.lastError || b.lastReason) && (
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              color: b.lastError ? '#dc2626' : 'var(--text-muted)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {b.lastError || b.lastReason}
+                          </div>
+                        )}
+                      </td>
+                      <td className="qp-right mono">{b.tradesExecuted} 笔</td>
+                      <td className="qp-right">
+                        <div style={{ display: 'inline-flex', gap: 6 }}>
+                          {b.status === 'running' ? (
+                            <button type="button" className="qp-btn qp-btn-sm" onClick={() => onBotAction(b.id, 'pause')}>
+                              暂停
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="qp-btn qp-btn-sm qp-btn-primary"
+                              onClick={() => onBotAction(b.id, 'start')}
+                            >
+                              启动
+                            </button>
+                          )}
+                          <button type="button" className="qp-btn qp-btn-sm qp-btn-danger" onClick={() => onDeleteBot(b.id)}>
+                            删除
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
+
+      {/* Pro Mode Only: Equity Curve (kept hidden in Beginner mode so Home stays spotless!) */}
+      {uiMode === 'pro' && (
+        <div className="qp-card">
+          <div className="qp-card-header">
+            <div>
+              <h2 className="qp-card-title">账户资产走势曲线</h2>
+              <div className="qp-card-sub">专业视图：查看历史净值变化与回撤</div>
+            </div>
+            <button type="button" className="qp-btn qp-btn-sm" onClick={() => onJumpTab('strategies')}>
+              打开策略回测实验室 →
+            </button>
+          </div>
+          <EquityChart points={equityHistory} height={220} theme={theme} showBenchmark />
+        </div>
+      )}
     </div>
   );
 };

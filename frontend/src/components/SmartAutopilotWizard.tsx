@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../lib/api';
+import { formatBrokerShortName, formatDataSource, formatInterval } from '../lib/plainText';
 import type {
   AccountSnapshot,
   BotInstance,
@@ -30,83 +31,59 @@ interface MarketBundle {
 const MARKET_BUNDLES: MarketBundle[] = [
   {
     id: 'cn_flagship',
-    label: 'A股最强蓝筹旗舰',
+    label: 'A股核心龙头（推荐）',
     sub: '贵州茅台 · 宁德时代 · 比亚迪',
     symbols: ['sh600519', 'sz300750', 'sz002594'],
-    tag: '默认最强',
+    tag: '最受欢迎',
   },
   {
     id: 'cn_low_cost',
-    label: 'A股低门槛免翻墙',
+    label: 'A股低门槛稳健',
     sub: '沪深300ETF · 中国平安 · 招商银行',
     symbols: ['sh510300', 'sh601318', 'sh600036'],
-    tag: '国内直连',
+    tag: '几百元可买',
   },
   {
     id: 'us_tech',
-    label: '美股科技龙头',
-    sub: 'NVDA · AAPL · TSLA',
+    label: '美股科技巨头',
+    sub: '英伟达 · 苹果 · 特斯拉',
     symbols: ['usNVDA', 'usAAPL', 'usTSLA'],
-    tag: 'T+0 复利',
+    tag: '美股热门',
   },
   {
     id: 'hk_core',
-    label: '港股核心资产',
+    label: '港股互联网龙头',
     sub: '腾讯控股 · 美团 · 阿里巴巴',
     symbols: ['hk00700', 'hk03690', 'hk09988'],
-    tag: '双向抗跌',
+    tag: '港股核心',
   },
   {
     id: 'fx_gold',
-    label: '黄金与主流外汇',
-    sub: '现货黄金 XAUUSD · EURUSD',
+    label: '黄金与外汇',
+    sub: '现货黄金 · 欧元/美元',
     symbols: ['XAUUSD', 'EURUSD'],
-    tag: '息差双吃',
+    tag: '涨跌都能赚',
   },
   {
     id: 'crypto_bi',
-    label: '币圈 7×24 双吃',
-    sub: 'BTC · ETH · SOL',
+    label: '数字货币（全天交易）',
+    sub: '比特币 · 以太坊 · SOL',
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
-    tag: '牛熊通吃',
+    tag: '24小时运行',
   },
 ];
 
 const RISK_PROFILES: {
   id: 'conservative' | 'balanced' | 'aggressive';
-  title: string;
   short: string;
-  ddHint: string;
+  desc: string;
 }[] = [
-  {
-    id: 'aggressive',
-    title: '进取最高收益 · 跨周期牛熊通吃 (默认)',
-    short: '进取最高收益',
-    ddHint: '默认推荐',
-  },
-  {
-    id: 'balanced',
-    title: '均衡稳赢',
-    short: '均衡稳赢',
-    ddHint: '收益回撤比',
-  },
-  {
-    id: 'conservative',
-    title: '稳健保本',
-    short: '稳健保本',
-    ddHint: '回撤优先',
-  },
+  { id: 'aggressive', short: '最高收益（推荐）', desc: '牛市多赚、熊市自动防守' },
+  { id: 'balanced', short: '稳健均衡', desc: '收益与安稳兼顾' },
+  { id: 'conservative', short: '安全保本优先', desc: '宁可少赚，严控亏损' },
 ];
 
 const CAPITAL_CHIPS = [100000, 500000, 1000000];
-
-const REGIME_SHORT: Record<string, string> = {
-  crash: '崩盘',
-  vol_shock: '闪崩',
-  whipsaw: '绞肉',
-  v_reversal: 'V反',
-  bull_impulse: '主升',
-};
 
 export const SmartAutopilotWizard: React.FC<Props> = ({
   watchlist,
@@ -125,7 +102,6 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const [brokerId, setBrokerId] = useState<string>('paper');
   const [busyMode, setBusyMode] = useState<'' | 'preview' | 'launch'>('');
   const [reports, setReports] = useState<MultiBatchReport[]>([]);
-  const [expandedSym, setExpandedSym] = useState<string>('');
   const [launchNotes, setLaunchNotes] = useState<string[]>([]);
   const [statusText, setStatusText] = useState<string>('');
 
@@ -136,16 +112,15 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const handlePreview = async () => {
     setBusyMode('preview');
     setLaunchNotes([]);
-    setStatusText('正在拉取多年真实 K 线（最高 2,400 根），执行 10 批次盲测 + 5 大极端压测...');
+    setStatusText('正在用过去多年的真实历史行情测算收益率和最大亏损，请稍等几秒...');
     try {
       const res = await api.runSymbolMatrix(activeSymbols, riskProfile, 2400);
       setReports(res.reports || []);
-      setStatusText(`已完成 ${res.count} 个品种的 10 批次 + 熊市周期 + 5 大极端行情体检`);
-      onNotify(`体检完成：${res.count} 个品种已完成跨周期寻优`);
+      setStatusText(`测算完成！下方展示这 ${res.count} 个品种过去多年的真实历史模拟成绩`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      setStatusText(`体检提示：${msg}`);
-      onNotify(`体检失败：${msg}`);
+      setStatusText(`提示：${msg}`);
+      onNotify(`历史测算失败：${msg}`);
     } finally {
       setBusyMode('');
     }
@@ -154,7 +129,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const handleLaunch = async () => {
     setBusyMode('launch');
     setLaunchNotes([]);
-    setStatusText('正在自动寻优 → 校验手数/资金 → 配置硬风控 → 启动全托管...');
+    setStatusText('正在自动匹配最佳策略并启动自动盯盘，请稍候...');
     try {
       const res = await api.launchOneClickAutopilot({
         symbols: activeSymbols,
@@ -164,11 +139,12 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
       });
       setReports(res.reports || []);
       setLaunchNotes(res.notes || []);
-      setStatusText(res.summaryMessage);
-      onLaunched(res.bots, res.risk, res.account, res.summaryMessage);
+      const plainSummary = `已成功开启 ${res.createdBots.length} 个自动交易策略！你可以回到「我的持仓」随时查看收益。`;
+      setStatusText(plainSummary);
+      onLaunched(res.bots, res.risk, res.account, plainSummary);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      setStatusText(`启动提示：${msg}`);
+      setStatusText(`提示：${msg}`);
       onNotify(`启动失败：${msg}`);
     } finally {
       setBusyMode('');
@@ -176,411 +152,258 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   };
 
   return (
-    <div className="qp-card" style={{ borderColor: 'var(--accent-border)', background: 'var(--bg-surface)', padding: '18px 20px' }}>
-      <div className="qp-card-header" style={{ marginBottom: 14 }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <h2 className="qp-card-title" style={{ fontSize: 17 }}>一键跨周期全托管智驾</h2>
-            <span className="qp-tag amber">默认进取最高收益</span>
-            <span className="qp-tag green">12专核 · 牛熊通吃</span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="qp-card" style={{ borderColor: 'var(--accent-border)', padding: '20px 22px' }}>
+        <div className="qp-card-header" style={{ marginBottom: 16 }}>
+          <div>
+            <h2 className="qp-card-title" style={{ fontSize: 18 }}>2 步开启自动交易（新手零门槛）</h2>
+            <div className="qp-card-sub" style={{ marginTop: 4 }}>
+              不用懂任何代码和指标：选好想买的股票和预算，点一下「开始自动赚钱」，软件自动帮你低买高卖并设好止损保护。
+            </div>
           </div>
-          <div className="qp-card-sub" style={{ marginTop: 3 }}>
-            选市场，点启动；自动完成 10 批次盲测、熊市低迷反转验证、手数校验与硬风控熔断。
+
+          <div className="qp-seg">
+            <button
+              type="button"
+              className={`qp-seg-btn ${!singleMode ? 'active' : ''}`}
+              onClick={() => setSingleMode(false)}
+            >
+              选推荐组合
+            </button>
+            <button
+              type="button"
+              className={`qp-seg-btn ${singleMode ? 'active' : ''}`}
+              onClick={() => setSingleMode(true)}
+            >
+              自选单只股票
+            </button>
           </div>
         </div>
 
-        <div className="qp-seg">
-          <button
-            type="button"
-            className={`qp-seg-btn ${!singleMode ? 'active' : ''}`}
-            onClick={() => setSingleMode(false)}
-          >
-            组合一键配
-          </button>
-          <button
-            type="button"
-            className={`qp-seg-btn ${singleMode ? 'active' : ''}`}
-            onClick={() => setSingleMode(true)}
-          >
-            单品种精配
-          </button>
+        {/* Step 1: Pick Stocks */}
+        <div style={{ marginBottom: 18 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 10 }}>
+            第 1 步：选你想让软件帮你买卖哪些股票
+          </div>
+          {!singleMode ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+              {MARKET_BUNDLES.map((b) => {
+                const active = bundleId === b.id;
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setBundleId(b.id)}
+                    style={{
+                      textAlign: 'left',
+                      padding: '13px 14px',
+                      borderRadius: 11,
+                      border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                      background: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                      cursor: 'pointer',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 5 }}>
+                      <span style={{ fontWeight: 700, fontSize: 13.5 }}>{b.label}</span>
+                      <span className={`qp-tag ${active ? 'blue' : ''}`} style={{ fontSize: 10.5, whiteSpace: 'nowrap' }}>
+                        {b.tag}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{b.sub}</div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ maxWidth: 420 }}>
+              <select className="qp-select" value={singleSym} onChange={(e) => setSingleSym(e.target.value)}>
+                {watchlist.map((w) => (
+                  <option key={w.symbol} value={w.symbol}>
+                    {w.name} ({w.symbol})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
-      </div>
 
-      {/* Zone 1: Clean Market Bundle Selector */}
-      <div style={{ marginBottom: 14 }}>
-        {!singleMode ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 9 }}>
-            {MARKET_BUNDLES.map((b) => {
-              const active = bundleId === b.id;
-              return (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => setBundleId(b.id)}
-                  style={{
-                    textAlign: 'left',
-                    padding: '11px 13px',
-                    borderRadius: 10,
-                    border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-hairline)'}`,
-                    background: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
-                    cursor: 'pointer',
-                    color: 'var(--text-primary)',
-                    transition: 'all 0.13s ease',
-                  }}
+        {/* Step 2: Style, Budget, Account + Big Launch Button */}
+        <div
+          style={{
+            background: 'var(--bg-canvas)',
+            border: '1px solid var(--border-hairline)',
+            borderRadius: 12,
+            padding: '16px 16px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+          }}
+        >
+          <div style={{ fontSize: 13.5, fontWeight: 700 }}>第 2 步：选收益风格和投入资金</div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5 }}>交易风格</div>
+              <div className="qp-seg">
+                {RISK_PROFILES.map((rp) => (
+                  <button
+                    key={rp.id}
+                    type="button"
+                    className={`qp-seg-btn ${riskProfile === rp.id ? 'active' : ''}`}
+                    onClick={() => setRiskProfile(rp.id)}
+                    title={rp.desc}
+                  >
+                    {rp.short}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5 }}>投入预算（元）</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="number"
+                  className="qp-input num"
+                  style={{ width: 120, height: 34 }}
+                  value={capital}
+                  min={5000}
+                  step={10000}
+                  onChange={(e) => setCapital(Number(e.target.value))}
+                />
+                {CAPITAL_CHIPS.map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    className={`qp-btn qp-btn-sm ${capital === amt ? 'qp-btn-primary' : ''}`}
+                    style={{ height: 32, padding: '0 10px' }}
+                    onClick={() => setCapital(amt)}
+                  >
+                    {amt / 10000}万
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5 }}>用哪个账户交易</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <select
+                  className="qp-select"
+                  style={{ width: 210, height: 34 }}
+                  value={brokerId}
+                  onChange={(e) => setBrokerId(e.target.value)}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
-                    <span style={{ fontWeight: 650, fontSize: 13 }}>{b.label}</span>
-                    <span className={`qp-tag ${active ? 'blue' : b.id === 'cn_flagship' ? 'amber' : ''}`} style={{ fontSize: 10, whiteSpace: 'nowrap' }}>
-                      {b.tag}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                    {b.sub}
-                  </div>
-                </button>
-              );
-            })}
+                  <option value="paper">免费模拟盘（新手推荐）</option>
+                  <option value="ths">{formatBrokerShortName('ths', brokers)}</option>
+                  <option value="tencent">{formatBrokerShortName('tencent', brokers)}</option>
+                  <option value="mt5">{formatBrokerShortName('mt5', brokers)}</option>
+                  <option value="mt4">{formatBrokerShortName('mt4', brokers)}</option>
+                  <option value="binance">{formatBrokerShortName('binance', brokers)}</option>
+                  <option value="okx">{formatBrokerShortName('okx', brokers)}</option>
+                  <option value="alpaca">{formatBrokerShortName('alpaca', brokers)}</option>
+                </select>
+                {onOpenConnectWizard && (
+                  <button
+                    type="button"
+                    className="qp-btn qp-btn-sm"
+                    style={{ height: 34, whiteSpace: 'nowrap' }}
+                    onClick={onOpenConnectWizard}
+                  >
+                    接我的真实账户
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-        ) : (
-          <div style={{ maxWidth: 420 }}>
-            <select className="qp-select" value={singleSym} onChange={(e) => setSingleSym(e.target.value)}>
-              {watchlist.map((w) => (
-                <option key={w.symbol} value={w.symbol}>
-                  {w.name} ({w.symbol}) · {w.directChina ? '免翻墙直连' : w.source.toUpperCase()}
-                </option>
-              ))}
-            </select>
+
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', paddingTop: 4 }}>
+            <button
+              type="button"
+              id="btn-one-click-autopilot"
+              className="qp-btn qp-btn-primary"
+              style={{ height: 42, padding: '0 28px', fontSize: 14.5, fontWeight: 700 }}
+              disabled={busyMode !== '' || killSwitchActive}
+              onClick={handleLaunch}
+            >
+              {busyMode === 'launch' ? '正在启动自动交易...' : '🚀 开始自动赚钱'}
+            </button>
+            <button
+              type="button"
+              className="qp-btn"
+              style={{ height: 42, padding: '0 16px' }}
+              disabled={busyMode !== ''}
+              onClick={handlePreview}
+            >
+              {busyMode === 'preview' ? '正在测算历史成绩...' : '先看看历史回测赚了多少'}
+            </button>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              随时可在「我的持仓」一键暂停，默认自带止损防大亏
+            </span>
+          </div>
+        </div>
+
+        {statusText && (
+          <div style={{ marginTop: 12, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            <div>{statusText}</div>
+            {launchNotes.map((nt, i) => (
+              <div key={i} style={{ fontSize: 12, color: 'var(--amber)', marginTop: 3 }}>
+                贴心提醒：{nt}
+              </div>
+            ))}
           </div>
         )}
       </div>
 
-      {/* Zone 2: Minimalist Unified Action Bar */}
-      <div
-        style={{
-          background: 'var(--bg-canvas)',
-          border: '1px solid var(--border-hairline)',
-          borderRadius: 12,
-          padding: '12px 14px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <div className="qp-seg" title="默认进取最高收益（跨周期牛熊双吃 · 浮盈加速 + 浴火凤凰反转）">
-            {RISK_PROFILES.map((rp) => (
-              <button
-                key={rp.id}
-                type="button"
-                className={`qp-seg-btn ${riskProfile === rp.id ? 'active' : ''}`}
-                onClick={() => setRiskProfile(rp.id)}
-                title={rp.title}
-              >
-                {rp.short}
-              </button>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input
-              type="number"
-              className="qp-input num"
-              style={{ width: 118, height: 34 }}
-              value={capital}
-              min={5000}
-              step={10000}
-              aria-label="总本金"
-              onChange={(e) => setCapital(Number(e.target.value))}
-            />
-            {CAPITAL_CHIPS.map((amt) => (
-              <button
-                key={amt}
-                type="button"
-                className={`qp-btn qp-btn-sm ${capital === amt ? 'qp-btn-primary' : ''}`}
-                style={{ height: 30, padding: '0 8px' }}
-                onClick={() => setCapital(amt)}
-              >
-                {amt / 10000}万
-              </button>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <select
-              className="qp-select"
-              style={{ width: 205, height: 34 }}
-              value={brokerId}
-              aria-label="执行通道"
-              onChange={(e) => setBrokerId(e.target.value)}
-            >
-              {(() => {
-                const labelFor = (id: string, fallback: string) => {
-                  const found = brokers.find((b) => b.id === id);
-                  const custom = found?.meta?.brokerLabel;
-                  if (custom) {
-                    return `${custom} (${found?.mode === 'live_sync' ? '实盘同步' : '已接通'})`;
-                  }
-                  if (found && found.mode !== 'paper' && found.connected) {
-                    return `${fallback} · 已接通`;
-                  }
-                  return fallback;
-                };
-                return (
-                  <>
-                    <option value="paper">高仿真模拟盘 (默认)</option>
-                    <option value="ths">{labelFor('ths', 'A股全券商 / 同花顺 (免翻墙)')}</option>
-                    <option value="tencent">{labelFor('tencent', '腾讯自选股 / QMT (免翻墙)')}</option>
-                    <option value="mt5">{labelFor('mt5', 'MetaTrader 5')}</option>
-                    <option value="mt4">{labelFor('mt4', 'MetaTrader 4')}</option>
-                    <option value="binance">{labelFor('binance', '币安 Binance')}</option>
-                    <option value="okx">{labelFor('okx', '欧易 OKX')}</option>
-                    <option value="alpaca">{labelFor('alpaca', '美股 Alpaca')}</option>
-                  </>
-                );
-              })()}
-            </select>
-            {onOpenConnectWizard && (
-              <button
-                type="button"
-                className="qp-btn qp-btn-sm"
-                style={{ height: 34, whiteSpace: 'nowrap' }}
-                onClick={onOpenConnectWizard}
-                title="30秒一键接入国投证券等全国100+券商、MT4/MT5、币安/欧易、美股账户"
-              >
-                ⚡ 30秒接真钱户
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="qp-btn"
-            style={{ height: 38, padding: '0 14px' }}
-            disabled={busyMode !== ''}
-            onClick={handlePreview}
-          >
-            {busyMode === 'preview' ? '压测计算中...' : '预览 10批+牛熊压测'}
-          </button>
-          <button
-            type="button"
-            id="btn-one-click-autopilot"
-            className="qp-btn qp-btn-primary"
-            style={{ height: 38, padding: '0 22px', fontWeight: 700 }}
-            disabled={busyMode !== '' || killSwitchActive}
-            onClick={handleLaunch}
-          >
-            {busyMode === 'launch' ? '寻优部署中...' : '一键寻优并启动全托管'}
-          </button>
-        </div>
-      </div>
-
-      {statusText && (
-        <div style={{ marginTop: 10, fontSize: 12.5, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <div><strong>智驾状态：</strong>{statusText}</div>
-          {launchNotes.map((nt, i) => (
-            <div key={i} style={{ fontSize: 12, color: 'var(--amber)' }}>自动优化提示：{nt}</div>
-          ))}
-        </div>
-      )}
-
-      {/* Per-Symbol 10-Batch + Bear-Cycle + 5-Extreme-Regime Scorecard */}
+      {/* Optional Historical Performance Card (Only shown if user explicitly clicks Preview) */}
       {reports.length > 0 && (
-        <div style={{ marginTop: 14 }}>
-          <div style={{ fontSize: 12.5, fontWeight: 650, marginBottom: 8 }}>
-            逐品种 10 批次独立盲测 · 熊市抗跌/盈利 · 5 大极端窗口成绩单
+        <div className="qp-card">
+          <div className="qp-card-header">
+            <div>
+              <h3 className="qp-card-title">真实历史行情测算成绩</h3>
+              <div className="qp-card-sub">基于过去多年真实 K 线测算（已扣手续费和印花税）</div>
+            </div>
           </div>
           <div className="qp-table-wrap">
             <table className="qp-table">
               <thead>
                 <tr>
-                  <th>交易品种 / 数据源</th>
-                  <th>自动入选策略与周期</th>
-                  <th>10 批次独立热力条</th>
-                  <th>5 大极端行情存活</th>
-                  <th className="qp-right">全周期收益 / 基准</th>
-                  <th className="qp-right">最大回撤</th>
-                  <th>安全评级</th>
-                  <th className="qp-right">详情</th>
+                  <th>股票 / 品种</th>
+                  <th>自动匹配周期</th>
+                  <th className="qp-right">模拟总收益</th>
+                  <th className="qp-right">历史上最多回撤</th>
+                  <th className="qp-right">极端暴跌抗压</th>
+                  <th>数据来源</th>
                 </tr>
               </thead>
               <tbody>
-                {reports.map((r) => {
-                  const isOpen = expandedSym === r.symbol;
-                  const stress = r.stressRegimes || [];
-                  const bearBatches = r.batches.filter((bm) => bm.benchmarkPct < -5.0);
-                  const bearPos = bearBatches.filter((bm) => bm.returnPct > 0.05).length;
-                  const bearSafe = bearBatches.filter((bm) => bm.returnPct >= -0.05).length;
-                  return (
-                    <React.Fragment key={r.symbol}>
-                      <tr>
-                        <td>
-                          <button
-                            type="button"
-                            className="qp-btn qp-btn-sm"
-                            style={{ padding: '0 8px', height: 24 }}
-                            onClick={() => onOpenSymbol(r.symbol)}
-                          >
-                            <strong>{r.displayName || r.symbol}</strong>
-                            <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>{r.symbol}</span>
-                          </button>
-                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                            {r.dataSource} · {r.totalBars}根K线
-                          </div>
-                        </td>
-                        <td style={{ maxWidth: 240 }}>
-                          <div style={{ fontWeight: 600, fontSize: 12 }}>{r.strategyName}</div>
-                          <div style={{ display: 'flex', gap: 5, marginTop: 2, flexWrap: 'wrap' }}>
-                            <span className="qp-tag blue mono">{r.interval}</span>
-                            <span className="qp-tag mono">风险 {r.riskLevel}</span>
-                            {r.fusedGenes && r.fusedGenes.length > 0 && (
-                              <span className="qp-tag green" title={r.fusedGenes.join(' · ')}>
-                                12专核融合
-                              </span>
-                            )}
-                          </div>
-                          {r.symbolArchetype && (
-                            <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                              {r.symbolArchetype}
-                            </div>
-                          )}
-                        </td>
-                        <td style={{ minWidth: 168 }}>
-                          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 4 }} className="mono">
-                            不亏 {r.nonNegativeBatches}/{r.batches.length} · 盈利 {r.positiveBatches}/{r.batches.length} · 跑赢 {r.outperformBatches}/{r.batches.length}
-                          </div>
-                          {bearBatches.length > 0 && (
-                            <div style={{ fontSize: 10.5, color: bearPos > 0 ? 'var(--emerald)' : 'var(--text-muted)', marginBottom: 3 }} className="mono">
-                              熊市抗跌 {bearSafe}/{bearBatches.length} · 逆势赚 {bearPos}/{bearBatches.length}
-                            </div>
-                          )}
-                          <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
-                            {r.batches.map((bm) => {
-                              const bg = bm.returnPct > 0.05 ? 'var(--emerald)' : bm.returnPct >= -0.05 ? 'var(--text-muted)' : 'var(--danger)';
-                              return (
-                                <span
-                                  key={bm.batchIndex}
-                                  title={`${bm.label} (${bm.startTime} ~ ${bm.endTime})\n收益: ${bm.returnPct >= 0 ? '+' : ''}${bm.returnPct.toFixed(2)}% | 基准: ${bm.benchmarkPct >= 0 ? '+' : ''}${bm.benchmarkPct.toFixed(2)}% | 回撤: -${bm.maxDrawdownPct.toFixed(2)}%`}
-                                  style={{
-                                    display: 'inline-block',
-                                    width: 12,
-                                    height: 12,
-                                    borderRadius: 3,
-                                    background: bg,
-                                    opacity: bm.returnPct > 0.05 || bm.returnPct < -0.05 ? 0.9 : 0.45,
-                                  }}
-                                />
-                              );
-                            })}
-                          </div>
-                        </td>
-                        <td style={{ minWidth: 170 }}>
-                          <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap', marginBottom: 4 }}>
-                            {stress.map((sr) => (
-                              <span
-                                key={sr.regimeId}
-                                className={`qp-tag ${sr.survived ? 'green' : 'red'}`}
-                                style={{ fontSize: 10, padding: '1px 5px' }}
-                                title={`${sr.label} (${sr.startTime} ~ ${sr.endTime})\n收益: ${sr.returnPct >= 0 ? '+' : ''}${sr.returnPct.toFixed(2)}% | 基准: ${sr.benchmarkPct >= 0 ? '+' : ''}${sr.benchmarkPct.toFixed(2)}% | 危机Alpha: ${sr.crisisAlphaPct >= 0 ? '+' : ''}${sr.crisisAlphaPct.toFixed(2)}% | 回撤: -${sr.maxDrawdownPct.toFixed(2)}%`}
-                              >
-                                {REGIME_SHORT[sr.regimeId] || sr.regimeId}
-                              </span>
-                            ))}
-                          </div>
-                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                            Alpha <strong className={r.crisisAlphaPct >= 0 ? 'pos' : 'neg'}>{r.crisisAlphaPct >= 0 ? '+' : ''}{r.crisisAlphaPct.toFixed(1)}%</strong> · 极端DD -{r.worstExtremeDdPct.toFixed(1)}%
-                          </div>
-                        </td>
-                        <td className="qp-right mono">
-                          <div className={r.full.totalReturnPct >= 0 ? 'pos' : 'neg'} style={{ fontWeight: 700 }}>
-                            {r.full.totalReturnPct >= 0 ? '+' : ''}{r.full.totalReturnPct.toFixed(2)}%
-                          </div>
-                          <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                            基准 {r.full.benchmarkPct >= 0 ? '+' : ''}{r.full.benchmarkPct.toFixed(2)}%
-                          </div>
-                        </td>
-                        <td className="qp-right mono neg">-{r.full.maxDrawdownPct.toFixed(2)}%</td>
-                        <td>
-                          <span className={`qp-tag ${r.safetyGrade.startsWith('S') ? 'green' : r.safetyGrade.startsWith('A') ? 'blue' : 'amber'}`}>
-                            {r.safetyGrade}
-                          </span>
-                        </td>
-                        <td className="qp-right">
-                          <button
-                            type="button"
-                            className="qp-btn qp-btn-sm"
-                            onClick={() => setExpandedSym(isOpen ? '' : r.symbol)}
-                          >
-                            {isOpen ? '收起' : '展开详情'}
-                          </button>
-                        </td>
-                      </tr>
-                      {isOpen && (
-                        <tr>
-                          <td colSpan={8} style={{ background: 'var(--bg-canvas)', padding: '12px 14px' }}>
-                            <div style={{ fontSize: 12, marginBottom: 8, color: 'var(--text-secondary)' }}>
-                              {r.plainExplanation}
-                            </div>
-                            {r.fusedGenes && r.fusedGenes.length > 0 && (
-                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
-                                <span style={{ fontSize: 11.5, fontWeight: 650 }}>融合基因：</span>
-                                {r.symbolArchetype && <span className="qp-tag blue">{r.symbolArchetype}</span>}
-                                {r.fusedGenes.map((g) => (
-                                  <span key={g} className="qp-tag green">{g}</span>
-                                ))}
-                              </div>
-                            )}
-                            <div style={{ fontWeight: 650, fontSize: 12, marginBottom: 6 }}>5 大真实历史极端行情窗口抗压明细</div>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, marginBottom: 12 }}>
-                              {stress.map((sr) => (
-                                <div key={sr.regimeId} style={{ padding: '8px 10px', borderRadius: 8, border: `1px solid ${sr.survived ? 'var(--border-hairline)' : 'var(--danger)'}`, background: 'var(--bg-surface)' }}>
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, fontWeight: 650 }}>
-                                    <span>{sr.label}</span>
-                                    <span className={`qp-tag ${sr.survived ? 'green' : 'red'}`} style={{ fontSize: 10 }}>{sr.survived ? '通过' : '警戒'}</span>
-                                  </div>
-                                  <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{sr.startTime.slice(0, 10)} ~ {sr.endTime.slice(0, 10)}</div>
-                                  <div className={`mono ${sr.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
-                                    {sr.returnPct >= 0 ? '+' : ''}{sr.returnPct.toFixed(2)}%
-                                  </div>
-                                  <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                                    基准 {sr.benchmarkPct >= 0 ? '+' : ''}{sr.benchmarkPct.toFixed(1)}% · DD -{sr.maxDrawdownPct.toFixed(1)}%
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                            <div style={{ fontWeight: 650, fontSize: 12, marginBottom: 6 }}>10 批次零重叠时间分段盲测表</div>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 6 }}>
-                              {r.batches.map((bm) => (
-                                <div key={bm.batchIndex} style={{ padding: '6px 8px', borderRadius: 7, border: '1px solid var(--border-hairline)', background: 'var(--bg-surface)', fontSize: 11 }}>
-                                  <div style={{ color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
-                                    <span>{bm.label}</span>
-                                    <span className="mono">{bm.barsCount}根</span>
-                                  </div>
-                                  <div className={`mono ${bm.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 700, marginTop: 2 }}>
-                                    {bm.returnPct >= 0 ? '+' : ''}{bm.returnPct.toFixed(2)}%
-                                    <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}> / 基准 {bm.benchmarkPct >= 0 ? '+' : ''}{bm.benchmarkPct.toFixed(1)}%</span>
-                                  </div>
-                                  <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                                    DD -{bm.maxDrawdownPct.toFixed(1)}% · 胜率 {bm.winRatePct.toFixed(0)}% · {bm.totalTrades}笔
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
+                {reports.map((r) => (
+                  <tr key={r.symbol}>
+                    <td>
+                      <button
+                        type="button"
+                        className="qp-btn qp-btn-sm"
+                        style={{ padding: '0 8px', height: 26 }}
+                        onClick={() => onOpenSymbol(r.symbol)}
+                      >
+                        <strong>{r.displayName || r.symbol}</strong>
+                        <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>{r.symbol}</span>
+                      </button>
+                    </td>
+                    <td>{formatInterval(r.interval)}</td>
+                    <td className={`qp-right mono ${r.full.totalReturnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 700 }}>
+                      {r.full.totalReturnPct >= 0 ? '+' : ''}{r.full.totalReturnPct.toFixed(1)}%
+                    </td>
+                    <td className="qp-right mono">-{r.full.maxDrawdownPct.toFixed(1)}%</td>
+                    <td className="qp-right mono">{r.extremeSurvivalPct.toFixed(0)}% 通过</td>
+                    <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      {formatDataSource(r.dataSource)} · {r.totalBars} 根行情
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
-          </div>
-          <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--text-muted)' }}>
-            以上每行均由本机 Go 引擎对多年真实历史 K 线执行严格零前视（次根开盘成交 + 跳空开盘诚实止损 + 滑点/税费/A股T+1）逐品种独立 10 批次盲测与 5 大极端窗口压测；历史表现不构成未来收益保证。
           </div>
         </div>
       )}

@@ -129,6 +129,9 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 
 func (s *Server) StartBackground() {
 	s.Daemon.Start()
+	s.Updater.SetStatusCallback(func(st updater.UpdateStatus) {
+		s.Broadcast("updater", st)
+	})
 	s.Updater.StartHourlyAutoCheck(time.Hour)
 	// Periodic throttled live watchlist quote push over WebSocket (every 3s while clients are connected)
 	go func() {
@@ -139,9 +142,23 @@ func (s *Server) StartBackground() {
 				continue
 			}
 			snap := s.Store.Snapshot()
-			syms := make([]string, 0, len(snap.Watchlist))
+			seen := make(map[string]bool, len(snap.Watchlist))
+			syms := make([]string, 0, len(snap.Watchlist)+4)
 			for _, w := range snap.Watchlist {
-				syms = append(syms, w.Symbol)
+				k := strings.ToLower(w.Symbol)
+				if !seen[k] {
+					seen[k] = true
+					syms = append(syms, w.Symbol)
+				}
+			}
+			for _, pmap := range snap.LiveSyncPositions {
+				for _, p := range pmap {
+					k := strings.ToLower(p.Symbol)
+					if !seen[k] {
+						seen[k] = true
+						syms = append(syms, p.Symbol)
+					}
+				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			quotes := s.Router.GetBatchQuotes(ctx, syms)
@@ -152,9 +169,26 @@ func (s *Server) StartBackground() {
 					priceMap[q.Symbol] = q.Price
 				}
 			}
-			acct := s.Brokers.Paper.MarkToMarket(priceMap)
+			paperAcct := s.Brokers.Paper.MarkToMarket(priceMap)
+			paperPos, _ := s.Brokers.Paper.GetPositions(context.Background())
+
+			activeBroker := snap.Preferences.DefaultBroker
+			if activeBroker == "" {
+				activeBroker = "paper"
+			}
+			activeAcct := paperAcct
+			activePos := paperPos
+			for bid := range snap.LiveSyncAccounts {
+				if mtmAcct, mtmPos, ok := s.Brokers.MarkLiveSyncToMarket(bid, priceMap); ok {
+					if bid == activeBroker {
+						activeAcct = mtmAcct
+						activePos = mtmPos
+					}
+				}
+			}
 			s.Broadcast("quotes", quotes)
-			s.Broadcast("account", acct)
+			s.Broadcast("account", activeAcct)
+			s.Broadcast("positions", activePos)
 		}
 	}()
 }
@@ -209,6 +243,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Portfolio, Orders & Execution
 	mux.HandleFunc("/api/portfolio", s.handlePortfolio)
+	mux.HandleFunc("/api/portfolio/sync-holdings", s.handleSyncLiveHoldings)
 	mux.HandleFunc("/api/orders", s.handleOrders)
 	mux.HandleFunc("/api/paper/reset", s.handlePaperReset)
 
@@ -561,6 +596,25 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
+
+	// If this is a zero-client real-account sync ledger, refresh live market prices before returning!
+	if ad.Profile().Mode == "live_sync" {
+		if posList, perr := ad.GetPositions(ctx); perr == nil && len(posList) > 0 {
+			syms := make([]string, 0, len(posList))
+			for _, p := range posList {
+				syms = append(syms, p.Symbol)
+			}
+			quotes := s.Router.GetBatchQuotes(ctx, syms)
+			priceMap := make(map[string]float64, len(quotes))
+			for _, q := range quotes {
+				if q.Price > 0 {
+					priceMap[q.Symbol] = q.Price
+				}
+			}
+			_, _, _ = s.Brokers.MarkLiveSyncToMarket(brokerID, priceMap)
+		}
+	}
+
 	acct, err := ad.GetAccount(ctx)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -574,6 +628,34 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 		"positions":     positions,
 		"orders":        snap.Orders,
 		"equityHistory": snap.EquityHistory,
+	})
+}
+
+func (s *Server) handleSyncLiveHoldings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req broker.SyncLiveHoldingsRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	acct, positions, brokersList, err := s.Brokers.SyncLiveHoldings(ctx, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Broadcast("account", acct)
+	s.Broadcast("positions", positions)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"account":   acct,
+		"positions": positions,
+		"brokers":   brokersList,
+		"watchlist": s.Store.Snapshot().Watchlist,
 	})
 }
 
@@ -1293,9 +1375,15 @@ func (s *Server) handleUpdaterDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Key string `json:"key"`
+		Key   string `json:"key"`
+		Async bool   `json:"async"`
 	}
 	_ = decodeBody(r, &req)
+	if req.Async {
+		st := s.Updater.DownloadPackageAsync(req.Key)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
+		return
+	}
 	st, err := s.Updater.DownloadPackage(req.Key)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())

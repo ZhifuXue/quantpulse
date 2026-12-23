@@ -8,6 +8,7 @@ interface Props {
   updater: UpdaterStatus;
   onRiskChanged: (r: RiskConfig) => void;
   onUpdaterChanged: (u: UpdaterStatus) => void;
+  onOpenUpdateModal?: () => void;
   onPaperReset: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -19,19 +20,50 @@ function formatBytes(b: number): string {
   return `${(b / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatAuditLevel(lvl: string): { label: string; tone: 'red' | 'blue' | 'amber' | '' } {
+  switch ((lvl || '').toUpperCase()) {
+    case 'RISK':
+      return { label: '安全拦截', tone: 'red' };
+    case 'ERROR':
+      return { label: '异常提示', tone: 'red' };
+    case 'TRADE':
+      return { label: '买卖成交', tone: 'blue' };
+    case 'AI':
+      return { label: 'AI建议', tone: 'amber' };
+    default:
+      return { label: '系统记录', tone: '' };
+  }
+}
+
+function formatAuditCategory(cat: string): string {
+  switch ((cat || '').toUpperCase()) {
+    case 'BROKER':
+      return '账户通道';
+    case 'BOT':
+      return '自动策略';
+    case 'RISK':
+      return '安全保护';
+    case 'ORDER':
+      return '交易下单';
+    case 'AI':
+      return 'AI助手';
+    default:
+      return cat || '系统';
+  }
+}
+
 export const RiskAndUpdates: React.FC<Props> = ({
   risk,
   auditEvents,
   updater,
   onRiskChanged,
   onUpdaterChanged,
+  onOpenUpdateModal,
   onPaperReset,
   onNotify,
 }) => {
   const [form, setForm] = useState<RiskConfig>(risk);
   const [checking, setChecking] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [applying, setApplying] = useState(false);
 
   useEffect(() => {
     setForm(risk);
@@ -41,17 +73,17 @@ export const RiskAndUpdates: React.FC<Props> = ({
     try {
       const res = await api.saveRisk(form);
       onRiskChanged(res.risk);
-      onNotify('硬风控守护参数已实时生效（不可被任何策略或 AI 绕过）');
+      onNotify('✅ 资金安全保护规则已保存生效');
     } catch (e: unknown) {
       onNotify(String(e));
     }
   };
 
-  const handleExportAuditCSV = () => {
-    const header = 'Time,Level,Category,Message,Details\n';
+  const handleExportAudit = () => {
+    const header = '时间,类型,模块,说明,详情\n';
     const rows = auditEvents
       .map((e) =>
-        [e.timeStr, e.level, e.category, e.message, e.details || '']
+        [e.timeStr, formatAuditLevel(e.level).label, formatAuditCategory(e.category), e.message, e.details || '']
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
           .join(',')
       )
@@ -60,17 +92,21 @@ export const RiskAndUpdates: React.FC<Props> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `QuantPulse-Audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `脉动量化-操作记录-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const handleCheckUpdate = async () => {
+  const handleCheckAndOpen = async () => {
     setChecking(true);
     try {
       const res = await api.checkUpdates();
       onUpdaterChanged(res.status);
-      onNotify(res.status.hasUpdate ? `发现新版本 v${res.status.latestManifest?.version}，可一键原地无感升级` : '当前已是最新正式版本');
+      if (onOpenUpdateModal) {
+        onOpenUpdateModal();
+      } else {
+        onNotify(res.status.hasUpdate ? '发现新版本，请点击一键更新' : '当前已经是最新版本啦');
+      }
     } catch (e: unknown) {
       onNotify(String(e));
     } finally {
@@ -78,155 +114,99 @@ export const RiskAndUpdates: React.FC<Props> = ({
     }
   };
 
-  const handleDownloadUpdate = async () => {
-    setDownloading(true);
-    try {
-      const res = await api.downloadUpdate(updater.recommendedKey);
-      onUpdaterChanged(res.status);
-      onNotify('更新包已下载并通过 SHA-256 完整性校验，点击「立即原地无感替换」即可完成升级');
-    } catch (e: unknown) {
-      onNotify(`下载失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setDownloading(false);
-    }
-  };
-
-  const handleApplyUpdate = async () => {
-    setApplying(true);
-    try {
-      const res = await api.applyUpdate(false);
-      onNotify(res.result.message);
-    } catch (e: unknown) {
-      onNotify(`升级提示：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setApplying(false);
-    }
-  };
-
   const handleCleanup = async () => {
     const res = await api.cleanupUpdateCache();
     onUpdaterChanged(res.status);
-    onNotify(`空间清理完成：移除 ${res.removed} 项临时缓存，释放 ${formatBytes(res.freedBytes)}（当前残留 0 B）`);
+    onNotify(`✅ 已清理 ${res.removed} 项临时缓存，当前残留 0 B`);
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="qp-grid-2">
-        {/* Hard Risk Guardian */}
+        {/* Safety Guard Rules */}
         <div className="qp-card">
           <div className="qp-card-header">
             <div>
-              <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>本地硬风控防火墙 (Pre-Trade Risk Guardian)</h2>
-              <div className="qp-card-sub">所有手动下单、托管策略、自定义脚本及 AI 决策发单前 100% 强制经过此引擎</div>
+              <h2 className="qp-card-title" style={{ fontSize: 16 }}>资金安全保护设置</h2>
+              <div className="qp-card-sub">不管手动买卖还是自动策略，触发下方红线都会自动停手防大亏</div>
             </div>
             <span className={`qp-tag ${form.killSwitchActive ? 'red' : 'green'}`}>
-              {form.killSwitchActive ? '熔断锁定' : '正常守护'}
+              {form.killSwitchActive ? '已暂停下单' : '正常保护中'}
             </span>
           </div>
 
           <div className="qp-grid-2" style={{ gap: 10 }}>
             <div>
-              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>单笔委托净值占比上限 (%)</label>
+              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>单次最多买总资金的 (%)</label>
               <input className="qp-input num" type="number" value={form.maxSingleOrderPct} onChange={(e) => setForm({ ...form, maxSingleOrderPct: Number(e.target.value) })} />
             </div>
             <div>
-              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>单一标的持仓集中度上限 (%)</label>
+              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>单只股票最多占总资金 (%)</label>
               <input className="qp-input num" type="number" value={form.maxSymbolExposurePct} onChange={(e) => setForm({ ...form, maxSymbolExposurePct: Number(e.target.value) })} />
             </div>
             <div>
-              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>单日最大亏损熔断线 (%)</label>
+              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>一天最多亏多少就停手 (%)</label>
               <input className="qp-input num" type="number" step="0.5" value={form.maxDailyLossPct} onChange={(e) => setForm({ ...form, maxDailyLossPct: Number(e.target.value) })} />
             </div>
             <div>
-              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>账户最大回撤强制停机线 (%)</label>
+              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>累计最多回撤多少就停手 (%)</label>
               <input className="qp-input num" type="number" step="0.5" value={form.maxDrawdownPct} onChange={(e) => setForm({ ...form, maxDrawdownPct: Number(e.target.value) })} />
-            </div>
-            <div>
-              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>防乌龙指限价偏离上限 (%)</label>
-              <input className="qp-input num" type="number" step="0.5" value={form.maxPriceDeviationPct} onChange={(e) => setForm({ ...form, maxPriceDeviationPct: Number(e.target.value) })} />
-            </div>
-            <div>
-              <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>每分钟最大委托频率 (次)</label>
-              <input className="qp-input num" type="number" value={form.maxOrdersPerMinute} onChange={(e) => setForm({ ...form, maxOrdersPerMinute: Number(e.target.value) })} />
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 18, marginTop: 12, fontSize: 12.5 }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
               <input type="checkbox" checked={form.enforceCnTPlus1} onChange={(e) => setForm({ ...form, enforceCnTPlus1: e.target.checked })} />
-              严格强制 A 股 T+1 卖出校验
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <input type="checkbox" checked={form.allowShortSelling} onChange={(e) => setForm({ ...form, allowShortSelling: e.target.checked })} />
-              允许外汇/加密/美股双向卖空
+              严格遵守 A 股今天买明天才能卖（T+1）
             </label>
           </div>
 
           <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-            <button className="qp-btn qp-btn-primary" style={{ flex: 1 }} onClick={handleSaveRisk}>保存风控规则</button>
-            <button className="qp-btn" onClick={onPaperReset}>重置模拟盘 ¥100万</button>
+            <button type="button" className="qp-btn qp-btn-primary" style={{ flex: 1 }} onClick={handleSaveRisk}>
+              保存安全设置
+            </button>
+            <button type="button" className="qp-btn" onClick={onPaperReset}>
+              重置免费模拟盘 ¥100万
+            </button>
           </div>
         </div>
 
-        {/* Zero-Bloat In-Place Seamless Auto-Updater */}
+        {/* One-Click Seamless Updater Card */}
         <div className="qp-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
           <div>
             <div className="qp-card-header">
               <div>
-                <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>原地无感热更新 & 零残留空间洁净引擎</h2>
+                <h2 className="qp-card-title" style={{ fontSize: 16 }}>软件一键更新（不占额外硬盘）</h2>
                 <div className="qp-card-sub">
-                  原子原地覆盖安装 · 自动销毁旧包与临时文件 · 升级 100 次硬盘占用依然恒定，100% 保留密钥/策略/持仓
+                  每次打开软件自动检查更新，有新版直接弹窗提醒，点一下自动覆盖并保留你的全部持仓与设置
                 </div>
               </div>
-              <span className="qp-tag green">缓存 {formatBytes(updater.updateCacheBytes)}</span>
+              <span className="qp-tag green">临时缓存 {formatBytes(updater.updateCacheBytes)}</span>
             </div>
 
-            <div style={{ background: 'var(--bg-canvas)', border: '1px solid var(--border-hairline)', borderRadius: 10, padding: 12, fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ background: 'var(--bg-canvas)', border: '1px solid var(--border-hairline)', borderRadius: 10, padding: 12, fontSize: 13, display: 'flex', flexDirection: 'column', gap: 7 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: 'var(--text-muted)' }}>当前本地版本</span>
-                <span className="mono" style={{ fontWeight: 650 }}>v{updater.localVersion} ({updater.localCommit || 'release'})</span>
+                <span style={{ color: 'var(--text-muted)' }}>当前软件版本</span>
+                <span className="mono" style={{ fontWeight: 650 }}>v{updater.localVersion}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: 'var(--text-muted)' }}>更新状态</span>
+                <span style={{ color: 'var(--text-muted)' }}>最新版本状态</span>
                 <span className={`qp-tag ${updater.hasUpdate ? 'amber' : 'green'}`}>
-                  {updater.hasUpdate ? `发现新版本 v${updater.latestManifest?.version}` : '已是最新版本'}
+                  {updater.hasUpdate ? '发现新版本，可立即更新' : '已是最新版本'}
                 </span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: 'var(--text-muted)' }}>100% 受保护用户数据目录</span>
+                <span style={{ color: 'var(--text-muted)' }}>自动保留的数据目录</span>
                 <span className="mono" style={{ fontSize: 11.5 }}>{updater.preservedDir}</span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: 'var(--text-muted)' }}>当前残留更新垃圾 / 累计自动清理</span>
-                <span className="mono">
-                  <strong style={{ color: 'var(--emerald)' }}>{formatBytes(updater.updateCacheBytes)}</strong>
-                  {' / '}{updater.cleanedItemsTotal} 项 ({formatBytes(updater.cleanedBytesTotal)})
-                </span>
-              </div>
             </div>
-
-            {updater.latestManifest?.notes && (
-              <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                最新发行说明：{updater.latestManifest.notes}
-              </div>
-            )}
           </div>
 
           <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
-            <button className="qp-btn" disabled={checking} onClick={handleCheckUpdate}>
-              {checking ? '巡检中...' : '检查云端更新'}
+            <button type="button" className="qp-btn qp-btn-primary" disabled={checking} onClick={handleCheckAndOpen}>
+              {checking ? '正在检查...' : updater.hasUpdate ? '立即打开一键更新' : '检查软件更新'}
             </button>
-            {updater.hasUpdate && updater.downloadState !== 'ready' && (
-              <button className="qp-btn qp-btn-primary" disabled={downloading} onClick={handleDownloadUpdate}>
-                {downloading ? `下载中 ${updater.progressPct}%` : '下载并校验 SHA-256'}
-              </button>
-            )}
-            {updater.downloadState === 'ready' && (
-              <button className="qp-btn qp-btn-primary" disabled={applying} onClick={handleApplyUpdate}>
-                {applying ? '原地替换重启中...' : '立即原地无感替换'}
-              </button>
-            )}
-            <button className="qp-btn" onClick={handleCleanup}>立即清理缓存</button>
+            <button type="button" className="qp-btn" onClick={handleCleanup}>清理更新缓存</button>
             <a
               className="qp-btn"
               style={{ textDecoration: 'none' }}
@@ -234,52 +214,55 @@ export const RiskAndUpdates: React.FC<Props> = ({
               target="_blank"
               rel="noreferrer"
             >
-              官方下载门户 ↗
+              打开官网下载页 ↗
             </a>
           </div>
         </div>
       </div>
 
-      {/* Audit Trail */}
+      {/* Plain-Chinese Activity Log */}
       <div className="qp-card">
         <div className="qp-card-header">
           <div>
-            <h3 className="qp-card-title">全链路交易、风控与 AI 决策审计日志 ({auditEvents.length})</h3>
-            <div className="qp-card-sub">本地循环落盘（自动 5MB 截断轮转，杜绝日志无限膨胀占用硬盘）</div>
+            <h3 className="qp-card-title">最近操作与保护记录 ({auditEvents.length})</h3>
+            <div className="qp-card-sub">自动清理过期旧记录，绝不无限占用硬盘</div>
           </div>
-          <button className="qp-btn qp-btn-sm" onClick={handleExportAuditCSV}>导出 CSV 审计报表</button>
+          <button type="button" className="qp-btn qp-btn-sm" onClick={handleExportAudit}>导出表格记录</button>
         </div>
 
-        <div className="qp-table-wrap" style={{ maxHeight: 320, overflowY: 'auto' }}>
+        <div className="qp-table-wrap" style={{ maxHeight: 300, overflowY: 'auto' }}>
           <table className="qp-table">
             <thead>
               <tr>
                 <th>时间</th>
-                <th>级别</th>
-                <th>模块</th>
-                <th>事件详情</th>
+                <th>类型</th>
+                <th>来源</th>
+                <th>发生了什么</th>
               </tr>
             </thead>
             <tbody>
-              {auditEvents.slice(0, 60).map((ev) => (
-                <tr key={ev.id}>
-                  <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{ev.timeStr}</td>
-                  <td>
-                    <span className={`qp-tag ${ev.level === 'RISK' || ev.level === 'ERROR' ? 'red' : ev.level === 'TRADE' ? 'blue' : ev.level === 'AI' ? 'amber' : ''}`}>
-                      {ev.level}
-                    </span>
-                  </td>
-                  <td className="mono" style={{ fontSize: 11.5 }}>{ev.category}</td>
-                  <td>
-                    <div style={{ fontWeight: 550 }}>{ev.message}</div>
-                    {ev.details && <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{ev.details}</div>}
-                  </td>
-                </tr>
-              ))}
+              {auditEvents.slice(0, 60).map((ev) => {
+                const lv = formatAuditLevel(ev.level);
+                return (
+                  <tr key={ev.id}>
+                    <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                      {ev.timeStr}
+                    </td>
+                    <td>
+                      <span className={`qp-tag ${lv.tone}`}>{lv.label}</span>
+                    </td>
+                    <td style={{ fontSize: 12 }}>{formatAuditCategory(ev.category)}</td>
+                    <td>
+                      <div style={{ fontWeight: 550 }}>{ev.message}</div>
+                      {ev.details && <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{ev.details}</div>}
+                    </td>
+                  </tr>
+                );
+              })}
               {auditEvents.length === 0 && (
                 <tr>
                   <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
-                    系统运行平稳，暂无风险拦截或异常日志
+                    一切正常，暂无记录
                   </td>
                 </tr>
               )}

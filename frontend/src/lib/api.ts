@@ -26,8 +26,17 @@ async function request<T>(url: string, opts?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     ...opts,
   });
-  const data = await res.json();
-  if (!res.ok && data && data.error) {
+  const text = await res.text();
+  let data: Record<string, unknown> | null = null;
+  try {
+    data = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+  } catch {
+    if (!res.ok) {
+      throw new Error(`服务暂时无法访问 (状态码 ${res.status})`);
+    }
+    throw new Error('返回数据格式异常，请稍后重试');
+  }
+  if (!res.ok && data && typeof data.error === 'string') {
     throw new Error(data.error);
   }
   return data as T;
@@ -241,16 +250,33 @@ export const api = {
       body: JSON.stringify({ active }),
     }),
 
+  syncLiveHoldings: (payload: {
+    brokerId?: string;
+    brokerBrand?: string;
+    updateCash?: boolean;
+    cash?: number;
+    replaceAll?: boolean;
+    webhookUrl?: string;
+    holdings?: { symbol: string; quantity: number; avgCost: number }[];
+  }) =>
+    request<{ ok: boolean; account: AccountSnapshot; positions: Position[]; brokers: BrokerProfile[]; watchlist: WatchlistItem[] }>(
+      '/api/portfolio/sync-holdings',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  getUpdaterStatus: () =>
+    request<{ ok: boolean; status: UpdaterStatus }>('/api/updater/status'),
+
   checkUpdates: (manifestUrl = '') =>
     request<{ ok: boolean; status: UpdaterStatus; error?: string }>('/api/updater/check', {
       method: 'POST',
       body: JSON.stringify({ manifestUrl }),
     }),
 
-  downloadUpdate: (key = '') =>
+  downloadUpdate: (key = '', asyncMode = false) =>
     request<{ ok: boolean; status: UpdaterStatus }>('/api/updater/download', {
       method: 'POST',
-      body: JSON.stringify({ key }),
+      body: JSON.stringify({ key, async: asyncMode }),
     }),
 
   applyUpdate: (dryRun = false) =>

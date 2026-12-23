@@ -1,8 +1,8 @@
 {
   "app": "QuantPulse",
   "version": "1.0.0",
-  "buildTimestamp": 1797872591,
-  "buildTimeISO": "2026-12-21T17:03:11Z",
+  "buildTimestamp": 1798001551,
+  "buildTimeISO": "2026-12-23T04:52:31Z",
   "commit": "main",
   "portalUrl": "https://zhifuxue.github.io/quantpulse/",
   "githubUrl": "https://github.com/ZhifuXue/quantpulse",
@@ -13,14 +13,14 @@
     "portalAccountsUrl": "https://zhifuxue.github.io/quantpulse/#accounts",
     "portalAiUrl": "https://zhifuxue.github.io/quantpulse/#ai-brain",
     "portalOtaUrl": "https://zhifuxue.github.io/quantpulse/#ota-update",
-    "lastSyncedISO": "2026-12-21T17:03:11Z",
+    "lastSyncedISO": "2026-12-23T04:52:31Z",
     "brokersSupported": 8,
     "bridgeFiles": 5,
     "strategiesCount": 8,
     "specialistsCount": 12,
     "aiProvidersCount": 12
   },
-  "notes": "QuantPulse 脉动量化跨周期巅峰升级：新增第 12 原生专核【bear_phoenix 熊市浴火凤凰】（2.35σ / RSI3≤6.5 两阶段衰竭反转 + 熊市诱多拦截）与近新高 (<3.0% DD) House-Money 凸性浮盈加速；默认进取最高收益（风险 88）+ 极简双区一键托管界面（6 大市场组合与 10万/50万/100万筹码 + 熊市抗跌/逆势赚明细）；官网主页新增完整 3 分钟使用说明、8 大交易接口账户接入教程（含零依赖 MT4 Python 网关）、12 大 AI 模型表与零残留原地更新指南。真数据验证：12 只 A 股 10 年前复权零除权跳空，symbol_apex_fusion 稳居 #1（均收 +60.30% / 均撤 -13.45% / 极端存活 97.9% / 12/12 盈利）；全球 28 标的 28/28 全实盘、0/28 超过 18% 回撤、均收升至 +68.24%、均撤降至 -11.64%、危机 Alpha +15.52%、BTCUSDT +165.06%、熊市批次盈利 29/77 (37.7%) 且亏损批次零增加。",
+  "notes": "本次重磅极简升级：① 首页「我的持仓」全新改版：打开软件一眼看清总资产、一共赚了多少钱、手里每只股票的持股数、买入成本、现在最新价和单股盈亏；② 没装国投证券等券商电脑端也能用：默认首推「免装软件 3 秒手机跟单实仓」（支持批量录入多只股票实时算盈亏），并附免费同花顺电脑版一键直达；③ 顶栏与左下角新增常驻「检查更新」按钮，启动自动弹窗提醒，点一下「立即一键更新并重启」实时显示进度自动覆盖（支持 Windows 绿色版/安装版与 Mac）；④ 界面大瘦身只保留 4 个核心入口，全站彻底消灭 FILLED/BUY/SELL/HOLD 等英文黑话。",
   "packages": {
     "win-x64-setup": {
       "name": "QuantPulse-Setup-1.0.0-Windows-x64.exe",
@@ -28,8 +28,8 @@
       "url": "https://drive.usercontent.google.com/download?id=1LuQvXtquU1-lTgA51Qs8R3okb3rQsSAs&export=download&confirm=t",
       "driveViewUrl": "https://drive.google.com/file/d/1LuQvXtquU1-lTgA51Qs8R3okb3rQsSAs/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-Setup-1.0.0-Windows-x64.exe",
-      "sizeBytes": 5508205,
-      "sha256": "32ccb533dc8c4971d66a6adcebe1d87020cab73dabc09da8777cfc912bd850bc"
+      "sizeBytes": 5519941,
+      "sha256": "c5066116914949afc33982b44d243bc04acf2b1308022caf71f2499b5c25b965"
     },
     "win-x64-portable": {
       "name": "QuantPulse-Portable-1.0.0-Windows-x64.exe",
@@ -37,8 +37,8 @@
       "url": "https://drive.usercontent.google.com/download?id=1TDP6pEmhW0ybfHPWAoFXjKP6AeHmbV3F&export=download&confirm=t",
       "driveViewUrl": "https://drive.google.com/file/d/1TDP6pEmhW0ybfHPWAoFXjKP6AeHmbV3F/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-Portable-1.0.0-Windows-x64.exe",
-      "sizeBytes": 18871296,
-      "sha256": "10320f644b2575c32b89f93025550d39c832e44db24d8773bcf0573defaa8fb9"
+      "sizeBytes": 18909696,
+      "sha256": "4c7e3d43fa85e3a9e08444978c60e8ace3cb37c655d436f98df200f79c2c927a"
     },
     "win-arm64-portable": {
       "name": "QuantPulse-Portable-1.0.0-Windows-arm64.exe",
@@ -46,8 +46,8 @@
       "url": "https://drive.usercontent.google.com/download?id=1fO_eSWwqJ-Ntx8iVRZDFFDk6L7Kvk2cl&export=download&confirm=t",
       "driveViewUrl": "https://drive.google.com/file/d/1fO_eSWwqJ-Ntx8iVRZDFFDk6L7Kvk2cl/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-Portable-1.0.0-Windows-arm64.exe",
-      "sizeBytes": 17327104,
-      "sha256": "75074e0c9fdb830f0487890756e80d3b2a635165c09bc3fc19e432a62a05f030"
+      "sizeBytes": 17356288,
+      "sha256": "1c157c46dec780cb652519f6b7ae4235f144f27550447dd248f6e5e7ee19e1fb"
     },
     "mac-universal-dmg": {
       "name": "QuantPulse-Installer-1.0.0-macOS-Universal.dmg",
@@ -55,8 +55,8 @@
       "url": "https://drive.usercontent.google.com/download?id=1-jIRB-CNoWNxP0jCOnBFK91wJzWVyNX8&export=download&confirm=t",
       "driveViewUrl": "https://drive.google.com/file/d/1-jIRB-CNoWNxP0jCOnBFK91wJzWVyNX8/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-Installer-1.0.0-macOS-Universal.dmg",
-      "sizeBytes": 13293265,
-      "sha256": "de814bdde14249058076023ab786547b6ff0167f3b1a2bf68fefa794256f97b0"
+      "sizeBytes": 13322924,
+      "sha256": "419b46625c9f3397a482d56d83eb25e2c7ce365db3a41341092083fae71120e4"
     },
     "mac-universal-zip": {
       "name": "QuantPulse-Mac-1.0.0-Universal.zip",
@@ -64,8 +64,8 @@
       "url": "https://drive.usercontent.google.com/download?id=1RuuwY-ta_Cc-GkdNOCSQ4Kf8u0hCATyF&export=download&confirm=t",
       "driveViewUrl": "https://drive.google.com/file/d/1RuuwY-ta_Cc-GkdNOCSQ4Kf8u0hCATyF/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-Mac-1.0.0-Universal.zip",
-      "sizeBytes": 13360215,
-      "sha256": "1489e4ad7f6917c0d3ffdec7bc6d6081a212217bfb547fd8ca1ecd721fba880b"
+      "sizeBytes": 13387317,
+      "sha256": "2702f5ceba3deb0f9f72134801214f9627a089718db970166a43c49862141917"
     },
     "mac-arm64-zip": {
       "name": "QuantPulse-Mac-1.0.0-AppleSilicon-arm64.zip",
@@ -73,8 +73,8 @@
       "url": "https://drive.usercontent.google.com/download?id=1PmeW_-SZtiu7cd6HzPfNOEvOC_I6lOd0&export=download&confirm=t",
       "driveViewUrl": "https://drive.google.com/file/d/1PmeW_-SZtiu7cd6HzPfNOEvOC_I6lOd0/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-Mac-1.0.0-AppleSilicon-arm64.zip",
-      "sizeBytes": 6479030,
-      "sha256": "a70149987677f66e13d2cbb8b32ca4d5665708ce6528313ae357fb9325c2d6fd"
+      "sizeBytes": 6492840,
+      "sha256": "58bd1301fbffd6610e548ae3c9528f3a3f3e212d662fbc619aed6d8e2557c6dc"
     },
     "mac-x64-zip": {
       "name": "QuantPulse-Mac-1.0.0-Intel-x64.zip",
@@ -82,8 +82,8 @@
       "url": "https://drive.usercontent.google.com/download?id=18kckt4a4mnHdzJd1X7xgLa7Ws9NfCiZy&export=download&confirm=t",
       "driveViewUrl": "https://drive.google.com/file/d/18kckt4a4mnHdzJd1X7xgLa7Ws9NfCiZy/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-Mac-1.0.0-Intel-x64.zip",
-      "sizeBytes": 6996210,
-      "sha256": "f853acf9986f13fbc6693ec3a5a76311c9646015701255c0ba5b324f81dce87b"
+      "sizeBytes": 7012629,
+      "sha256": "19013f9dc36e145d05e24f607ad6a6630bd37df08db57bd413ddc4acb488da3e"
     },
     "macos-installer": {
       "name": "Install-macOS.command",
@@ -100,8 +100,8 @@
       "url": "https://drive.usercontent.google.com/download?id=12vaVzIO7VZfQN_zEKcAGXFW0qxbq7w47&export=download&confirm=t",
       "driveViewUrl": "https://drive.google.com/file/d/12vaVzIO7VZfQN_zEKcAGXFW0qxbq7w47/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-1.0.0-Linux-x86_64.tar.gz",
-      "sizeBytes": 6790830,
-      "sha256": "7b77fc1c482625a17fef7b75eeffa0572831c659e2d3fb00ac73e9b3bb283e04"
+      "sizeBytes": 6809214,
+      "sha256": "33bf78eafe7c4f0c681e5b37ddcda8ce8e713621ec8459e456540264cf293d93"
     },
     "bridges-bundle": {
       "name": "QuantPulse-Bridges-MT4-MT5-THS-1.0.0.zip",
@@ -110,7 +110,7 @@
       "driveViewUrl": "https://drive.google.com/file/d/1jVHPeT1NDbPpc0w2GtJ-H8RayVv74nOV/view",
       "mirrorUrl": "https://github.com/ZhifuXue/quantpulse/releases/download/v1.0.0/QuantPulse-Bridges-MT4-MT5-THS-1.0.0.zip",
       "sizeBytes": 18368,
-      "sha256": "2be79fb26f32822a363e7d7aaba8a69ae8f5abaf6c2bbc635c2e5118650b7a8f"
+      "sha256": "bcffd926537beebff25115cd56cd2bc71898f86e7bd6ba0100f185b38dc9a6da"
     }
   }
 }
