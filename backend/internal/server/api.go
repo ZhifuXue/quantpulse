@@ -162,6 +162,9 @@ func (s *Server) StartBackground() {
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
 		tickCount := 0
+		// Symbols held in the last real direct broker push, so every holding on the
+		// portfolio home page also gets live price, name and today's change.
+		var lastRealSyms []string
 		for range ticker.C {
 			if s.wsClientCount() == 0 {
 				continue
@@ -170,21 +173,28 @@ func (s *Server) StartBackground() {
 			snap := s.Store.Snapshot()
 			seen := make(map[string]bool, len(snap.Watchlist))
 			syms := make([]string, 0, len(snap.Watchlist)+4)
-			for _, w := range snap.Watchlist {
-				k := strings.ToLower(w.Symbol)
-				if !seen[k] {
+			addSym := func(sym string) {
+				k := strings.ToLower(sym)
+				if sym != "" && !seen[k] {
 					seen[k] = true
-					syms = append(syms, w.Symbol)
+					syms = append(syms, sym)
 				}
+			}
+			for _, w := range snap.Watchlist {
+				addSym(w.Symbol)
 			}
 			for _, pmap := range snap.LiveSyncPositions {
 				for _, p := range pmap {
-					k := strings.ToLower(p.Symbol)
-					if !seen[k] {
-						seen[k] = true
-						syms = append(syms, p.Symbol)
-					}
+					addSym(p.Symbol)
 				}
+			}
+			if heldPaper, perr := s.Brokers.Paper.GetPositions(context.Background()); perr == nil {
+				for _, p := range heldPaper {
+					addSym(p.Symbol)
+				}
+			}
+			for _, sym := range lastRealSyms {
+				addSym(sym)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			quotes := s.Router.GetBatchQuotes(ctx, syms)
@@ -220,6 +230,10 @@ func (s *Server) StartBackground() {
 								activePos = []types.Position{}
 							}
 							pushedRealDirect = true
+							lastRealSyms = lastRealSyms[:0]
+							for _, p := range activePos {
+								lastRealSyms = append(lastRealSyms, p.Symbol)
+							}
 						} else {
 							go func(bid string) {
 								rctx, rcancel := context.WithTimeout(context.Background(), 7*time.Second)
@@ -2054,4 +2068,3 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		"account":        acct,
 	})
 }
-
