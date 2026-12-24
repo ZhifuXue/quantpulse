@@ -294,12 +294,20 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 
 	ad, err := d.brokers.Get(bot.BrokerID)
 	if err != nil {
-		d.recordBotErr(botID, err.Error())
+		d.recordBotErr(botID, "未找到对应交易账户，请检查账户设置")
 		return bot, err
 	}
 	acct, err := ad.GetAccount(ctx)
+	if err != nil && bot.BrokerID != "paper" {
+		if d.brokers.TryAutoReconnect(ctx, bot.BrokerID) {
+			if d.onEvent != nil {
+				d.onEvent("brokers", d.brokers.ListProfiles())
+			}
+			acct, err = ad.GetAccount(ctx)
+		}
+	}
 	if err != nil {
-		d.recordBotErr(botID, "账户状态同步失败: "+err.Error())
+		d.recordBotErr(botID, "券商接口暂时离线，软件正在后台自动重连（请保持券商客户端处于登录状态）")
 		return bot, err
 	}
 	var curQty float64

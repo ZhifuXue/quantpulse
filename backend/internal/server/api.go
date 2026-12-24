@@ -134,8 +134,8 @@ func (s *Server) StartBackground() {
 	s.Updater.SetStatusCallback(func(st updater.UpdateStatus) {
 		s.Broadcast("updater", st)
 	})
-	s.Updater.StartHourlyAutoCheck(time.Hour)
-	// Fast non-blocking background environment radar so Real Account onboarding instantly knows installed clients & proxy
+	s.Updater.StartHourlyAutoCheck(30 * time.Minute)
+	// Fast non-blocking background environment radar + automatic reconnect of previously linked real brokers on startup
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		scan := broker.ScanLocalTradingEnv(ctx, "国投证券")
@@ -144,6 +144,18 @@ func (s *Server) StartBackground() {
 		s.scanCache = &scan
 		s.scanMu.Unlock()
 		s.Broadcast("envScan", scan)
+
+		// Silently re-attach any previously configured real direct broker after app restart
+		for _, prof := range s.Brokers.ListProfiles() {
+			if prof.ID == "paper" || prof.Mode == "paper" || prof.Mode == "live_sync" || prof.Mode == "" {
+				continue
+			}
+			rctx, rcancel := context.WithTimeout(context.Background(), 6*time.Second)
+			if s.Brokers.TryAutoReconnect(rctx, prof.ID) {
+				s.Broadcast("brokers", s.Brokers.ListProfiles())
+			}
+			rcancel()
+		}
 	}()
 	// Periodic throttled live watchlist quote & real-broker portfolio push over WebSocket (every 3s while clients are connected)
 	go func() {
@@ -208,6 +220,14 @@ func (s *Server) StartBackground() {
 								activePos = []types.Position{}
 							}
 							pushedRealDirect = true
+						} else {
+							go func(bid string) {
+								rctx, rcancel := context.WithTimeout(context.Background(), 7*time.Second)
+								defer rcancel()
+								if s.Brokers.TryAutoReconnect(rctx, bid) {
+									s.Broadcast("brokers", s.Brokers.ListProfiles())
+								}
+							}(activeBroker)
 						}
 						bcancel()
 					}
@@ -295,6 +315,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/brokers/cn-catalog", s.handleBrokerCNCatalog)
 	mux.HandleFunc("/api/brokers/scan", s.handleBrokerScan)
 	mux.HandleFunc("/api/brokers/one-click-connect", s.handleBrokerOneClickConnect)
+	mux.HandleFunc("/api/brokers/smart-connect", s.handleBrokerSmartConnect)
 	mux.HandleFunc("/api/brokers/login-launch", s.handleBrokerLoginLaunch)
 	mux.HandleFunc("/api/brokers/login-watch", s.handleBrokerLoginWatch)
 	mux.HandleFunc("/api/brokers/login-watch/stop", s.handleBrokerLoginWatchStop)
@@ -947,6 +968,49 @@ func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Requ
 		if resp.Account != nil {
 			s.Broadcast("account", *resp.Account)
 		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleBrokerSmartConnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req broker.OneClickConnectRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	defer cancel()
+	resp, err := s.Brokers.SmartConnect(ctx, req, func(ws broker.LoginWatchStatus, brokers []types.BrokerProfile) {
+		s.Broadcast("loginWatch", ws)
+		s.Broadcast("brokers", brokers)
+		if ws.Phase == "connected" {
+			if ws.Account != nil {
+				s.Broadcast("account", *ws.Account)
+			}
+			if ws.Positions != nil {
+				s.Broadcast("positions", ws.Positions)
+			}
+		}
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if resp.Connected {
+		s.Broadcast("brokers", resp.Brokers)
+		if resp.Account != nil {
+			s.Broadcast("account", *resp.Account)
+		}
+		if resp.Positions != nil {
+			s.Broadcast("positions", resp.Positions)
+		}
+	}
+	if resp.Watch != nil {
+		s.Broadcast("loginWatch", *resp.Watch)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

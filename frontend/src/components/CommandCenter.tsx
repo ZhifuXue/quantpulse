@@ -387,23 +387,37 @@ export const CommandCenter: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Compact Active Auto-Trading Strategies List (Plain Chinese Only!) */}
-      <div className="qp-card">
-        <div className="qp-card-header">
-          <div>
-            <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>正在全自动托管交易的策略 ({bots.length})</h2>
-            <div className="qp-card-sub">软件直接对接券商接口按行情自动买卖并设好止损保护，无需人工干预，随时可暂停</div>
-          </div>
-          <button type="button" className="qp-btn qp-btn-sm" onClick={() => onJumpTab('autopilot')}>
-            + 添加自动交易策略
+      {/* Compact Active Auto-Trading Strategies (Slim 1-line strip when empty; full table when running!) */}
+      {bots.length === 0 ? (
+        <div
+          className="qp-card"
+          style={{
+            padding: '12px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            全自动托管策略：暂未开启（点右侧按钮选好组合即可无人值守自动低买高卖）
+          </span>
+          <button type="button" className="qp-btn qp-btn-sm qp-btn-primary" onClick={() => onJumpTab('autopilot')}>
+            + 开启自动交易
           </button>
         </div>
-
-        {bots.length === 0 ? (
-          <div style={{ padding: '16px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-            还没有开启全自动托管。点击右上角「开启全自动交易」，选好股票和账户即可无人值守自动运行。
+      ) : (
+        <div className="qp-card">
+          <div className="qp-card-header">
+            <div>
+              <h2 className="qp-card-title" style={{ fontSize: 15.5 }}>正在全自动托管的策略 ({bots.length})</h2>
+              <div className="qp-card-sub">自动盯盘买卖并带止损保护，断线自动后台重连</div>
+            </div>
+            <button type="button" className="qp-btn qp-btn-sm" onClick={() => onJumpTab('autopilot')}>
+              + 添加策略
+            </button>
           </div>
-        ) : (
           <div className="qp-table-wrap">
             <table className="qp-table">
               <thead>
@@ -492,20 +506,20 @@ export const CommandCenter: React.FC<Props> = ({
               </tbody>
             </table>
           </div>
-        )}
-      </div>
-
-      {/* Optional Equity Curve only in Pro Mode so Beginner Home stays super airy */}
-      {uiMode === 'pro' && equityHistory.length > 1 && (
-        <div className="qp-card">
-          <div className="qp-card-header">
-            <div>
-              <h2 className="qp-card-title">资产走势曲线</h2>
-              <div className="qp-card-sub">实时记录账号净值变化</div>
-            </div>
-          </div>
-          <EquityChart points={equityHistory} theme={theme} height={220} />
         </div>
+      )}
+
+      {/* Folded Equity Curve Drawer (keeps home page airy while staying 1 click away!) */}
+      {equityHistory.length > 1 && (
+        <details className="qp-drawer" open={uiMode === 'pro'}>
+          <summary>
+            <span>📈 资产走势曲线（实时净值变化）</span>
+            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)' }}>点此展开</span>
+          </summary>
+          <div className="qp-drawer-body">
+            <EquityChart points={equityHistory} theme={theme} height={220} />
+          </div>
+        </details>
       )}
     </div>
   );

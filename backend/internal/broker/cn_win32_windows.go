@@ -25,30 +25,39 @@ import (
 // Reads live cash & holdings directly from Win32 controls/grid and dispatches unattended BUY/SELL orders.
 
 var (
-	win32Mu sync.Mutex
+	win32Mu         sync.Mutex
+	win32CacheAt    time.Time
+	win32CacheBroker string
+	win32CacheAcct  types.AccountSnapshot
+	win32CachePos   []types.Position
 
 	modUser32   = syscall.NewLazyDLL("user32.dll")
 	modKernel32 = syscall.NewLazyDLL("kernel32.dll")
 
-	procEnumWindows              = modUser32.NewProc("EnumWindows")
-	procEnumChildWindows         = modUser32.NewProc("EnumChildWindows")
-	procGetWindowTextW           = modUser32.NewProc("GetWindowTextW")
-	procGetWindowTextLengthW     = modUser32.NewProc("GetWindowTextLengthW")
-	procGetClassNameW            = modUser32.NewProc("GetClassNameW")
-	procIsWindowVisible          = modUser32.NewProc("IsWindowVisible")
-	procGetDlgCtrlID             = modUser32.NewProc("GetDlgCtrlID")
-	procGetDlgItem               = modUser32.NewProc("GetDlgItem")
-	procSendMessageW             = modUser32.NewProc("SendMessageW")
-	procPostMessageW             = modUser32.NewProc("PostMessageW")
-	procSetForegroundWindow      = modUser32.NewProc("SetForegroundWindow")
-	procShowWindow               = modUser32.NewProc("ShowWindow")
-	procKeybdEvent               = modUser32.NewProc("keybd_event")
-	procOpenClipboard            = modUser32.NewProc("OpenClipboard")
-	procCloseClipboard           = modUser32.NewProc("CloseClipboard")
-	procEmptyClipboard           = modUser32.NewProc("EmptyClipboard")
-	procGetClipboardData         = modUser32.NewProc("GetClipboardData")
-	procGlobalLock               = modKernel32.NewProc("GlobalLock")
-	procGlobalUnlock             = modKernel32.NewProc("GlobalUnlock")
+	procEnumWindows         = modUser32.NewProc("EnumWindows")
+	procEnumChildWindows    = modUser32.NewProc("EnumChildWindows")
+	procGetWindowTextW      = modUser32.NewProc("GetWindowTextW")
+	procGetWindowTextLengthW = modUser32.NewProc("GetWindowTextLengthW")
+	procGetClassNameW       = modUser32.NewProc("GetClassNameW")
+	procIsWindowVisible     = modUser32.NewProc("IsWindowVisible")
+	procGetDlgCtrlID        = modUser32.NewProc("GetDlgCtrlID")
+	procGetDlgItem          = modUser32.NewProc("GetDlgItem")
+	procGetParent           = modUser32.NewProc("GetParent")
+	procSendMessageW        = modUser32.NewProc("SendMessageW")
+	procPostMessageW        = modUser32.NewProc("PostMessageW")
+	procSetForegroundWindow = modUser32.NewProc("SetForegroundWindow")
+	procShowWindow          = modUser32.NewProc("ShowWindow")
+	procKeybdEvent          = modUser32.NewProc("keybd_event")
+	procOpenClipboard       = modUser32.NewProc("OpenClipboard")
+	procCloseClipboard      = modUser32.NewProc("CloseClipboard")
+	procEmptyClipboard      = modUser32.NewProc("EmptyClipboard")
+	procGetClipboardData    = modUser32.NewProc("GetClipboardData")
+	procSetClipboardData    = modUser32.NewProc("SetClipboardData")
+	procGlobalAlloc         = modKernel32.NewProc("GlobalAlloc")
+	procGlobalSize          = modKernel32.NewProc("GlobalSize")
+	procGlobalLock          = modKernel32.NewProc("GlobalLock")
+	procGlobalUnlock        = modKernel32.NewProc("GlobalUnlock")
+	procRtlMoveMemory       = modKernel32.NewProc("RtlMoveMemory")
 )
 
 const (
@@ -59,6 +68,8 @@ const (
 	wmKeyUp         = 0x0101
 	wmCommand       = 0x0111
 	bmClick         = 0x00F5
+	enChange        = 0x0300
+	gmemMoveable    = 0x0002
 
 	vkReturn  = 0x0D
 	vkControl = 0x11
@@ -87,10 +98,11 @@ const (
 
 // NativeWin32BrokerInfo describes an active logged-in desktop broker trading window discovered on Windows.
 type NativeWin32BrokerInfo struct {
-	Found       bool   `json:"found"`
-	HWND        uintptr `json:"-"`
-	WindowTitle string `json:"windowTitle"`
-	ClientKind  string `json:"clientKind"` // ths_xiadan | tdx_client
+	Found         bool    `json:"found"`
+	HWND          uintptr `json:"-"`
+	WindowTitle   string  `json:"windowTitle"`
+	ClientKind    string  `json:"clientKind"` // ths_xiadan | login_dialog | unsupported_tdx
+	ReadyForTrade bool    `json:"readyForTrade"`
 }
 
 func getWindowText(hwnd uintptr) string {
@@ -125,6 +137,12 @@ func setControlText(hwnd uintptr, text string) {
 		return
 	}
 	procSendMessageW.Call(hwnd, wmSetText, 0, uintptr(unsafe.Pointer(u16)))
+	// Notify parent dialog with EN_CHANGE so xiadan.exe immediately refreshes quote/name for the code
+	if parent, _, _ := procGetParent.Call(hwnd); parent != 0 {
+		ctrlID, _, _ := procGetDlgCtrlID.Call(hwnd)
+		wParam := (uintptr(enChange) << 16) | (ctrlID & 0xFFFF)
+		procSendMessageW.Call(parent, wmCommand, wParam, hwnd)
+	}
 }
 
 func findChildByCtrlID(root uintptr, targetID int) uintptr {
@@ -160,6 +178,21 @@ func findChildByTitle(root uintptr, keywords []string) uintptr {
 	return found
 }
 
+func collectDialogText(root uintptr) string {
+	var parts []string
+	cb := syscall.NewCallback(func(child uintptr, _ uintptr) uintptr {
+		cls := strings.ToLower(getClassName(child))
+		if cls == "static" || cls == "edit" {
+			if txt := strings.TrimSpace(getWindowText(child)); txt != "" {
+				parts = append(parts, txt)
+			}
+		}
+		return 1
+	})
+	procEnumChildWindows.Call(root, cb, 0)
+	return strings.Join(parts, " ")
+}
+
 func sendHotkey(hwnd uintptr, vk uintptr) {
 	procPostMessageW.Call(hwnd, wmKeyDown, vk, 0)
 	time.Sleep(35 * time.Millisecond)
@@ -186,23 +219,56 @@ func readClipboardText() string {
 	if hMem == 0 {
 		return ""
 	}
+	sz, _, _ := procGlobalSize.Call(hMem)
+	if sz < 2 {
+		return ""
+	}
+	const maxBytes = 512 * 1024
+	if sz > maxBytes {
+		sz = maxBytes
+	}
 	ptr, _, _ := procGlobalLock.Call(hMem)
 	if ptr == 0 {
 		return ""
 	}
 	defer procGlobalUnlock.Call(hMem)
 
-	// Read null-terminated UTF-16 string safely (max 512 KB)
-	const maxUnits = 262144
-	var units []uint16
-	for i := 0; i < maxUnits; i++ {
-		ch := *(*uint16)(unsafe.Pointer(ptr + uintptr(i)*2))
+	units := make([]uint16, sz/2)
+	if len(units) == 0 {
+		return ""
+	}
+	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&units[0])), ptr, uintptr(len(units)*2))
+	for i, ch := range units {
 		if ch == 0 {
+			units = units[:i]
 			break
 		}
-		units = append(units, ch)
 	}
 	return string(utf16.Decode(units))
+}
+
+func writeClipboardText(text string) {
+	if text == "" {
+		return
+	}
+	u16 := utf16.Encode([]rune(text))
+	u16 = append(u16, 0)
+	byteLen := uintptr(len(u16) * 2)
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
+	if hMem == 0 {
+		return
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return
+	}
+	procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&u16[0])), byteLen)
+	procGlobalUnlock.Call(hMem)
+	if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+		procEmptyClipboard.Call()
+		procSetClipboardData.Call(cfUnicodeText, hMem)
+		procCloseClipboard.Call()
+	}
 }
 
 func clearClipboard() {
@@ -212,10 +278,13 @@ func clearClipboard() {
 	}
 }
 
-func autoConfirmPopupDialogs(parentTitle string) {
-	// Dismiss standard broker entrust confirmation / notification dialogs automatically
+// autoConfirmPopupDialogs automatically confirms entrust popups and returns any broker rejection reason text.
+func autoConfirmPopupDialogs(parentTitle string) string {
+	rejectKeywords := []string{"不足", "失败", "错误", "非交易", "无效", "超出", "停牌", "锁定", "禁止", "不能", "未开通", "限售"}
+	var rejectReason string
+
 	for attempt := 0; attempt < 4; attempt++ {
-		time.Sleep(180 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
 		var dialogHWND uintptr
 		cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
 			vis, _, _ := procIsWindowVisible.Call(hwnd)
@@ -234,15 +303,34 @@ func autoConfirmPopupDialogs(parentTitle string) {
 		if dialogHWND == 0 {
 			continue
 		}
+		body := collectDialogText(dialogHWND)
+		for _, kw := range rejectKeywords {
+			if strings.Contains(body, kw) && !strings.Contains(body, "成功") {
+				rejectReason = body
+				break
+			}
+		}
 		if btn := findChildByTitle(dialogHWND, []string{"是(Y)", "确定", "确认", "是(&Y)"}); btn != 0 {
 			procSendMessageW.Call(btn, bmClick, 0, 0)
 		} else {
 			sendHotkey(dialogHWND, vkReturn)
 		}
 	}
+	return rejectReason
 }
 
-// DetectNativeWin32Broker scans visible Windows top-level windows for a logged-in 同花顺 (xiadan.exe) or 券商通达信 trading terminal.
+func hasStandardTHSTradeControls(hwnd uintptr) bool {
+	if findChildByCtrlID(hwnd, thsCtrlStockCode) != 0 && findChildByCtrlID(hwnd, thsCtrlSubmitBtn) != 0 {
+		return true
+	}
+	if findChildByCtrlID(hwnd, thsCtrlAvailCash) != 0 || findChildByCtrlID(hwnd, thsCtrlTotalAsset) != 0 || findChildByCtrlID(hwnd, thsCtrlGridList) != 0 {
+		return true
+	}
+	return false
+}
+
+// DetectNativeWin32Broker scans visible Windows top-level windows for a logged-in standard 同花顺 (xiadan.exe) trading terminal.
+// Strictly rejects unauthenticated login dialogs and flags incompatible TDX shells honestly so autopilot never fake-connects.
 func DetectNativeWin32Broker() NativeWin32BrokerInfo {
 	var best NativeWin32BrokerInfo
 	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
@@ -254,13 +342,34 @@ func DetectNativeWin32Broker() NativeWin32BrokerInfo {
 		if title == "" {
 			return 1
 		}
-		if strings.Contains(title, "网上股票交易系统") || strings.Contains(title, "同花顺") && strings.Contains(title, "交易") {
-			best = NativeWin32BrokerInfo{Found: true, HWND: hwnd, WindowTitle: title, ClientKind: "ths_xiadan"}
+		// Never treat a login/password prompt window as a logged-in trading panel!
+		if strings.Contains(title, "用户登录") || strings.Contains(title, "交易登录") || strings.Contains(title, "通讯密码") {
+			if !best.Found {
+				best = NativeWin32BrokerInfo{Found: true, HWND: hwnd, WindowTitle: title, ClientKind: "login_dialog", ReadyForTrade: false}
+			}
+			return 1
+		}
+		// Standard 同花顺/核新 independent order client (supports 国投/原安信 and 100+ CN brokers reliably)
+		if strings.Contains(title, "网上股票交易系统") || strings.Contains(title, "核新网上交易") || (strings.Contains(title, "同花顺") && strings.Contains(title, "交易")) {
+			ready := hasStandardTHSTradeControls(hwnd)
+			best = NativeWin32BrokerInfo{Found: true, HWND: hwnd, WindowTitle: title, ClientKind: "ths_xiadan", ReadyForTrade: ready}
+			if ready {
+				return 0
+			}
+			return 1
+		}
+		// Check if any other visible broker window happens to embed the standard THS/Hexin trading controls
+		if hasStandardTHSTradeControls(hwnd) {
+			best = NativeWin32BrokerInfo{Found: true, HWND: hwnd, WindowTitle: title, ClientKind: "ths_xiadan", ReadyForTrade: true}
 			return 0
 		}
-		if strings.Contains(title, "通达信网上交易") || strings.Contains(title, "智远一户通") || strings.Contains(title, "国投证券") && strings.Contains(title, "交易") {
-			if !best.Found {
-				best = NativeWin32BrokerInfo{Found: true, HWND: hwnd, WindowTitle: title, ClientKind: "tdx_client"}
+		// Detect proprietary TDX / broker shells honestly so we can advise switching to universal THS or official miniQMT
+		for _, kw := range []string{"通达信网上交易", "智远一户通", "国投证券", "东方财富", "华泰证券", "中信证券", "国泰君安", "广发证券", "银河证券", "海通证券", "招商证券"} {
+			if strings.Contains(title, kw) && (strings.Contains(title, "交易") || strings.Contains(title, "委托") || strings.Contains(title, "一户通")) {
+				if !best.Found {
+					best = NativeWin32BrokerInfo{Found: true, HWND: hwnd, WindowTitle: title, ClientKind: "unsupported_tdx", ReadyForTrade: false}
+				}
+				break
 			}
 		}
 		return 1
@@ -269,16 +378,74 @@ func DetectNativeWin32Broker() NativeWin32BrokerInfo {
 	return best
 }
 
+// InvalidateNativeWin32Cache forces the next portfolio read to refresh from the live broker grid.
+func InvalidateNativeWin32Cache() {
+	win32Mu.Lock()
+	win32CacheAt = time.Time{}
+	win32Mu.Unlock()
+}
+
 // NativeWin32ReadPortfolio reads real cash, total equity, and live stock positions directly from the active Windows broker client.
+// Uses non-intrusive background control reading and 25s grid caching + clipboard preservation so it NEVER hijacks user focus every 6 seconds.
 func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string) (types.AccountSnapshot, []types.Position, error) {
 	win32Mu.Lock()
 	defer win32Mu.Unlock()
 
 	info := DetectNativeWin32Broker()
 	if !info.Found {
-		return types.AccountSnapshot{}, nil, fmt.Errorf("未检测到已登录的同花顺/券商独立下单窗口，请先打开并登录您的券商交易端（如免费同花顺电脑版登录国投证券）")
+		return types.AccountSnapshot{}, nil, fmt.Errorf("未检测到已登录的同花顺独立下单窗口，请先打开并登录免费同花顺电脑版（支持国投等 100+ 券商）或券商官方 miniQMT")
+	}
+	if info.ClientKind == "login_dialog" {
+		return types.AccountSnapshot{}, nil, fmt.Errorf("检测到【%s】仍停留在登录框，请在官方窗口输入密码完成登录后自动接管", info.WindowTitle)
+	}
+	if !info.ReadyForTrade {
+		return types.AccountSnapshot{}, nil, fmt.Errorf("检测到【%s】属于非标准独立内核（控件加密，强行自动下单容易出错）。为保证 100%% 稳定全自动交易，请改用「免费同花顺电脑版」登录你的券商，或向客户经理免费开通「券商官方 miniQMT 接口」", info.WindowTitle)
 	}
 
+	parseCtrlFloat := func(ctrlID int) (float64, bool) {
+		h := findChildByCtrlID(info.HWND, ctrlID)
+		if h == 0 {
+			return 0, false
+		}
+		txt := strings.ReplaceAll(strings.TrimSpace(getWindowText(h)), ",", "")
+		if txt == "" {
+			return 0, true
+		}
+		v, err := strconv.ParseFloat(txt, 64)
+		return v, err == nil
+	}
+
+	// Fast non-intrusive background read if we already read the holdings grid within 25s
+	useFreshCache := !win32CacheAt.IsZero() && win32CacheBroker == brokerID && time.Since(win32CacheAt) < 25*time.Second
+	if useFreshCache {
+		cash, hasCash := parseCtrlFloat(thsCtrlAvailCash)
+		if !hasCash {
+			cash, hasCash = parseCtrlFloat(thsCtrlFundBal)
+		}
+		mv, hasMV := parseCtrlFloat(thsCtrlMarketVal)
+		equity, hasEq := parseCtrlFloat(thsCtrlTotalAsset)
+		if hasCash || hasMV || hasEq {
+			acct := win32CacheAcct
+			if hasCash && cash >= 0 {
+				acct.Cash = cash
+				acct.BuyingPower = cash
+			}
+			if hasMV && mv >= 0 {
+				acct.MarketValue = mv
+			}
+			if hasEq && equity > 0 {
+				acct.Equity = equity
+			} else if acct.Cash+acct.MarketValue > 0 {
+				acct.Equity = acct.Cash + acct.MarketValue
+			}
+			acct.UpdatedAt = time.Now().UTC().Unix()
+			posCopy := append([]types.Position(nil), win32CachePos...)
+			return acct, posCopy, nil
+		}
+	}
+
+	// Full sync: switch to F4 (资金股票) + F5 (刷新) and preserve user's clipboard before/after reading grid
+	savedClip := readClipboardText()
 	procShowWindow.Call(info.HWND, swRestore)
 	procSetForegroundWindow.Call(info.HWND)
 	sendHotkey(info.HWND, vkF4) // F4 = 资金股票
@@ -286,34 +453,34 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 	sendHotkey(info.HWND, vkF5) // F5 = 刷新真实资金与持仓
 	time.Sleep(260 * time.Millisecond)
 
-	parseCtrlFloat := func(ctrlID int) float64 {
-		h := findChildByCtrlID(info.HWND, ctrlID)
-		if h == 0 {
-			return 0
+	cash, hasCash := parseCtrlFloat(thsCtrlAvailCash)
+	if !hasCash || cash <= 0 {
+		if fb, ok := parseCtrlFloat(thsCtrlFundBal); ok {
+			cash = fb
+			hasCash = true
 		}
-		txt := strings.ReplaceAll(strings.TrimSpace(getWindowText(h)), ",", "")
-		v, _ := strconv.ParseFloat(txt, 64)
-		return v
 	}
+	mv, hasMV := parseCtrlFloat(thsCtrlMarketVal)
+	equity, hasEq := parseCtrlFloat(thsCtrlTotalAsset)
 
-	cash := parseCtrlFloat(thsCtrlAvailCash)
-	if cash <= 0 {
-		cash = parseCtrlFloat(thsCtrlFundBal)
-	}
-	mv := parseCtrlFloat(thsCtrlMarketVal)
-	equity := parseCtrlFloat(thsCtrlTotalAsset)
-
-	// Read holdings grid via Ctrl+C on the grid control (zero Python / zero OCR)
 	var positions []types.Position
-	if grid := findChildByCtrlID(info.HWND, thsCtrlGridList); grid != 0 {
+	grid := findChildByCtrlID(info.HWND, thsCtrlGridList)
+	if grid != 0 {
 		clearClipboard()
 		procSetForegroundWindow.Call(info.HWND)
 		procSendMessageW.Call(grid, 0x0007 /* WM_SETFOCUS */, 0, 0)
 		time.Sleep(90 * time.Millisecond)
 		sendCtrlC()
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(220 * time.Millisecond)
 		tsv := readClipboardText()
 		positions = parseWin32HoldingsTSV(brokerID, tsv)
+	}
+	if savedClip != "" {
+		writeClipboardText(savedClip)
+	}
+
+	if !hasCash && !hasMV && !hasEq && grid == 0 {
+		return types.AccountSnapshot{}, nil, fmt.Errorf("未读取到【%s】的资金与持仓面板，请确认同花顺独立下单已完全登录且未被锁屏弹窗遮挡", info.WindowTitle)
 	}
 
 	if mv <= 0 && len(positions) > 0 {
@@ -345,6 +512,11 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 		UnrealizedPnL: unreal,
 		UpdatedAt:     time.Now().UTC().Unix(),
 	}
+
+	win32CacheAt = time.Now()
+	win32CacheBroker = brokerID
+	win32CacheAcct = acct
+	win32CachePos = append([]types.Position(nil), positions...)
 	return acct, positions, nil
 }
 
@@ -354,8 +526,11 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 	defer win32Mu.Unlock()
 
 	info := DetectNativeWin32Broker()
-	if !info.Found {
-		return types.Order{}, fmt.Errorf("未检测到已登录的同花顺/券商独立下单窗口，无法自动下单")
+	if !info.Found || !info.ReadyForTrade {
+		if info.ClientKind == "login_dialog" {
+			return types.Order{}, fmt.Errorf("券商客户端正停留在登录框，请完成登录后软件将自动恢复下单")
+		}
+		return types.Order{}, fmt.Errorf("未检测到已登录的标准同花顺独立下单窗口，无法自动下单（建议使用免费同花顺电脑版或券商官方 miniQMT）")
 	}
 
 	sym := strings.ToLower(strings.TrimSpace(req.Symbol))
@@ -391,7 +566,7 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 	} else {
 		sendHotkey(info.HWND, vkF2) // F2 卖出
 	}
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(220 * time.Millisecond)
 
 	codeEdit := findChildByCtrlID(info.HWND, thsCtrlStockCode)
 	priceEdit := findChildByCtrlID(info.HWND, thsCtrlPrice)
@@ -402,15 +577,19 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 	}
 
 	setControlText(codeEdit, code6)
-	time.Sleep(180 * time.Millisecond)
+	time.Sleep(220 * time.Millisecond)
 	setControlText(priceEdit, fmt.Sprintf("%.2f", px))
-	time.Sleep(90 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	setControlText(qtyEdit, fmt.Sprintf("%.0f", qty))
-	time.Sleep(90 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	procSendMessageW.Call(submitBtn, bmClick, 0, 0)
 
-	// Automatically confirm the entrust popup & dismiss completion alert (zero human clicks!)
-	autoConfirmPopupDialogs(info.WindowTitle)
+	// Automatically confirm the entrust popup & capture any real broker rejection message
+	if rejectReason := autoConfirmPopupDialogs(info.WindowTitle); rejectReason != "" {
+		return types.Order{}, fmt.Errorf("券商拒绝本次委托：%s", rejectReason)
+	}
+	// Force next portfolio read to reflect the new fill immediately
+	win32CacheAt = time.Time{}
 
 	now := time.Now().UTC().Unix()
 	return types.Order{

@@ -148,3 +148,50 @@ func TestWindowsPortableVsSetupDetectionAndAsyncDownload(t *testing.T) {
 	}
 }
 
+func TestParallelManifestRaceAndCommitDetection(t *testing.T) {
+	if has, reason := CompareBuildsDetailed("1.0.0", 1798000000, "02a7a7f", "1.0.0", 1798000010, "99ff11a"); !has || reason != "newer_commit" {
+		t.Fatalf("expected newer_commit update detection, got has=%v reason=%s", has, reason)
+	}
+	if has, _ := CompareBuildsDetailed("1.0.0", 1798000000, "02a7a7f", "1.0.0", 1798000000, "02a7a7f"); has {
+		t.Fatalf("identical build should not trigger update")
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bad":
+			w.WriteHeader(http.StatusBadGateway)
+		case "/stale":
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				App:            "QuantPulse",
+				Version:        "1.0.0",
+				BuildTimestamp: 1798000000,
+				Commit:         "old1111",
+			})
+		case "/fresh":
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				App:            "QuantPulse",
+				Version:        "1.0.0",
+				BuildTimestamp: 1799000000,
+				Commit:         "new9999",
+				Notes:          "最新自动弹窗构建",
+			})
+		}
+	}))
+	defer ts.Close()
+
+	mgr := NewManager(t.TempDir(), nil)
+	mgr.localVer = "1.0.0"
+	mgr.localTS = 1798000000
+	mgr.localCommit = "old1111"
+	mgr.manifestURLs = []string{ts.URL + "/bad", ts.URL + "/stale", ts.URL + "/fresh"}
+
+	st, err := mgr.CheckNow("")
+	if err != nil {
+		t.Fatalf("parallel CheckNow failed: %v", err)
+	}
+	if !st.HasUpdate || st.LatestManifest == nil || st.LatestManifest.Commit != "new9999" {
+		t.Fatalf("expected freshest mirror to win and set HasUpdate=true, got %+v", st)
+	}
+}
+
+

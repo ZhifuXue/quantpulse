@@ -127,6 +127,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  smartConnectBroker: (payload: import('../types/quant').OneClickConnectPayload) =>
+    request<import('../types/quant').OneClickConnectResponse>('/api/brokers/smart-connect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   launchBrokerLogin: (payload: { brokerId?: string; brokerBrand: string; accountId?: string; endpoint?: string }) =>
     request<{ ok: boolean; watch: import('../types/quant').LoginWatchStatus; brokers: BrokerProfile[] }>(
       '/api/brokers/login-launch',

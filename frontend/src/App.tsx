@@ -103,7 +103,7 @@ export default function App() {
   const [wsLive, setWsLive] = useState(true);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const promptedBuildRef = useRef<number>(0);
+  const promptedBuildRef = useRef<string>('');
   const paperSnapshotRef = useRef<{ account: AccountSnapshot; positions: Position[] } | null>(null);
 
   const notify = useCallback((msg: string) => {
@@ -113,17 +113,12 @@ export default function App() {
     }, 4200);
   }, []);
 
+  // Automatically pop up the update dialog whenever a newer build is detected (per session, never permanently muted!)
   const maybeAutoPopupUpdate = useCallback((upd: UpdaterStatus) => {
     if (!upd.hasUpdate) return;
-    const remoteTs = upd.latestManifest?.buildTimestamp || 1;
-    if (promptedBuildRef.current === remoteTs) return;
-    try {
-      const dismissed = Number(window.localStorage.getItem('qp_dismissed_update_ts') || '0');
-      if (dismissed === remoteTs) return;
-    } catch {
-      // ignore storage restrictions
-    }
-    promptedBuildRef.current = remoteTs;
+    const buildKey = `${upd.latestManifest?.version || ''}:${upd.latestManifest?.buildTimestamp || 0}:${upd.latestManifest?.commit || ''}`;
+    if (promptedBuildRef.current === buildKey) return;
+    promptedBuildRef.current = buildKey;
     setUpdateModalOpen(true);
   }, []);
 
@@ -171,20 +166,32 @@ export default function App() {
     loadBootstrap().catch((e) => notify(`启动失败: ${e.message}`));
   }, [loadBootstrap, notify]);
 
-  // Automatic quiet update check 2.5s after opening app (pops up automatically if a newer version exists!)
+  // Fast automatic update check right after opening app (retries once if network was warming up; auto-pops modal on update!)
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    let retryTimer: number | undefined;
+    const runCheck = (allowRetry: boolean) => {
       api
         .checkUpdates()
         .then((res) => {
           if (res.status) {
             setData((prev) => (prev ? { ...prev, updater: res.status } : prev));
             maybeAutoPopupUpdate(res.status);
+            if (allowRetry && !res.status.hasUpdate && res.status.checkError) {
+              retryTimer = window.setTimeout(() => runCheck(false), 15000);
+            }
           }
         })
-        .catch(() => {});
-    }, 2500);
-    return () => window.clearTimeout(timer);
+        .catch(() => {
+          if (allowRetry) {
+            retryTimer = window.setTimeout(() => runCheck(false), 15000);
+          }
+        });
+    };
+    const timer = window.setTimeout(() => runCheck(true), 1200);
+    return () => {
+      window.clearTimeout(timer);
+      if (retryTimer) window.clearTimeout(retryTimer);
+    };
   }, [maybeAutoPopupUpdate]);
 
   useEffect(() => {
@@ -343,13 +350,7 @@ export default function App() {
   };
 
   const handleCloseUpdateModal = () => {
-    if (data?.updater.hasUpdate && data.updater.latestManifest?.buildTimestamp) {
-      try {
-        window.localStorage.setItem('qp_dismissed_update_ts', String(data.updater.latestManifest.buildTimestamp));
-      } catch {
-        // ignore
-      }
-    }
+    // Snooze for this session only — reopening the app (or a newer build arriving) will prompt again automatically!
     setUpdateModalOpen(false);
   };
 
@@ -396,61 +397,38 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Bottom-Left Compact Status & Prominent Update Button */}
+        {/* Minimal Bottom-Left Status Foot */}
         <div className="qp-sidebar-foot">
-          <div className="qp-health-card" style={{ gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
-              <span style={{ fontWeight: 650, color: 'var(--text-primary)', display: 'flex', alignItems: 'center' }}>
+          <div className="qp-health-card" style={{ gap: 6, padding: '10px 12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+              <span style={{ fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center' }}>
                 <span className={`qp-dot ${wsLive ? 'ok' : 'warn'}`} />
                 {wsLive ? '行情与引擎正常' : '正在重连...'}
               </span>
-              <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                 v{data.updater.localVersion}
               </span>
             </div>
 
-            <button
-              type="button"
-              id="btn-sidebar-update"
-              className={`qp-btn qp-btn-sm ${data.updater.hasUpdate ? 'qp-btn-primary' : ''}`}
-              style={{ width: '100%', height: 32, fontWeight: 650 }}
-              onClick={() => setUpdateModalOpen(true)}
-            >
-              {data.updater.hasUpdate ? '🔔 发现新版本 · 点此更新' : '检查软件更新'}
-            </button>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, paddingTop: 2 }}>
+            {data.updater.hasUpdate && (
               <button
                 type="button"
-                id="nav-risk"
-                onClick={() => setTab('risk')}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  padding: 0,
-                  cursor: 'pointer',
-                  color: tab === 'risk' ? 'var(--accent)' : 'var(--text-muted)',
-                  fontWeight: tab === 'risk' ? 650 : 500,
-                }}
+                id="btn-sidebar-update"
+                className="qp-btn qp-btn-sm qp-btn-primary"
+                style={{ width: '100%', height: 30, fontWeight: 650 }}
+                onClick={() => setUpdateModalOpen(true)}
               >
-                安全风控设置
+                <span className="qp-update-dot" />
+                发现新版本 · 点此更新
               </button>
-              <a
-                href="https://zhifuxue.github.io/quantpulse/#quickstart"
-                target="_blank"
-                rel="noreferrer"
-                style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'none' }}
-              >
-                小白教程 ↗
-              </a>
-            </div>
+            )}
           </div>
         </div>
       </aside>
 
       {/* Main Workspace */}
       <div className="qp-main">
-        {/* Ultra-Clean Top Header: Only Title + Update Button + Safety Stop + Settings Gear */}
+        {/* Ultra-Clean Top Header: Title + Update Button + Emergency Stop + Settings Menu */}
         <header className="qp-header">
           <div className="qp-header-left">
             <h1 className="qp-page-title">{pageTitle}</h1>
@@ -464,7 +442,14 @@ export default function App() {
               className={`qp-btn qp-btn-sm ${data.updater.hasUpdate ? 'qp-btn-primary' : ''}`}
               onClick={() => setUpdateModalOpen(true)}
             >
-              {data.updater.hasUpdate ? '⬆ 有新版本 · 一键更新' : '检查更新'}
+              {data.updater.hasUpdate ? (
+                <>
+                  <span className="qp-update-dot" />
+                  有新版本 · 一键更新
+                </>
+              ) : (
+                '检查更新'
+              )}
             </button>
 
             <button
@@ -483,7 +468,7 @@ export default function App() {
                 className="qp-btn qp-btn-sm"
                 onClick={() => setSettingsOpen((v) => !v)}
               >
-                ⚙ 设置
+                ⚙ 更多
               </button>
               {settingsOpen && (
                 <div
@@ -519,10 +504,11 @@ export default function App() {
                     }}
                   >
                     <span>专业极客菜单</span>
-                    <strong>{uiMode === 'pro' ? '已开启' : '已隐藏'}</strong>
+                    <strong>{uiMode === 'pro' ? '已开启' : '已收纳'}</strong>
                   </button>
                   <button
                     type="button"
+                    id="nav-risk"
                     className="qp-btn qp-btn-sm"
                     style={{ justifyContent: 'space-between' }}
                     onClick={() => {
@@ -533,6 +519,17 @@ export default function App() {
                     <span>安全风控与缓存</span>
                     <strong>打开 →</strong>
                   </button>
+                  <a
+                    href="https://zhifuxue.github.io/quantpulse/#quickstart"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="qp-btn qp-btn-sm"
+                    style={{ justifyContent: 'space-between', textDecoration: 'none' }}
+                    onClick={() => setSettingsOpen(false)}
+                  >
+                    <span>新手图文教程</span>
+                    <strong>查看 ↗</strong>
+                  </a>
                 </div>
               )}
             </div>

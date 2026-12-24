@@ -147,7 +147,7 @@ func (r *Registry) LaunchBrokerLogin(
 
 	launchedExe := ""
 	if runtime.GOOS == "windows" {
-		if exe := pickBrokerLoginExecutable(scan); exe != "" {
+		if exe := pickBrokerLoginExecutable(scan, preset); exe != "" {
 			cmd := exec.Command(exe)
 			cmd.Dir = filepath.Dir(exe)
 			if serr := cmd.Start(); serr == nil {
@@ -163,11 +163,11 @@ func (r *Registry) LaunchBrokerLogin(
 	msg := ""
 	if launchedExe != "" {
 		phase = "launched"
-		msg = fmt.Sprintf("已为你打开【%s】官方安全登录窗口（%s）。请在弹出的官方窗口输入密码/验证码登录，登完后本软件将在 2 秒内自动接管全自动交易，无需回来再点配置！", preset.ShortName, filepath.Base(launchedExe))
+		msg = fmt.Sprintf("已为你打开【%s】官方安全登录窗口（%s）。请在弹出的窗口输入密码登录，登完后 2 秒内软件自动接管全自动交易，不用回来再点！", preset.ShortName, filepath.Base(launchedExe))
 	} else if runtime.GOOS == "windows" {
-		msg = fmt.Sprintf("检测到本机尚未安装【%s】交易端（受证监会安全规定，券商登录密码必须在券商官方端或免费同花顺正版端内输入）。请点击下方一键获取官方正版客户端并登录，本软件已在后台自动守望，登录完成 2 秒内自动接管！", preset.ShortName)
+		msg = fmt.Sprintf("本机暂未检测到已登录的【%s】客户端（受证监会规定，密码须在官方客户端内输入）。点下方获取「免费同花顺电脑版」（1 个软件支持国投等 100+ 券商）并登录，后台正在自动守望，登完 2 秒自动接管！", preset.ShortName)
 	} else {
-		msg = fmt.Sprintf("当前为 %s 系统（国内 A 股券商官方登录端仅支持 Windows）。你可以在下方使用「远程券商网关直连」对接 Windows/云电脑上的 QMT/同花顺，或直接用「美股 Alpaca / 炒币币安欧易」免装任何客户端直接登录交易！", runtime.GOOS)
+		msg = fmt.Sprintf("当前为 %s 系统（国内 A 股券商官方端仅支持 Windows）。你可以展开下方「手动指定连接方式」填 Windows/云主机网关地址远程全自动买卖 A 股，或切到「美股 / 炒币」免装软件直接全自动交易！", runtime.GOOS)
 	}
 
 	watchCtx, watchCancel := context.WithCancel(context.Background())
@@ -204,6 +204,103 @@ func (r *Registry) LaunchBrokerLogin(
 	return st
 }
 
+// SmartConnectResponse combines immediate connection result with optional background auto-attach watcher state.
+type SmartConnectResponse struct {
+	OneClickConnectResponse
+	Watch *LoginWatchStatus `json:"watch,omitempty"`
+}
+
+// SmartConnect is the single unified 1-button connection entry across all 4 markets:
+// tries every direct unattended channel in optimal order, and for A-shares seamlessly launches login + starts the 2s auto-attach watcher if not logged in yet.
+func (r *Registry) SmartConnect(
+	ctx context.Context,
+	req OneClickConnectRequest,
+	onWatchUpdate func(st LoginWatchStatus, brokers []types.BrokerProfile),
+) (SmartConnectResponse, error) {
+	id := strings.ToLower(strings.TrimSpace(req.BrokerID))
+	if id == "" {
+		id = "ths"
+		req.BrokerID = "ths"
+	}
+
+	// Non-CN markets go straight through OneClickConnect (auto EA deploy / auto proxy / auto live-vs-testnet)
+	if id != "ths" && id != "tencent" {
+		res, err := r.OneClickConnect(ctx, req)
+		if err != nil {
+			return SmartConnectResponse{}, err
+		}
+		if res.Connected && len(res.Positions) == 0 {
+			if ad, aerr := r.Get(id); aerr == nil {
+				pctx, pcancel := context.WithTimeout(ctx, 4*time.Second)
+				if pos, perr := ad.GetPositions(pctx); perr == nil {
+					res.Positions = pos
+				}
+				pcancel()
+			}
+		}
+		return SmartConnectResponse{OneClickConnectResponse: res}, nil
+	}
+
+	// A-shares: if user explicitly supplied a remote gateway endpoint, try direct_api first; otherwise auto_pc (gateway -> QMT -> Win32)
+	if strings.TrimSpace(req.ConnectStyle) == "" {
+		if ep := strings.TrimSpace(req.Endpoint); ep != "" && !strings.Contains(ep, "127.0.0.1") && !strings.Contains(ep, "localhost") {
+			req.ConnectStyle = "direct_api"
+		} else {
+			req.ConnectStyle = "auto_pc"
+		}
+	}
+
+	res, err := r.OneClickConnect(ctx, req)
+	if err != nil {
+		return SmartConnectResponse{}, err
+	}
+	if res.Connected {
+		if len(res.Positions) == 0 {
+			if ad, aerr := r.Get(id); aerr == nil {
+				pctx, pcancel := context.WithTimeout(ctx, 4*time.Second)
+				if pos, perr := ad.GetPositions(pctx); perr == nil {
+					res.Positions = pos
+				}
+				pcancel()
+			}
+		}
+		preset := ResolveCNBroker(req.BrokerBrand)
+		watch := LoginWatchStatus{
+			Active:              false,
+			BrokerID:            id,
+			BrokerBrand:         preset.ID,
+			BrokerLabel:         preset.Name,
+			Phase:               "connected",
+			OfficialDownloadURL: preset.OfficialDownloadURL,
+			THSDownloadURL:      thsUniversalDownloadURL,
+			Message:             res.Message,
+			ConnectedMode:       res.ModeUsed,
+			Account:             res.Account,
+			Positions:           res.Positions,
+		}
+		return SmartConnectResponse{OneClickConnectResponse: res, Watch: &watch}, nil
+	}
+
+	// Not logged in / reachable yet -> auto-launch matched broker login window & start background 2s auto-attach watcher!
+	watch := r.LaunchBrokerLogin(ctx, id, req.BrokerBrand, req.AccountID, req.Endpoint, onWatchUpdate)
+	if watch.Phase == "connected" && watch.Account != nil {
+		res.Connected = true
+		res.ModeUsed = watch.ConnectedMode
+		res.Account = watch.Account
+		res.Positions = watch.Positions
+		res.Message = watch.Message
+		res.Brokers = r.ListProfiles()
+		return SmartConnectResponse{OneClickConnectResponse: res, Watch: &watch}, nil
+	}
+	if strings.TrimSpace(watch.Message) != "" && res.ModeUsed == "scan_only" {
+		// Preserve specific Win32 incompatible-shell diagnostic when present; otherwise use the helpful watch message
+		if !strings.Contains(res.Message, "控件加密") && !strings.Contains(res.Message, "停留在登录框") {
+			res.Message = watch.Message
+		}
+	}
+	return SmartConnectResponse{OneClickConnectResponse: res, Watch: &watch}, nil
+}
+
 func (r *Registry) runLoginAutoAttachLoop(
 	ctx context.Context,
 	brokerID string,
@@ -226,7 +323,7 @@ func (r *Registry) runLoginAutoAttachLoop(
 				globalLoginWatch.mu.Lock()
 				globalLoginWatch.status.Active = false
 				globalLoginWatch.status.Phase = "timeout"
-				globalLoginWatch.status.Message = "自动等待登录已超时（10分钟）；完成登录后随时再点一次「立即登录/自动接管」即可。"
+				globalLoginWatch.status.Message = "自动等待登录已超时（10分钟）；完成登录后随时再点一次「一键智能连接」即可。"
 				st := globalLoginWatch.status
 				globalLoginWatch.mu.Unlock()
 				if onUpdate != nil {
@@ -251,7 +348,9 @@ func (r *Registry) runLoginAutoAttachLoop(
 
 			if err == nil && res.Connected {
 				var pos []types.Position
-				if ad, aerr := r.Get(brokerID); aerr == nil {
+				if len(res.Positions) > 0 {
+					pos = res.Positions
+				} else if ad, aerr := r.Get(brokerID); aerr == nil {
 					pctx, pcancel := context.WithTimeout(context.Background(), 3*time.Second)
 					pos, _ = ad.GetPositions(pctx)
 					pcancel()
@@ -282,28 +381,50 @@ func (r *Registry) runLoginAutoAttachLoop(
 	}
 }
 
-func pickBrokerLoginExecutable(scan *LocalEnvScanResult) string {
+func pickBrokerLoginExecutable(scan *LocalEnvScanResult, preset CNBrokerPreset) string {
 	if scan == nil {
 		return ""
 	}
-	// Prefer official QMT launcher if QMT is installed
-	for _, udir := range scan.QMTDirs {
-		parent := filepath.Dir(udir)
-		for _, cand := range []string{
-			filepath.Join(parent, "bin.x64", "XtMiniQmt.exe"),
-			filepath.Join(parent, "bin.x64", "XtItClient.exe"),
-			filepath.Join(parent, "XtMiniQmt.exe"),
-		} {
-			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-				return cand
+	// 1. Prefer official QMT launcher matching the selected broker (or first QMT if only one exists)
+	if len(scan.QMTDirs) > 0 {
+		ordered := make([]string, 0, len(scan.QMTDirs))
+		best := pickMatchedPath(scan.QMTDirs, preset.QMTKeywords)
+		if best != "" {
+			ordered = append(ordered, best)
+		}
+		for _, udir := range scan.QMTDirs {
+			if udir != best {
+				ordered = append(ordered, udir)
+			}
+		}
+		for _, udir := range ordered {
+			parent := filepath.Dir(udir)
+			for _, cand := range []string{
+				filepath.Join(parent, "bin.x64", "XtMiniQmt.exe"),
+				filepath.Join(parent, "bin.x64", "XtItClient.exe"),
+				filepath.Join(parent, "XtMiniQmt.exe"),
+			} {
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					return cand
+				}
 			}
 		}
 	}
+	// 2. Prefer universal 同花顺 xiadan.exe (supports 国投 and 100+ brokers with standard stable controls)
 	if len(scan.XiadanPaths) > 0 {
 		return scan.XiadanPaths[0]
 	}
+	// 3. Only fall back to TDX if it explicitly matches the selected broker's keywords
 	if len(scan.TDXPaths) > 0 {
-		return scan.TDXPaths[0]
+		for _, p := range scan.TDXPaths {
+			lp := strings.ToLower(p)
+			for _, kw := range preset.TDXKeywords {
+				kw = strings.ToLower(strings.TrimSpace(kw))
+				if kw != "" && strings.Contains(lp, kw) {
+					return p
+				}
+			}
+		}
 	}
 	return ""
 }

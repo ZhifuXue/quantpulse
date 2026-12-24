@@ -240,6 +240,7 @@ export interface OneClickConnectResponse {
   brokers: BrokerProfile[];
   account?: AccountSnapshot;
   positions?: Position[];
+  watch?: LoginWatchStatus;
 }
 
 export interface StrategyMeta {
@@ -533,6 +534,7 @@ export interface UpdaterStatus {
     version: string;
     buildTimestamp: number;
     buildTimeISO: string;
+    commit?: string;
     portalUrl: string;
     githubUrl: string;
     driveFolderUrl?: string;

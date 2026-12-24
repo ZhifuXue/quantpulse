@@ -687,3 +687,77 @@ input[type='range'].qp-slider::-webkit-slider-thumb {
     grid-template-columns: 1fr;
   }
 }
+
+/* Clean Collapsible Foldout Drawers (keeps every feature without clutter!) */
+details.qp-drawer {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  transition: border-color 0.15s ease;
+}
+
+details.qp-drawer[open] {
+  border-color: var(--border-strong);
+}
+
+details.qp-drawer > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+details.qp-drawer > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.qp-drawer > summary::before {
+  content: '▸';
+  font-size: 12px;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  margin-right: 6px;
+  display: inline-block;
+}
+
+details.qp-drawer[open] > summary::before {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.qp-drawer-body {
+  padding: 0 16px 16px;
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 14px;
+}
+
+/* Pulsing New-Version Red Dot */
+.qp-update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  display: inline-block;
+  box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);
+  animation: qpPulseRed 1.8s infinite;
+}
+
+@keyframes qpPulseRed {
+  0% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+  }
+}
+

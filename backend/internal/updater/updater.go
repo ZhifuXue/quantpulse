@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,7 +32,10 @@ var (
 
 var DefaultManifestURLs = []string{
 	"https://zhifuxue.github.io/quantpulse/manifest.json",
+	"https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@main/release-manifest.json",
+	"https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@main/release-manifest.json",
 	"https://raw.githubusercontent.com/ZhifuXue/quantpulse/main/release-manifest.json",
+	"https://drive.usercontent.google.com/download?id=1TSWMJNLprvHUvS55MQU2vKoHdMZylU2x&export=download&confirm=t",
 }
 
 type PackageAsset struct {
@@ -256,6 +260,11 @@ func CompareSemver(a, b string) int {
 }
 
 func CompareBuilds(localVer string, localTS int64, remoteVer string, remoteTS int64) (bool, string) {
+	return CompareBuildsDetailed(localVer, localTS, "", remoteVer, remoteTS, "")
+}
+
+// CompareBuildsDetailed compares semver, buildTimestamp, and commit hash so users always get prompted for every new build.
+func CompareBuildsDetailed(localVer string, localTS int64, localCommit string, remoteVer string, remoteTS int64, remoteCommit string) (bool, string) {
 	cmp := CompareSemver(remoteVer, localVer)
 	if cmp > 0 {
 		return true, "new_version"
@@ -265,6 +274,11 @@ func CompareBuilds(localVer string, localTS int64, remoteVer string, remoteTS in
 	}
 	if localTS > 0 && remoteTS > localTS+30 {
 		return true, "newer_build_timestamp"
+	}
+	lc := strings.TrimSpace(localCommit)
+	rc := strings.TrimSpace(remoteCommit)
+	if lc != "" && lc != "dev" && lc != "release" && rc != "" && !strings.EqualFold(lc, rc) && (localTS == 0 || remoteTS >= localTS) {
+		return true, "newer_commit"
 	}
 	return false, "up_to_date"
 }
@@ -348,14 +362,30 @@ func (m *Manager) CleanupStaleArtifacts() (int, int64) {
 
 func (m *Manager) StartHourlyAutoCheck(interval time.Duration) {
 	if interval <= 0 {
-		interval = time.Hour
+		interval = 30 * time.Minute
 	}
+	m.mu.Lock()
+	m.status.PollIntervalSeconds = int(interval.Seconds())
+	m.mu.Unlock()
+
 	go func() {
-		select {
-		case <-time.After(2 * time.Second):
-			_, _ = m.CheckNow("")
-		case <-m.stopCh:
-			return
+		// Fast initial check right after launch, plus automatic early retries if Wi-Fi/proxy was still initializing
+		delays := []time.Duration{1500 * time.Millisecond, 12 * time.Second, 45 * time.Second}
+		for i, d := range delays {
+			select {
+			case <-time.After(d):
+				if i > 0 {
+					m.mu.RLock()
+					ok := m.status.LatestManifest != nil && m.status.CheckError == ""
+					m.mu.RUnlock()
+					if ok {
+						break
+					}
+				}
+				_, _ = m.CheckNow("")
+			case <-m.stopCh:
+				return
+			}
 		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -385,12 +415,15 @@ func (m *Manager) Status() UpdateStatus {
 	return st
 }
 
-// detectLocalHTTPProxy quickly checks local Clash/v2rayN/Surge proxy ports as a fallback when direct GitHub/Drive fails.
+// detectLocalHTTPProxy checks env vars, Windows system proxy settings, and common Clash/v2rayN/Surge local ports.
 func detectLocalHTTPProxy() string {
 	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
 		if val := strings.TrimSpace(os.Getenv(envKey)); val != "" {
 			return val
 		}
+	}
+	if sysPx := strings.TrimSpace(detectSystemHTTPProxy()); sysPx != "" {
+		return sysPx
 	}
 	for _, port := range []int{7890, 7897, 10809, 10808, 6152, 1080, 20171} {
 		addr := fmt.Sprintf("127.0.0.1:%d", port)
@@ -413,6 +446,22 @@ func clientWithProxy(proxyStr string, timeout time.Duration) *http.Client {
 	}
 }
 
+func withCacheBuster(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	// Avoid mutating localhost test servers or Drive download URLs with strict query params
+	host := strings.ToLower(u.Hostname())
+	if host == "127.0.0.1" || host == "localhost" || strings.Contains(host, "google.com") {
+		return rawURL
+	}
+	q := u.Query()
+	q.Set("_t", strconv.FormatInt(time.Now().Unix()/60, 10))
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 	var urls []string
 	if strings.TrimSpace(overrideURL) != "" {
@@ -423,24 +472,58 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 		urls = append(urls, m.manifestURLs...)
 	}
 
+	type fetchRes struct {
+		src string
+		mf  *ReleaseManifest
+		err error
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	ch := make(chan fetchRes, len(urls))
+	for _, u := range urls {
+		go func(target string) {
+			mf, err := m.fetchManifestCtx(ctx, target)
+			ch <- fetchRes{src: target, mf: mf, err: err}
+		}(u)
+	}
+
 	var best *ReleaseManifest
 	var bestSrc string
 	var lastErr error
-	for _, u := range urls {
-		mf, err := m.fetchManifest(u)
-		if err != nil {
-			lastErr = err
-			continue
+	received := 0
+	var settleTimer *time.Timer
+	var settleCh <-chan time.Time
+
+	for received < len(urls) {
+		select {
+		case r := <-ch:
+			received++
+			if r.err != nil {
+				lastErr = r.err
+				continue
+			}
+			if best == nil {
+				best = r.mf
+				bestSrc = r.src
+				// Wait briefly (up to 1.4s) for any slightly slower mirror that may have a newer build timestamp
+				if len(urls) > 1 && settleTimer == nil {
+					settleTimer = time.NewTimer(1400 * time.Millisecond)
+					settleCh = settleTimer.C
+				}
+			} else if newer, _ := CompareBuildsDetailed(best.Version, best.BuildTimestamp, best.Commit, r.mf.Version, r.mf.BuildTimestamp, r.mf.Commit); newer {
+				best = r.mf
+				bestSrc = r.src
+			}
+		case <-settleCh:
+			received = len(urls)
+		case <-ctx.Done():
+			received = len(urls)
 		}
-		if best == nil {
-			best = mf
-			bestSrc = u
-			continue
-		}
-		if newer, _ := CompareBuilds(best.Version, best.BuildTimestamp, mf.Version, mf.BuildTimestamp); newer {
-			best = mf
-			bestSrc = u
-		}
+	}
+	if settleTimer != nil {
+		settleTimer.Stop()
 	}
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
@@ -465,7 +548,7 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 	if best.PortalURL != "" {
 		m.status.PortalURL = best.PortalURL
 	}
-	hasUpd, reason := CompareBuilds(m.localVer, m.localTS, best.Version, best.BuildTimestamp)
+	hasUpd, reason := CompareBuildsDetailed(m.localVer, m.localTS, m.localCommit, best.Version, best.BuildTimestamp, best.Commit)
 	m.status.HasUpdate = hasUpd
 	m.status.Reason = reason
 	st := m.status
@@ -475,12 +558,20 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 }
 
 func (m *Manager) fetchManifest(rawURL string) (*ReleaseManifest, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return m.fetchManifestCtx(ctx, rawURL)
+}
+
+func (m *Manager) fetchManifestCtx(ctx context.Context, rawURL string) (*ReleaseManifest, error) {
+	reqURL := withCacheBuster(rawURL)
 	doFetch := func(cl *http.Client) (*ReleaseManifest, error) {
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Cache-Control", "no-cache")
+		req.Header.Set("Pragma", "no-cache")
 		req.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
 		resp, err := cl.Do(req)
 		if err != nil {
@@ -504,13 +595,36 @@ func (m *Manager) fetchManifest(rawURL string) (*ReleaseManifest, error) {
 		return &mf, nil
 	}
 
-	mf, err := doFetch(m.httpClient)
-	if err == nil {
-		return mf, nil
+	directCtx, directCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer directCancel()
+	directReqClient := m.httpClient
+	if directReqClient == nil {
+		directReqClient = &http.Client{Timeout: 5 * time.Second}
 	}
-	// If direct access failed (common on GitHub in Mainland China), try local proxy automatically.
+	reqDirect, err := http.NewRequestWithContext(directCtx, http.MethodGet, reqURL, nil)
+	if err == nil {
+		reqDirect.Header.Set("Cache-Control", "no-cache")
+		reqDirect.Header.Set("Pragma", "no-cache")
+		reqDirect.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
+		if resp, derr := directReqClient.Do(reqDirect); derr == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				if raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024)); rerr == nil {
+					var mf ReleaseManifest
+					if jerr := json.Unmarshal(raw, &mf); jerr == nil && strings.TrimSpace(mf.Version) != "" {
+						return &mf, nil
+					}
+				}
+			} else {
+				err = fmt.Errorf("更新清单响应异常 (HTTP %d)", resp.StatusCode)
+			}
+		} else {
+			err = derr
+		}
+	}
+	// If direct access failed (common on GitHub/Drive in Mainland China), try system/local proxy automatically.
 	if px := detectLocalHTTPProxy(); px != "" {
-		if pcl := clientWithProxy(px, 10*time.Second); pcl != nil {
+		if pcl := clientWithProxy(px, 6*time.Second); pcl != nil {
 			if mf2, err2 := doFetch(pcl); err2 == nil {
 				return mf2, nil
 			}
@@ -606,9 +720,25 @@ func (m *Manager) downloadPackageInternal(pkgKey string, alreadyMarkedDownloadin
 	m.mu.Unlock()
 	m.emitStatus()
 
-	urls := []string{asset.URL}
-	if asset.MirrorURL != "" && asset.MirrorURL != asset.URL {
-		urls = append(urls, asset.MirrorURL)
+	// Candidate download URLs (all strictly verified by SHA-256 before applying!)
+	urls := []string{}
+	addURL := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return
+		}
+		for _, exist := range urls {
+			if exist == u {
+				return
+			}
+		}
+		urls = append(urls, u)
+	}
+	addURL(asset.URL)
+	addURL(asset.MirrorURL)
+	if strings.HasPrefix(asset.MirrorURL, "https://github.com/") {
+		addURL("https://gh-proxy.com/" + asset.MirrorURL)
+		addURL("https://ghfast.top/" + asset.MirrorURL)
 	}
 
 	finalPath := filepath.Join(m.updatesDir, filepath.Base(asset.Name))

@@ -596,6 +596,95 @@ func TestLaunchBrokerLoginAutoAttach(t *testing.T) {
 	}
 }
 
+func TestSmartConnectAndAutoReconnectSelfHealing(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := market.NewRouter("")
+	guard := risk.NewGuardian(types.DefaultRiskConfig())
+	reg := NewRegistry(st, v, router, guard)
+	defer reg.StopLoginWatch()
+
+	var authed bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true,"mode":"qmt"}`))
+		case "/account":
+			if !authed {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"not logged in yet"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"currency":"CNY","cash":380000,"equity":620000,"marketValue":240000,"buyingPower":380000}`))
+		case "/positions":
+			if !authed {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`[{"brokerId":"ths","symbol":"sh600519","market":"CN_STOCK","quantity":100,"availableQty":100,"avgCost":1500,"currentPrice":1600,"marketValue":160000,"unrealizedPnl":10000}]`))
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Half-logged-in gateway (/health ok, /account 503) MUST NOT fake-connect!
+	authed = false
+	res1, err := reg.SmartConnect(context.Background(), OneClickConnectRequest{
+		BrokerID:    "ths",
+		BrokerBrand: "国投证券",
+		Endpoint:    srv.URL,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res1.Connected {
+		t.Fatalf("expected SmartConnect to refuse fake-connect when /account fails, got %+v", res1)
+	}
+	reg.StopLoginWatch()
+
+	// 2. Once logged in, SmartConnect succeeds and returns real equity & positions
+	authed = true
+	res2, err := reg.SmartConnect(context.Background(), OneClickConnectRequest{
+		BrokerID:     "ths",
+		BrokerBrand:  "国投证券",
+		ConnectStyle: "direct_api",
+		Endpoint:     srv.URL,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res2.Connected || res2.Account == nil || math.Abs(res2.Account.Equity-620000) > 0.01 || len(res2.Positions) != 1 {
+		t.Fatalf("expected verified SmartConnect with equity 620000 and 1 position, got %+v", res2)
+	}
+
+	// 3. Simulate transient drop -> TryAutoReconnect heals it cleanly
+	if ad, aerr := reg.Get("ths"); aerr == nil {
+		if lb, ok := ad.(*LocalBridgeAdapter); ok {
+			lb.setConnected(false, 0, "simulated drop")
+		}
+	}
+	// Reset cooldown map so test runs deterministically
+	autoReconnectMu.Lock()
+	delete(autoReconnectLast, "ths")
+	autoReconnectMu.Unlock()
+
+	if !reg.TryAutoReconnect(context.Background(), "ths") {
+		t.Fatalf("expected TryAutoReconnect to self-heal live gateway")
+	}
+	ad, _ := reg.Get("ths")
+	if !ad.Profile().Connected {
+		t.Fatalf("expected ths broker profile to be connected after TryAutoReconnect")
+	}
+}
+
+
 
 
 

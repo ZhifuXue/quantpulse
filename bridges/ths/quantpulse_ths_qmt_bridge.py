@@ -173,17 +173,31 @@ def auto_discover_client_exes() -> tuple[str, str]:
     return xiadan, tdx
 
 
-def auto_detect_qmt_account(userdata_mini: str) -> str:
-    """Infer logged-in QMT stock account ID from userdata_mini/datadir if omitted."""
+def auto_detect_qmt_account(userdata_mini: str, trader=None) -> str:
+    """Infer logged-in QMT stock account ID directly from live xtquant session first, then userdata_mini files."""
+    if trader is not None:
+        try:
+            infos = trader.query_account_infos()
+            if infos:
+                for info in infos:
+                    aid = str(getattr(info, "account_id", "") or "").strip()
+                    if aid:
+                        return aid
+        except Exception:
+            pass
     if not userdata_mini:
         return ""
-    datadir = os.path.join(userdata_mini, "datadir")
-    if not os.path.isdir(datadir):
-        return ""
-    for entry in os.listdir(datadir):
-        m = re.search(r"(\d{7,14})", entry)
-        if m:
-            return m.group(1)
+    for sub in ("datadir", "config", ""):
+        scan_dir = os.path.join(userdata_mini, sub) if sub else userdata_mini
+        if not os.path.isdir(scan_dir):
+            continue
+        try:
+            for entry in os.listdir(scan_dir):
+                m = re.search(r"(\d{7,14})", entry)
+                if m:
+                    return m.group(1)
+        except Exception:
+            continue
     return ""
 
 
@@ -197,11 +211,16 @@ class CNBridgeBackend:
         self.userdata_mini = ""
         self.trader = None
         self.acc = None
+        self._last_reconnect_at = 0.0
 
         resolved_qmt = inject_xtquant_from_qmt_path(qmt_path) if qmt_path else ""
         if not resolved_qmt and mode in ("auto", "qmt"):
             discovered = auto_discover_qmt_dirs()
             if discovered:
+                # Prioritize the user's selected broker brand when multiple QMT installs exist
+                hint = self.broker_name.replace("（原安信证券）", "").replace("证券", "").strip()
+                if hint:
+                    discovered.sort(key=lambda p: (0 if (hint in p or ("国投" in hint and "安信" in p)) else 1, len(p)))
                 resolved_qmt = inject_xtquant_from_qmt_path(discovered[0])
 
         resolved_xiadan = xiadan_path.strip().strip('"') if xiadan_path else ""
@@ -239,21 +258,28 @@ class CNBridgeBackend:
         try:
             from xtquant.xttrader import XtQuantTrader
             from xtquant.xttype import StockAccount
-            trader = XtQuantTrader(userdata_mini, int(time.time()) % 100000)
+            session_id = int(time.time() * 10) % 900000 + 100000
+            trader = XtQuantTrader(userdata_mini, session_id)
             trader.start()
             if trader.connect() != 0:
                 if raise_err:
                     raise RuntimeError("miniQMT connect() 失败 — 请确认券商 QMT 已勾选「极简模式/独立交易」并完成登录")
                 return False
-            acc_id = self.account_id or auto_detect_qmt_account(userdata_mini)
+            acc_id = self.account_id or auto_detect_qmt_account(userdata_mini, trader=trader)
             if not acc_id:
                 if raise_err:
-                    raise RuntimeError("未能自动识别 QMT 资金账号，请在连接页填写您的券商资金账号")
+                    raise RuntimeError("未能自动识别 QMT 资金账号，请在高级选项填写您的券商资金账号")
+                return False
+            acc = StockAccount(acc_id)
+            trader.subscribe(acc)
+            # Verify live asset object is readable so we NEVER report a fake connection while still on login dialog
+            asset = trader.query_stock_asset(acc)
+            if asset is None:
+                if raise_err:
+                    raise RuntimeError("miniQMT 尚未完成资金账号登录（暂未读到真实资产），请确认 QMT 已登录完成")
                 return False
             self.account_id = acc_id
             self.userdata_mini = userdata_mini
-            acc = StockAccount(acc_id)
-            trader.subscribe(acc)
             self.trader = trader
             self.acc = acc
             return True
@@ -271,6 +297,10 @@ class CNBridgeBackend:
                 return
         except Exception:
             pass
+        now = time.time()
+        if now - self._last_reconnect_at < 5.0:
+            return
+        self._last_reconnect_at = now
         # Attempt transparent unattended auto-reconnect
         self._try_connect_qmt(self.userdata_mini, raise_err=False)
 

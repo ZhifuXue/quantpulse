@@ -180,11 +180,13 @@ try:
 finally:
     gw_srv.shutdown()
 
+st, sm_res = req("/api/brokers/smart-connect", "POST", {"brokerId": "ths", "brokerBrand": "国投证券"})
+assert st == 200 and sm_res["ok"] and sm_res.get("watch") and "essence.com.cn" in (sm_res["watch"].get("officialDownloadUrl") or ""), f"smart-connect failed: {sm_res}"
 st, lw_res = req("/api/brokers/login-launch", "POST", {"brokerId": "ths", "brokerBrand": "国投证券"})
 assert st == 200 and lw_res["ok"] and "essence.com.cn" in (lw_res["watch"].get("officialDownloadUrl") or ""), f"login-launch failed: {lw_res}"
 st, lw_stop = req("/api/brokers/login-watch/stop", "POST", {})
 assert st == 200 and lw_stop["ok"] and not lw_stop["watch"]["active"], f"login-watch/stop failed: {lw_stop}"
-print(f"  [PASS] 100% Unattended Direct Broker Gateway, In-App Login Launcher & Auto-Attach Watcher ({len(cat_res['brokers'])} CN brokers) verified!")
+print(f"  [PASS] 100% Unattended Smart-Connect, Direct Broker Gateway, In-App Login Launcher & Auto-Attach Watcher ({len(cat_res['brokers'])} CN brokers) verified!")
 
 # Test Live 8-Strategy Leaderboard Backtest
 st, lb = req("/api/backtest/leaderboard?symbol=sh600519&interval=1d&riskLevel=70")

@@ -666,11 +666,11 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		endpoint = fmt.Sprintf("http://127.0.0.1:%d", port)
 	}
 
-	// 2a. Check if local/custom QMT/broker gateway is already online
+	// 2a. Check if local/custom QMT/broker gateway is already online AND authenticated
 	if style != "native_win32" {
 		if lb, ok := ad.(*LocalBridgeAdapter); ok {
 			if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
-				prof, _ := r.Configure(id, BrokerUpdatePayload{
+				_, _ = r.Configure(id, BrokerUpdatePayload{
 					Enabled:   true,
 					Mode:      "bridge",
 					Endpoint:  endpoint,
@@ -678,18 +678,21 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 					APIKey:    CleanSecretInput(req.APIKey),
 					Meta:      meta,
 				})
-				_, msg, _ := ad.TestConnectivity(ctx)
-				acct, _ := ad.GetAccount(ctx)
-				return OneClickConnectResponse{
-					OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
-					Message: fmt.Sprintf("✅ 已直接连上在线的【%s】券商官方实盘接口！总资产 ¥%.2f，支持 100%% 无人值守自动买卖。 %s", preset.Name, acct.Equity, msg),
-					Scan:    &scan, Broker: prof, Brokers: r.ListProfiles(), Account: &acct,
-				}, nil
+				if acct, aerr := ad.GetAccount(ctx); aerr == nil {
+					_, msg, _ := ad.TestConnectivity(ctx)
+					lb.setConnected(true, 1, fmt.Sprintf("【%s】实盘接口已直连（总资产 ¥%.2f · 全自动托管）", preset.Name, acct.Equity))
+					return OneClickConnectResponse{
+						OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
+						Message: fmt.Sprintf("✅ 已直连【%s】券商官方实盘接口！总资产 ¥%.2f，支持 100%% 全自动无人值守交易。 %s", preset.Name, acct.Equity, msg),
+						Scan:    &scan, Broker: lb.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+					}, nil
+				}
 			}
 		}
 	}
 
-	// 2b. If user requested Pure Go Native Win32 direct driver (0 Python, 0 pip!) on Windows, try it immediately
+	// 2b. Pure Go Native Win32 direct driver (0 Python, 0 pip!) with strict anti-false-positive check
+	var win32Diag string
 	tryNativeWin32 := func() (OneClickConnectResponse, bool) {
 		if runtime.GOOS != "windows" {
 			return OneClickConnectResponse{}, false
@@ -698,8 +701,10 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		if !info.Found {
 			return OneClickConnectResponse{}, false
 		}
+		InvalidateNativeWin32Cache()
 		acct, pos, err := NativeWin32ReadPortfolio(ctx, id, preset.Name)
 		if err != nil {
+			win32Diag = err.Error()
 			return OneClickConnectResponse{}, false
 		}
 		prof, _ := r.Configure(id, BrokerUpdatePayload{
@@ -718,11 +723,12 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 			Connected:   true,
 			ModeUsed:    "native_win32",
 			BrokerLabel: preset.Name,
-			Message:     fmt.Sprintf("✅ 已免 Python 原生直连【%s】（%s）！自动读到真实总资产 ¥%.2f、持仓 %d 只，策略将全自动无人值守委托买卖！", preset.Name, info.WindowTitle, acct.Equity, len(pos)),
+			Message:     fmt.Sprintf("✅ 已免 Python 原生直连【%s】（%s）！读到真实总资产 ¥%.2f、持仓 %d 只，策略将全自动无人值守买卖！", preset.Name, info.WindowTitle, acct.Equity, len(pos)),
 			Scan:        &scan,
 			Broker:      prof,
 			Brokers:     r.ListProfiles(),
 			Account:     &acct,
+			Positions:   pos,
 		}, true
 	}
 
@@ -744,13 +750,13 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		qmtPath = ""
 	}
 	if qmtPath == "" && len(scan.QMTDirs) > 0 {
-		qmtPath = scan.QMTDirs[0]
+		qmtPath = pickMatchedPath(scan.QMTDirs, preset.QMTKeywords)
 	}
 	if xiadanPath == "" {
 		if len(scan.XiadanPaths) > 0 {
 			xiadanPath = scan.XiadanPaths[0]
 		} else if len(scan.TDXPaths) > 0 {
-			xiadanPath = scan.TDXPaths[0]
+			xiadanPath = pickMatchedPath(scan.TDXPaths, preset.TDXKeywords)
 		}
 	}
 	pyBin := scan.QMTPython
@@ -774,25 +780,27 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 			args = append(args, "--account-id", acc)
 		}
 		if err := r.supervisor.StartManaged(id+"_cn", pyBin, "quantpulse_ths_qmt_bridge.py", args); err == nil {
-			deadline := time.Now().Add(4000 * time.Millisecond)
+			deadline := time.Now().Add(4500 * time.Millisecond)
 			for time.Now().Before(deadline) {
 				time.Sleep(350 * time.Millisecond)
 				if lb, ok := ad.(*LocalBridgeAdapter); ok {
 					if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
-						prof, _ := r.Configure(id, BrokerUpdatePayload{
+						_, _ = r.Configure(id, BrokerUpdatePayload{
 							Enabled:   true,
 							Mode:      "bridge",
 							Endpoint:  endpoint,
 							AccountID: strings.TrimSpace(req.AccountID),
 							Meta:      meta,
 						})
-						_, msg, _ := ad.TestConnectivity(ctx)
-						acct, _ := ad.GetAccount(ctx)
-						return OneClickConnectResponse{
-							OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
-							Message: fmt.Sprintf("✅ 软件已自动静默直连【%s】券商官方接口（全自动托管 · 免弹黑框）！总资产 ¥%.2f。 %s", preset.Name, acct.Equity, msg),
-							Scan:    &scan, Broker: prof, Brokers: r.ListProfiles(), Account: &acct,
-						}, nil
+						if acct, aerr := ad.GetAccount(ctx); aerr == nil {
+							_, msg, _ := ad.TestConnectivity(ctx)
+							lb.setConnected(true, 1, fmt.Sprintf("【%s】官方 QMT/券商接口已直连（总资产 ¥%.2f · 全自动托管）", preset.Name, acct.Equity))
+							return OneClickConnectResponse{
+								OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
+								Message: fmt.Sprintf("✅ 已静默直连【%s】券商官方接口（全自动托管 · 免黑框）！总资产 ¥%.2f。 %s", preset.Name, acct.Equity, msg),
+								Scan:    &scan, Broker: lb.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+							}, nil
+						}
 					}
 				}
 			}
@@ -806,7 +814,7 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		}
 	}
 
-	// No live broker interface detected yet — return clear, direct-broker-only steps (NEVER push manual phone clicking!)
+	// No live broker interface detected yet — return honest, actionable guidance
 	prof, _ := r.Configure(id, BrokerUpdatePayload{
 		Enabled:   true,
 		Mode:      ad.Profile().Mode,
@@ -817,26 +825,142 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 	var nextSteps []string
 	if runtime.GOOS == "windows" {
 		nextSteps = []string{
-			fmt.Sprintf("【最稳官方接口】打开并登录【%s】miniQMT（勾选极简模式）后，回本页再点一次一键直连（零 Python，毫秒级直连券商柜台）", preset.ShortName),
-			fmt.Sprintf("【免 QMT 零门槛】或打开免费的「同花顺电脑版」→ 顶部点「委托」→ %s 登录后，回本页点「原生免 Python 直连」即可全自动买卖", preset.THSNameHint),
+			fmt.Sprintf("【推荐 · 免折腾】打开免费「同花顺电脑版」→ 顶部点「委托」→ %s 登录，系统 2 秒自动接管全自动买卖", preset.THSNameHint),
+			fmt.Sprintf("【机构级最稳】向【%s】客户经理免费开通「迅投 miniQMT 极简版」并登录，支持锁屏 24 小时稳定全自动交易", preset.ShortName),
 		}
 	} else {
 		nextSteps = []string{
-			fmt.Sprintf("国内 A 股券商官方接口（%s miniQMT / 同花顺）仅支持 Windows 端；在 Windows 电脑或云电脑启动本软件自带的实盘网关后，切到上方「远程券商网关直连」填地址即可让 Mac 全自动买卖 A 股", preset.ShortName),
-			"也可直接使用上方「美股 Alpaca / 炒币币安欧易 / 黄金外汇 MT5」官方原生接口，在 Mac 上即刻全自动无人值守交易",
+			fmt.Sprintf("国内 A 股券商官方端（%s miniQMT / 同花顺）仅提供 Windows 版；在 Windows 电脑或云主机启动本软件网关后，展开下方「手动指定连接方式」填地址即可让 Mac 全自动买卖 A 股", preset.ShortName),
+			"若希望零客户端立刻全自动实盘，可切到顶部「美股」或「炒币」，直接对接 Alpaca / 币安 / 欧易官方云端接口",
 		}
+	}
+	failMsg := fmt.Sprintf("暂未检测到已登录的【%s】全自动交易接口：%s", preset.Name, scan.Summary)
+	if win32Diag != "" {
+		failMsg = win32Diag
 	}
 	return OneClickConnectResponse{
 		OK:          true,
 		Connected:   false,
 		ModeUsed:    "scan_only",
 		BrokerLabel: preset.Name,
-		Message:     fmt.Sprintf("暂未检测到正在运行的【%s】券商实盘接口：%s", preset.Name, scan.Summary),
+		Message:     failMsg,
 		NextSteps:   nextSteps,
 		Scan:        &scan,
 		Broker:      prof,
 		Brokers:     r.ListProfiles(),
 	}, nil
+}
+
+func pickMatchedPath(paths []string, keywords []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	for _, p := range paths {
+		lp := strings.ToLower(p)
+		for _, kw := range keywords {
+			kw = strings.ToLower(strings.TrimSpace(kw))
+			if kw != "" && strings.Contains(lp, kw) {
+				return p
+			}
+		}
+	}
+	return paths[0]
+}
+
+var (
+	autoReconnectMu   sync.Mutex
+	autoReconnectLast = map[string]time.Time{}
+)
+
+// TryAutoReconnect attempts a cooldown-throttled silent self-healing reconnect for any real broker adapter
+// so unattended autopilot strategies automatically recover from transient broker/client drops without human intervention.
+func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
+	id := strings.ToLower(strings.TrimSpace(brokerID))
+	if id == "" || id == "paper" {
+		return false
+	}
+
+	autoReconnectMu.Lock()
+	if last, ok := autoReconnectLast[id]; ok && time.Since(last) < 20*time.Second {
+		autoReconnectMu.Unlock()
+		return false
+	}
+	autoReconnectLast[id] = time.Now()
+	autoReconnectMu.Unlock()
+
+	ad, err := r.Get(id)
+	if err != nil {
+		return false
+	}
+	prof := ad.Profile()
+	if prof.Mode == "paper" || prof.Mode == "live_sync" || prof.Mode == "" {
+		return false
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	switch id {
+	case "ths", "tencent":
+		brand := ""
+		if prof.Meta != nil {
+			brand = prof.Meta["brokerLabel"]
+		}
+		style := "auto_pc"
+		if prof.Mode == "native_win32" {
+			style = "native_win32"
+		} else if prof.Endpoint != "" && !strings.Contains(prof.Endpoint, "127.0.0.1") && !strings.Contains(prof.Endpoint, "localhost") {
+			style = "direct_api"
+		}
+		res, cerr := r.OneClickConnect(rctx, OneClickConnectRequest{
+			BrokerID:     id,
+			BrokerBrand:  brand,
+			ConnectStyle: style,
+			AccountID:    prof.AccountID,
+			Endpoint:     prof.Endpoint,
+		})
+		if cerr == nil && res.Connected {
+			r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("全自动看门狗已自愈重连【%s】实盘接口", brand), res.ModeUsed)
+			return true
+		}
+		return false
+
+	case "mt4", "mt5":
+		commonDir := ""
+		if prof.Meta != nil {
+			commonDir = prof.Meta["commonDir"]
+		}
+		res, cerr := r.OneClickConnect(rctx, OneClickConnectRequest{
+			BrokerID:     id,
+			ConnectStyle: "native_mt",
+			CommonDir:    commonDir,
+		})
+		return cerr == nil && res.Connected
+
+	case "binance", "okx", "alpaca":
+		if !prof.HasAPIKey {
+			return false
+		}
+		if _, _, terr := ad.TestConnectivity(rctx); terr == nil {
+			return true
+		}
+		// Auto-discover local proxy if overseas connection dropped due to proxy port change
+		if autoPx := AutoDetectLocalProxy(rctx, prof.Endpoint); autoPx != "" && autoPx != prof.ProxyURL {
+			_, _ = r.Configure(id, BrokerUpdatePayload{
+				Enabled:  true,
+				Mode:     prof.Mode,
+				Endpoint: prof.Endpoint,
+				ProxyURL: autoPx,
+			})
+			if _, _, terr2 := ad.TestConnectivity(rctx); terr2 == nil {
+				r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("全自动看门狗已切换代理并重连 %s", strings.ToUpper(id)), autoPx)
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func (r *Registry) oneClickConnectMT(ctx context.Context, id string, ad Adapter, req OneClickConnectRequest) (OneClickConnectResponse, error) {

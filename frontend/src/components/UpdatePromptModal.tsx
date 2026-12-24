@@ -49,6 +49,20 @@ export const UpdatePromptModal: React.FC<Props> = ({
         setStage('idle');
         setErrMsg('');
       }
+      return;
+    }
+    // When manually opened with no check result yet (or previous network error), check immediately
+    if (!updater.hasUpdate && (!updater.lastCheckedAt || updater.checkError)) {
+      setChecking(true);
+      setErrMsg('');
+      api
+        .checkUpdates()
+        .then((res) => {
+          if (res.status) onUpdaterChanged(res.status);
+          if (res.error && !res.status?.hasUpdate) setErrMsg(res.error);
+        })
+        .catch(() => {})
+        .finally(() => setChecking(false));
     }
   }, [open]);
 
@@ -106,7 +120,7 @@ export const UpdatePromptModal: React.FC<Props> = ({
     setErrMsg('');
     autoAppliedRef.current = false;
     setStage('downloading');
-    setStatusMsg('正在连接高速线路下载新版本...');
+    setStatusMsg('正在连接高速线路下载新版本（支持国内免翻墙镜像自动切换）...');
     try {
       const res = await api.downloadUpdate(updater.recommendedKey, true);
       onUpdaterChanged(res.status);
@@ -128,10 +142,15 @@ export const UpdatePromptModal: React.FC<Props> = ({
 
   const busy = stage === 'downloading' || stage === 'applying' || stage === 'restarting';
   const latestVer = updater.latestManifest?.version || updater.localVersion;
+  const localDate = updater.localBuildTimeISO ? updater.localBuildTimeISO.slice(0, 10) : '';
+  const latestDate = updater.latestManifest?.buildTimeISO ? updater.latestManifest.buildTimeISO.slice(0, 10) : '';
+  const latestCommit = updater.latestManifest?.commit ? ` (${updater.latestManifest.commit.slice(0, 7)})` : '';
+  const localCommit = updater.localCommit && updater.localCommit !== 'dev' ? ` (${updater.localCommit.slice(0, 7)})` : '';
   const pct = Math.max(2, Math.min(100, updater.progressPct || 0));
 
   return (
     <div
+      id="update-prompt-modal"
       style={{
         position: 'fixed',
         inset: 0,
@@ -162,15 +181,20 @@ export const UpdatePromptModal: React.FC<Props> = ({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h2 className="qp-card-title" style={{ fontSize: 18 }}>
-                {updater.hasUpdate ? '🎉 发现新版本可以更新' : '版本检查与一键更新'}
+                {updater.hasUpdate ? '🎉 发现新版本，建议立即升级' : '版本检查与一键更新'}
               </h2>
               {updater.hasUpdate && <span className="qp-tag blue">有新版</span>}
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
-              当前版本：v{updater.localVersion}
-              {updater.latestManifest?.buildTimeISO
-                ? ` · 最新构建：${updater.latestManifest.buildTimeISO.slice(0, 10)}`
-                : ''}
+              当前：v{updater.localVersion}{localDate ? ` · ${localDate}` : ''}{localCommit}
+              {updater.hasUpdate && (
+                <>
+                  {' → '}
+                  <strong style={{ color: 'var(--accent)' }}>
+                    最新：v{latestVer}{latestDate ? ` · ${latestDate}` : ''}{latestCommit}
+                  </strong>
+                </>
+              )}
             </div>
           </div>
           {!busy && (
@@ -202,16 +226,18 @@ export const UpdatePromptModal: React.FC<Props> = ({
           {updater.hasUpdate ? (
             <>
               <div style={{ fontWeight: 650, color: 'var(--text-primary)', marginBottom: 4 }}>
-                点一下下方按钮即可自动完成更新（无需卸载、不占额外硬盘）
+                点一下下方按钮自动覆盖升级并重启（无需卸载、不占额外硬盘、持仓与设置 100% 保留）
               </div>
               <div>
                 {updater.latestManifest?.notes ||
-                  '包含最新界面简化、实仓持仓同步升级与稳定性优化。您的持仓、自选股和账户设置会 100% 保留。'}
+                  '包含最新界面简化、券商一键直连优化与自动托管稳定性升级。'}
               </div>
             </>
           ) : (
             <div style={{ color: 'var(--emerald)', fontWeight: 600 }}>
-              ✅ 您当前已经是最新版本（v{latestVer}），无需手动操作。软件每次打开也会自动为您检测新版本。
+              {checking
+                ? '正在并发连接多条线路检查新版本...'
+                : `✅ 您当前已经是最新版本（v${latestVer}${latestDate ? ` · ${latestDate}` : ''}）。每次启动及后台每 30 分钟都会自动检测，有新版会直接弹窗提醒。`}
             </div>
           )}
         </div>

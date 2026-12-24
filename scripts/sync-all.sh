@@ -217,9 +217,9 @@ body = "\n".join([
     f"- **Google 云盘同步镜像**：{mf.get('driveFolderUrl', '')}",
     "",
     "#### 核心亮点",
-    "- **🔐 软件内一键登录券商账户 + 登完 2 秒自动接管（100% 全自动不触达到人）**：点一下自动拉起已装券商官方登录窗，没装端直接提供国投等 12 家主流券商官网与免费同花顺正版直链并在后台持续守望，登完 2 秒自动接管；A 股提供 **官方 miniQMT 毫秒直连**、**纯 Go 免 Python 原生 Win32 同花顺/全券商直连** 及 **Win/Mac 远程券商网关** 3 条无人值守通道，同步支持 **MT5/MT4 原生免 Python**、**币安/欧易/美股 Alpaca 官方直连**",
-    "- **📊 首页自动同步券商真实持仓 & 无人值守托管闭环**：「自动赚钱」自动选中已直连的实盘券商，每次自动下单后实时拉取并刷新首页真实余额、每只股票成本/最新价/盈亏；全站 100% 大白话零 `FILLED`/`BUY`/`SELL`/`HOLD` 等专业黑话",
-    "- **🔔 顶栏 & 左下角常驻一键更新 + 启动自动弹窗**：软件打开自动检查新版本并直接弹窗提醒，点 1 下「立即一键更新并重启」显示实时进度条自动覆盖升级（自动区分 Windows 绿色版/安装版与 macOS，支持国内本地代理兜底，缓存恒定 `0 B`，100% 保留配置与密钥）",
+    "- **🔔 真正可用的新版本自动弹窗 + 国内多线秒检**：启动 1.2 秒并发探测国内直连 CDN / 官网 / 云盘与 Windows 系统代理（每 30 分钟后台复检），发现新版**直接自动弹窗**（永不永久静音，顶栏常驻红点），支持云盘 / GitHub Release / 国内加速镜像多路下载 + 强制 `SHA-256` 校验原地覆盖重启（缓存恒定 `0 B`）",
+    "- **⚡ 1 键智能连券商 + 修掉多券商登录 Bug + 掉线自动重连**：合并为唯一主按钮自动探测「官方 QMT（`query_account_infos` 自动识号）→ 标准同花顺免 Python 原生 Win32（25 秒缓存不抢焦点、剪贴板自动备份还原、严格防假连并捕获真实拒单原因）→ 弹出登录窗并 2 秒守望接管」；实盘托管引擎内置**断线自愈看门狗**，重启软件自动续连",
+    "- **✨ 极简收纳界面（功能 0 删减）**：首页直看持仓/成本/最新价/盈亏；接实盘账户、自动赚钱、侧栏与顶栏全部减负，把正版客户端下载、远程 Mac 网关、AI 军师、资金风格微调、历史回测与净值曲线整齐收纳进折叠抽屉",
     "- **免翻墙国内直连 + 8 大原创跨周期策略（12 专核基因融合）**：腾讯自选股/同花顺 (`Proxy: nil` 国内直连 + 新浪 10 年精确前复权)，12 只 A 股 10 年联赛稳居 `#1`（均收 **`+60.30%`** / 均撤 `-13.45%` / `12/12` 盈利），全球 28 标的均收 **`+68.24%`** / 均撤 **`-11.64%`** / `0/28` 超 18% 回撤",
     "- **可选 12 大主流 AI 助手**：DeepSeek、Qwen、GLM、Kimi、豆包（国内直连）及 OpenAI、Claude、Gemini、Grok、OpenRouter、本地 Ollama",
     "",
@@ -247,5 +247,22 @@ else:
     subprocess.run(["gh", "api", "-X", "POST", "repos/ZhifuXue/quantpulse/releases", "--input", "-"], input=payload, text=True, check=True, stdout=subprocess.DEVNULL)
     print(f"  -> Created GitHub Release {rel_tag} with verified Drive download table")
 PY
+
+if [ "$DOCS_ONLY" != "1" ] && [ -d "$ROOT/dist/release" ]; then
+  echo "==> [5b/5] Syncing verified package assets to GitHub Release ${REL_TAG} (enables real mirrorUrl & China CDN download fallback)..."
+  gh release upload "$REL_TAG" \
+    "$ROOT/dist/release/QuantPulse-Setup-${VERSION}-Windows-x64.exe" \
+    "$ROOT/dist/release/QuantPulse-Portable-${VERSION}-Windows-x64.exe" \
+    "$ROOT/dist/release/QuantPulse-Portable-${VERSION}-Windows-arm64.exe" \
+    "$ROOT/dist/release/QuantPulse-Installer-${VERSION}-macOS-Universal.dmg" \
+    "$ROOT/dist/release/QuantPulse-Mac-${VERSION}-Universal.zip" \
+    "$ROOT/dist/release/QuantPulse-Mac-${VERSION}-AppleSilicon-arm64.zip" \
+    "$ROOT/dist/release/QuantPulse-Mac-${VERSION}-Intel-x64.zip" \
+    "$ROOT/dist/release/Install-macOS.command" \
+    "$ROOT/dist/release/QuantPulse-${VERSION}-Linux-x86_64.tar.gz" \
+    "$ROOT/dist/release/QuantPulse-Bridges-MT4-MT5-THS-${VERSION}.zip" \
+    "$ROOT/dist/release/SHA256SUMS.txt" \
+    --clobber --repo ZhifuXue/quantpulse
+fi
 
 echo "==> DUAL-SYNC COMPLETE! Portal: https://zhifuxue.github.io/quantpulse/ | Drive: https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}"
