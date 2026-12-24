@@ -50,12 +50,13 @@ for key, fname in pkg_specs.items():
     fid = drive_ids.get(fname)
     if fid:
         drive_dl = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+        drive_alt = f"https://drive.google.com/uc?export=download&confirm=t&id={fid}"
         entry = {
             "name": fname,
             "fileId": fid,
             "url": drive_dl,
             "driveViewUrl": f"https://drive.google.com/file/d/{fid}/view",
-            "mirrorUrl": gh_url,
+            "mirrorUrl": drive_alt,
             "sizeBytes": os.path.getsize(fpath),
             "sha256": sha256_file(fpath),
         }

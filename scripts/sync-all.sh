@@ -248,21 +248,4 @@ else:
     print(f"  -> Created GitHub Release {rel_tag} with verified Drive download table")
 PY
 
-if [ "$DOCS_ONLY" != "1" ] && [ -d "$ROOT/dist/release" ]; then
-  echo "==> [5b/5] Syncing verified package assets to GitHub Release ${REL_TAG} (enables real mirrorUrl & China CDN download fallback)..."
-  gh release upload "$REL_TAG" \
-    "$ROOT/dist/release/QuantPulse-Setup-${VERSION}-Windows-x64.exe" \
-    "$ROOT/dist/release/QuantPulse-Portable-${VERSION}-Windows-x64.exe" \
-    "$ROOT/dist/release/QuantPulse-Portable-${VERSION}-Windows-arm64.exe" \
-    "$ROOT/dist/release/QuantPulse-Installer-${VERSION}-macOS-Universal.dmg" \
-    "$ROOT/dist/release/QuantPulse-Mac-${VERSION}-Universal.zip" \
-    "$ROOT/dist/release/QuantPulse-Mac-${VERSION}-AppleSilicon-arm64.zip" \
-    "$ROOT/dist/release/QuantPulse-Mac-${VERSION}-Intel-x64.zip" \
-    "$ROOT/dist/release/Install-macOS.command" \
-    "$ROOT/dist/release/QuantPulse-${VERSION}-Linux-x86_64.tar.gz" \
-    "$ROOT/dist/release/QuantPulse-Bridges-MT4-MT5-THS-${VERSION}.zip" \
-    "$ROOT/dist/release/SHA256SUMS.txt" \
-    --clobber --repo ZhifuXue/quantpulse
-fi
-
 echo "==> DUAL-SYNC COMPLETE! Portal: https://zhifuxue.github.io/quantpulse/ | Drive: https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}"
