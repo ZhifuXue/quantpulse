@@ -83,14 +83,15 @@ for key, fname in pkg_specs.items():
     ghproxy2_url = f"https://gh-proxy.com/{raw_url}"
     drive_dl = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t" if fid else ""
 
-    if size_bytes <= JSDELIVR_MAX_BYTES:
-        primary_url = jsdelivr_url
-        mirror_url = ghproxy1_url
-        fallbacks = [jsdelivr_url, fastly_url, ghproxy1_url, ghproxy2_url, gcore_url, raw_url]
-    else:
-        primary_url = ghproxy1_url
-        mirror_url = ghproxy2_url
-        fallbacks = [ghproxy1_url, ghproxy2_url, raw_url]
+    # jsDelivr blocks .exe files with HTTP 403; gh-proxy.org & gh-proxy.com return HTTP 200 in ~0.08s
+    # with exact Content-Length for ALL formats (.exe, .zip, .dmg, .tar.gz) in Mainland China without VPN!
+    is_exe = fname.lower().endswith(".exe")
+    primary_url = ghproxy1_url
+    mirror_url = ghproxy2_url
+    fallbacks = [ghproxy1_url, ghproxy2_url]
+    if not is_exe and size_bytes <= JSDELIVR_MAX_BYTES:
+        fallbacks.extend([jsdelivr_url, fastly_url, gcore_url])
+    fallbacks.append(raw_url)
 
     if drive_dl:
         fallbacks.append(drive_dl)
