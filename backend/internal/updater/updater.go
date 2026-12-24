@@ -1,6 +1,8 @@
 package updater
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,13 +20,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Compile-time injected build identity:
-// -ldflags "-X quantpulse/internal/updater.Version=1.0.0 -X quantpulse/internal/updater.BuildTimestampStr=... -X quantpulse/internal/updater.BuildCommit=..."
+// -ldflags "-X quantpulse/internal/updater.Version=1.1.0 -X quantpulse/internal/updater.BuildTimestampStr=... -X quantpulse/internal/updater.BuildCommit=..."
 var (
-	Version           = "1.0.0"
+	Version           = "1.1.0"
 	BuildTimestampStr = "0"
 	BuildCommit       = "dev"
 	DefaultPortalURL  = "https://zhifuxue.github.io/quantpulse/"
@@ -34,17 +37,22 @@ var DefaultManifestURLs = []string{
 	"https://zhifuxue.github.io/quantpulse/manifest.json",
 	"https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@main/release-manifest.json",
 	"https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@main/release-manifest.json",
+	"https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@main/release-manifest.json",
+	"https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/main/release-manifest.json",
+	"https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/main/release-manifest.json",
 	"https://raw.githubusercontent.com/ZhifuXue/quantpulse/main/release-manifest.json",
 	"https://drive.usercontent.google.com/download?id=1TSWMJNLprvHUvS55MQU2vKoHdMZylU2x&export=download&confirm=t",
 }
 
 type PackageAsset struct {
-	Name         string `json:"name"`
-	URL          string `json:"url"`
-	MirrorURL    string `json:"mirrorUrl,omitempty"`
-	DriveViewURL string `json:"driveViewUrl,omitempty"`
-	SizeBytes    int64  `json:"sizeBytes"`
-	SHA256       string `json:"sha256"`
+	Name         string   `json:"name"`
+	URL          string   `json:"url"`
+	MirrorURL    string   `json:"mirrorUrl,omitempty"`
+	FallbackURLs []string `json:"fallbackUrls,omitempty"`
+	DriveURL     string   `json:"driveUrl,omitempty"`
+	DriveViewURL string   `json:"driveViewUrl,omitempty"`
+	SizeBytes    int64    `json:"sizeBytes"`
+	SHA256       string   `json:"sha256"`
 }
 
 type ReleaseManifest struct {
@@ -69,7 +77,7 @@ type UpdateStatus struct {
 	PortalURL           string           `json:"portalUrl"`
 	PollIntervalSeconds int              `json:"pollIntervalSeconds"`
 	HasUpdate           bool             `json:"hasUpdate"`
-	Reason              string           `json:"reason"` // up_to_date | new_version | newer_build_timestamp
+	Reason              string           `json:"reason"` // up_to_date | new_version | newer_build_timestamp | newer_commit
 	RecommendedKey      string           `json:"recommendedKey"`
 	LatestManifest      *ReleaseManifest `json:"latestManifest,omitempty"`
 	ManifestSourceURL   string           `json:"manifestSourceUrl,omitempty"`
@@ -77,18 +85,23 @@ type UpdateStatus struct {
 	CheckError          string           `json:"checkError,omitempty"`
 
 	// Download & zero-bloat apply telemetry
-	DownloadState     string `json:"downloadState"` // idle | downloading | ready | applying | error
-	DownloadKey       string `json:"downloadKey,omitempty"`
-	DownloadedBytes   int64  `json:"downloadedBytes"`
-	TotalBytes        int64  `json:"totalBytes"`
-	ProgressPct       int    `json:"progressPct"`
-	DownloadedPath    string `json:"downloadedPath,omitempty"`
-	VerifiedSHA256    bool   `json:"verifiedSha256"`
-	DownloadError     string `json:"downloadError,omitempty"`
-	PreservedDir      string `json:"preservedDir"`
-	UpdateCacheBytes  int64  `json:"updateCacheBytes"`
-	CleanedItemsTotal int    `json:"cleanedItemsTotal"`
-	CleanedBytesTotal int64  `json:"cleanedBytesTotal"`
+	DownloadState         string `json:"downloadState"`           // idle | downloading | ready | applying | error
+	DownloadPhase         string `json:"downloadPhase,omitempty"` // idle | connecting | downloading | verifying | ready | applying | error
+	DownloadKey           string `json:"downloadKey,omitempty"`
+	DownloadSource        string `json:"downloadSource,omitempty"`
+	DownloadSpeedBps      int64  `json:"downloadSpeedBps"`
+	DownloadAttempt       int    `json:"downloadAttempt"`
+	DownloadAttemptsTotal int    `json:"downloadAttemptsTotal"`
+	DownloadedBytes       int64  `json:"downloadedBytes"`
+	TotalBytes            int64  `json:"totalBytes"`
+	ProgressPct           int    `json:"progressPct"`
+	DownloadedPath        string `json:"downloadedPath,omitempty"`
+	VerifiedSHA256        bool   `json:"verifiedSha256"`
+	DownloadError         string `json:"downloadError,omitempty"`
+	PreservedDir          string `json:"preservedDir"`
+	UpdateCacheBytes      int64  `json:"updateCacheBytes"`
+	CleanedItemsTotal     int    `json:"cleanedItemsTotal"`
+	CleanedBytesTotal     int64  `json:"cleanedBytesTotal"`
 }
 
 type ApplyResult struct {
@@ -113,12 +126,69 @@ type Manager struct {
 	localTS        int64
 	status         UpdateStatus
 	httpClient     *http.Client
-	dlClient       *http.Client
 	manifestURLs   []string
 	stopCh         chan struct{}
 	stopOnce       sync.Once
+	dlCancel       context.CancelFunc
 	onExitApp      func()
 	onStatusChange func(UpdateStatus)
+	// Tunable timeouts (overridable in unit tests)
+	connectTimeout time.Duration
+	stallTimeout   time.Duration
+}
+
+func newTunedTransport(proxyURL *url.URL, dialTimeout, tlsTimeout, headerTimeout time.Duration, disableCompression bool) *http.Transport {
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   dialTimeout,
+			KeepAlive: 15 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   tlsTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		ExpectContinueTimeout: 2 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		DisableCompression:    disableCompression,
+		ForceAttemptHTTP2:     true,
+	}
+	if proxyURL != nil {
+		tr.Proxy = http.ProxyURL(proxyURL)
+	}
+	return tr
+}
+
+func newManifestClient(proxyStr string) *http.Client {
+	var pu *url.URL
+	if proxyStr != "" {
+		var err error
+		pu, err = url.Parse(proxyStr)
+		if err != nil {
+			return nil
+		}
+	}
+	return &http.Client{
+		Transport: newTunedTransport(pu, 4*time.Second, 4*time.Second, 6*time.Second, false),
+		Timeout:   8 * time.Second,
+	}
+}
+
+func newStreamClient(proxyStr string, connectTimeout time.Duration) *http.Client {
+	if connectTimeout <= 0 {
+		connectTimeout = 8 * time.Second
+	}
+	var pu *url.URL
+	if proxyStr != "" {
+		var err error
+		pu, err = url.Parse(proxyStr)
+		if err != nil {
+			return nil
+		}
+	}
+	return &http.Client{
+		Transport: newTunedTransport(pu, connectTimeout, connectTimeout, connectTimeout+3*time.Second, true),
+		// Overall timeout is governed by context + active stall watchdog so slow links never hit an arbitrary wall
+		// while blocked/stalled links fail over in seconds.
+		Timeout: 0,
+	}
 }
 
 func NewManager(dataDir string, onExitApp func()) *Manager {
@@ -133,27 +203,29 @@ func NewManager(dataDir string, onExitApp func()) *Manager {
 	exePath, _ := os.Executable()
 
 	m := &Manager{
-		dataDir:      dataDir,
-		updatesDir:   updatesDir,
-		localVer:     ver,
-		localCommit:  commit,
-		localTS:      ts,
-		httpClient:   &http.Client{Timeout: 10 * time.Second},
-		dlClient:     &http.Client{Timeout: 15 * time.Minute},
-		manifestURLs: append([]string(nil), DefaultManifestURLs...),
-		stopCh:       make(chan struct{}),
-		onExitApp:    onExitApp,
+		dataDir:        dataDir,
+		updatesDir:     updatesDir,
+		localVer:       ver,
+		localCommit:    commit,
+		localTS:        ts,
+		httpClient:     newManifestClient(""),
+		manifestURLs:   append([]string(nil), DefaultManifestURLs...),
+		stopCh:         make(chan struct{}),
+		onExitApp:      onExitApp,
+		connectTimeout: 7 * time.Second,
+		stallTimeout:   15 * time.Second,
 		status: UpdateStatus{
 			LocalVersion:        ver,
 			LocalCommit:         commit,
 			LocalBuildTimestamp: ts,
 			LocalBuildTimeISO:   iso,
 			PortalURL:           DefaultPortalURL,
-			PollIntervalSeconds: 3600,
+			PollIntervalSeconds: 1800,
 			HasUpdate:           false,
 			Reason:              "up_to_date",
 			RecommendedKey:      RecommendedPackageKeyForExe(runtime.GOOS, runtime.GOARCH, exePath),
 			DownloadState:       "idle",
+			DownloadPhase:       "idle",
 			PreservedDir:        dataDir,
 		},
 	}
@@ -184,7 +256,7 @@ func (m *Manager) emitStatus() {
 func resolveLocalBuildIdentity() (string, int64, string) {
 	ver := strings.TrimSpace(Version)
 	if ver == "" {
-		ver = "1.0.0"
+		ver = "1.1.0"
 	}
 	ts, _ := strconv.ParseInt(strings.TrimSpace(BuildTimestampStr), 10, 64)
 	commit := strings.TrimSpace(BuildCommit)
@@ -277,7 +349,8 @@ func CompareBuildsDetailed(localVer string, localTS int64, localCommit string, r
 	}
 	lc := strings.TrimSpace(localCommit)
 	rc := strings.TrimSpace(remoteCommit)
-	if lc != "" && lc != "dev" && lc != "release" && rc != "" && !strings.EqualFold(lc, rc) && (localTS == 0 || remoteTS >= localTS) {
+	if lc != "" && lc != "dev" && lc != "release" && rc != "" && rc != "main" && rc != "release" &&
+		!strings.EqualFold(lc, rc) && (localTS == 0 || remoteTS >= localTS) {
 		return true, "newer_commit"
 	}
 	return false, "up_to_date"
@@ -353,8 +426,10 @@ func (m *Manager) CleanupStaleArtifacts() (int, int64) {
 	m.status.CleanedBytesTotal += freed
 	if m.status.DownloadState == "ready" && remaining == 0 {
 		m.status.DownloadState = "idle"
+		m.status.DownloadPhase = "idle"
 		m.status.DownloadedPath = ""
 		m.status.ProgressPct = 0
+		m.status.DownloadSpeedBps = 0
 	}
 	m.mu.Unlock()
 	return removed, freed
@@ -401,9 +476,36 @@ func (m *Manager) StartHourlyAutoCheck(interval time.Duration) {
 }
 
 func (m *Manager) Stop() {
+	m.CancelDownload()
 	m.stopOnce.Do(func() {
 		close(m.stopCh)
 	})
+}
+
+// CancelDownload aborts an active update download and cleans up temporary .part files immediately.
+func (m *Manager) CancelDownload() UpdateStatus {
+	m.mu.Lock()
+	cancel := m.dlCancel
+	m.dlCancel = nil
+	wasDownloading := m.status.DownloadState == "downloading"
+	if wasDownloading {
+		m.status.DownloadState = "idle"
+		m.status.DownloadPhase = "idle"
+		m.status.DownloadSpeedBps = 0
+		m.status.DownloadedBytes = 0
+		m.status.ProgressPct = 0
+		m.status.DownloadSource = ""
+		m.status.DownloadError = ""
+	}
+	st := m.status
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if wasDownloading {
+		m.emitStatus()
+	}
+	return st
 }
 
 func (m *Manager) Status() UpdateStatus {
@@ -435,23 +537,11 @@ func detectLocalHTTPProxy() string {
 	return ""
 }
 
-func clientWithProxy(proxyStr string, timeout time.Duration) *http.Client {
-	pu, err := url.Parse(proxyStr)
-	if err != nil {
-		return nil
-	}
-	return &http.Client{
-		Transport: &http.Transport{Proxy: http.ProxyURL(pu)},
-		Timeout:   timeout,
-	}
-}
-
 func withCacheBuster(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return rawURL
 	}
-	// Avoid mutating localhost test servers or Drive download URLs with strict query params
 	host := strings.ToLower(u.Hostname())
 	if host == "127.0.0.1" || host == "localhost" || strings.Contains(host, "google.com") {
 		return rawURL
@@ -478,7 +568,7 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 		err error
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 	defer cancel()
 
 	ch := make(chan fetchRes, len(urls))
@@ -507,7 +597,7 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 			if best == nil {
 				best = r.mf
 				bestSrc = r.src
-				// Wait briefly (up to 1.4s) for any slightly slower mirror that may have a newer build timestamp
+				// Wait briefly (up to 1.4s) for any slightly slower mirror that may have a newer build/version
 				if len(urls) > 1 && settleTimer == nil {
 					settleTimer = time.NewTimer(1400 * time.Millisecond)
 					settleCh = settleTimer.C
@@ -533,7 +623,7 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 
 	if best == nil {
 		if lastErr == nil {
-			lastErr = errors.New("暂时无法连接更新服务器（本地看盘和交易不受影响，可稍后再试或开启代理）")
+			lastErr = errors.New("暂时无法连接更新服务器（本地看盘和交易不受影响，可稍后再试）")
 		}
 		m.status.CheckError = lastErr.Error()
 		st := m.status
@@ -565,8 +655,8 @@ func (m *Manager) fetchManifest(rawURL string) (*ReleaseManifest, error) {
 
 func (m *Manager) fetchManifestCtx(ctx context.Context, rawURL string) (*ReleaseManifest, error) {
 	reqURL := withCacheBuster(rawURL)
-	doFetch := func(cl *http.Client) (*ReleaseManifest, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	doFetch := func(cl *http.Client, fctx context.Context) (*ReleaseManifest, error) {
+		req, err := http.NewRequestWithContext(fctx, http.MethodGet, reqURL, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -599,33 +689,15 @@ func (m *Manager) fetchManifestCtx(ctx context.Context, rawURL string) (*Release
 	defer directCancel()
 	directReqClient := m.httpClient
 	if directReqClient == nil {
-		directReqClient = &http.Client{Timeout: 5 * time.Second}
+		directReqClient = newManifestClient("")
 	}
-	reqDirect, err := http.NewRequestWithContext(directCtx, http.MethodGet, reqURL, nil)
+	mf, err := doFetch(directReqClient, directCtx)
 	if err == nil {
-		reqDirect.Header.Set("Cache-Control", "no-cache")
-		reqDirect.Header.Set("Pragma", "no-cache")
-		reqDirect.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
-		if resp, derr := directReqClient.Do(reqDirect); derr == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				if raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024)); rerr == nil {
-					var mf ReleaseManifest
-					if jerr := json.Unmarshal(raw, &mf); jerr == nil && strings.TrimSpace(mf.Version) != "" {
-						return &mf, nil
-					}
-				}
-			} else {
-				err = fmt.Errorf("更新清单响应异常 (HTTP %d)", resp.StatusCode)
-			}
-		} else {
-			err = derr
-		}
+		return mf, nil
 	}
-	// If direct access failed (common on GitHub/Drive in Mainland China), try system/local proxy automatically.
 	if px := detectLocalHTTPProxy(); px != "" {
-		if pcl := clientWithProxy(px, 6*time.Second); pcl != nil {
-			if mf2, err2 := doFetch(pcl); err2 == nil {
+		if pcl := newManifestClient(px); pcl != nil {
+			if mf2, err2 := doFetch(pcl, ctx); err2 == nil {
 				return mf2, nil
 			}
 		}
@@ -634,7 +706,7 @@ func (m *Manager) fetchManifestCtx(ctx context.Context, rawURL string) (*Release
 }
 
 // DownloadPackageAsync starts downloading the update package in the background so the UI can show
-// a live 0% -> 100% progress bar and auto-apply as soon as verification completes.
+// a live 0% -> 100% progress bar + real-time speed and auto-apply as soon as verification completes.
 func (m *Manager) DownloadPackageAsync(pkgKey string) UpdateStatus {
 	m.mu.Lock()
 	if m.status.DownloadState == "downloading" {
@@ -645,10 +717,22 @@ func (m *Manager) DownloadPackageAsync(pkgKey string) UpdateStatus {
 	if pkgKey == "" {
 		pkgKey = m.status.RecommendedKey
 	}
+	var totalBytes int64
+	if m.status.LatestManifest != nil {
+		if a, ok := m.status.LatestManifest.Packages[pkgKey]; ok {
+			totalBytes = a.SizeBytes
+		}
+	}
 	m.status.DownloadState = "downloading"
+	m.status.DownloadPhase = "connecting"
 	m.status.DownloadKey = pkgKey
+	m.status.DownloadSource = "正在并发测速选择最快线路..."
+	m.status.DownloadSpeedBps = 0
+	m.status.DownloadAttempt = 1
+	m.status.DownloadAttemptsTotal = 0
 	m.status.DownloadedBytes = 0
-	m.status.ProgressPct = 1
+	m.status.TotalBytes = totalBytes
+	m.status.ProgressPct = 0
 	m.status.DownloadError = ""
 	m.status.VerifiedSHA256 = false
 	st := m.status
@@ -661,10 +745,106 @@ func (m *Manager) DownloadPackageAsync(pkgKey string) UpdateStatus {
 	return st
 }
 
-// DownloadPackage clears old staging caches FIRST, streams the new installer with progress tracking,
-// and strictly validates file integrity before marking ready.
+// DownloadPackage clears old staging caches FIRST, races all reachable CDN/mirror routes,
+// streams the fastest binary with live progress & speed, and strictly validates SHA-256 before marking ready.
 func (m *Manager) DownloadPackage(pkgKey string) (UpdateStatus, error) {
 	return m.downloadPackageInternal(pkgKey, false)
+}
+
+type downloadCandidate struct {
+	rawURL   string
+	label    string
+	proxyURL string
+}
+
+func friendlyDownloadRoute(rawURL string, viaProxy bool) string {
+	low := strings.ToLower(rawURL)
+	label := "高速更新线路"
+	switch {
+	case strings.Contains(low, "cdn.jsdelivr.net"):
+		label = "国内高速线路 1"
+	case strings.Contains(low, "fastly.jsdelivr.net"):
+		label = "国内高速线路 2"
+	case strings.Contains(low, "gcore.jsdelivr.net"):
+		label = "国内高速线路 3"
+	case strings.Contains(low, "testingcf.jsdelivr.net") || strings.Contains(low, "quantil.jsdelivr.net"):
+		label = "国内高速加速线路"
+	case strings.Contains(low, "gh-proxy.org"):
+		label = "国内备用镜像 1"
+	case strings.Contains(low, "gh-proxy.com"):
+		label = "国内备用镜像 2"
+	case strings.Contains(low, "raw.githubusercontent.com") || strings.Contains(low, "github.com"):
+		label = "海外官方线路"
+	case strings.Contains(low, "drive.usercontent.google.com") || strings.Contains(low, "drive.google.com"):
+		label = "云盘直连线路"
+	case strings.Contains(low, "127.0.0.1") || strings.Contains(low, "localhost"):
+		label = "本地更新源"
+	}
+	if viaProxy {
+		label += "（经本地代理）"
+	}
+	return label
+}
+
+func isOverseasBlockedHost(rawURL string) bool {
+	low := strings.ToLower(rawURL)
+	return strings.Contains(low, "drive.google.com") ||
+		strings.Contains(low, "drive.usercontent.google.com") ||
+		strings.Contains(low, "raw.githubusercontent.com") ||
+		strings.Contains(low, "github.com")
+}
+
+func buildDownloadCandidates(asset PackageAsset, localProxy string) []downloadCandidate {
+	var rawURLs []string
+	seen := make(map[string]bool)
+	addRaw := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" || seen[u] {
+			return
+		}
+		// Skip drive.google.com/uc links because Google strips confirm=t and returns an HTML interstitial
+		if strings.Contains(strings.ToLower(u), "drive.google.com/uc") {
+			return
+		}
+		seen[u] = true
+		rawURLs = append(rawURLs, u)
+	}
+
+	addRaw(asset.URL)
+	addRaw(asset.MirrorURL)
+	for _, fu := range asset.FallbackURLs {
+		addRaw(fu)
+	}
+	addRaw(asset.DriveURL)
+
+	// Automatically synthesize China accelerator mirrors for any raw GitHub URL not already proxied
+	for _, u := range append([]string(nil), rawURLs...) {
+		if strings.HasPrefix(u, "https://raw.githubusercontent.com/") || strings.HasPrefix(u, "https://github.com/") {
+			addRaw("https://gh-proxy.org/" + u)
+			addRaw("https://gh-proxy.com/" + u)
+		}
+	}
+
+	out := make([]downloadCandidate, 0, len(rawURLs)+2)
+	for _, u := range rawURLs {
+		out = append(out, downloadCandidate{
+			rawURL: u,
+			label:  friendlyDownloadRoute(u, false),
+		})
+	}
+	if localProxy != "" {
+		// Also include proxied routes for overseas sources (e.g. GitHub/Drive when user runs Clash/v2rayN)
+		for _, u := range rawURLs {
+			if isOverseasBlockedHost(u) && !strings.Contains(strings.ToLower(u), "gh-proxy") {
+				out = append(out, downloadCandidate{
+					rawURL:   u,
+					label:    friendlyDownloadRoute(u, true),
+					proxyURL: localProxy,
+				})
+			}
+		}
+	}
+	return out
 }
 
 func (m *Manager) downloadPackageInternal(pkgKey string, alreadyMarkedDownloading bool) (UpdateStatus, error) {
@@ -678,12 +858,22 @@ func (m *Manager) downloadPackageInternal(pkgKey string, alreadyMarkedDownloadin
 	if pkgKey == "" {
 		pkgKey = m.status.RecommendedKey
 	}
+	dlCtx, dlCancel := context.WithCancel(context.Background())
+	m.dlCancel = dlCancel
 	m.mu.Unlock()
+
+	defer func() {
+		dlCancel()
+		m.mu.Lock()
+		m.dlCancel = nil
+		m.mu.Unlock()
+	}()
 
 	if manifest == nil {
 		if _, err := m.CheckNow(""); err != nil {
 			m.mu.Lock()
 			m.status.DownloadState = "error"
+			m.status.DownloadPhase = "error"
 			m.status.DownloadError = err.Error()
 			st := m.status
 			m.mu.Unlock()
@@ -699,6 +889,7 @@ func (m *Manager) downloadPackageInternal(pkgKey string, alreadyMarkedDownloadin
 		err := fmt.Errorf("未找到适配当前电脑的安装包 (%s)", pkgKey)
 		m.mu.Lock()
 		m.status.DownloadState = "error"
+		m.status.DownloadPhase = "error"
 		m.status.DownloadError = err.Error()
 		st := m.status
 		m.mu.Unlock()
@@ -709,82 +900,120 @@ func (m *Manager) downloadPackageInternal(pkgKey string, alreadyMarkedDownloadin
 	// Zero-bloat guarantee: wipe any prior downloads before writing the new one
 	m.CleanupStaleArtifacts()
 
+	localProxy := detectLocalHTTPProxy()
+	candidates := buildDownloadCandidates(asset, localProxy)
+	if len(candidates) == 0 {
+		err := errors.New("更新清单里没有可用的下载链接，请去官网下载新版覆盖安装")
+		m.mu.Lock()
+		m.status.DownloadState = "error"
+		m.status.DownloadPhase = "error"
+		m.status.DownloadError = err.Error()
+		st := m.status
+		m.mu.Unlock()
+		m.emitStatus()
+		return st, err
+	}
+
 	m.mu.Lock()
 	m.status.DownloadState = "downloading"
+	m.status.DownloadPhase = "connecting"
 	m.status.DownloadKey = pkgKey
+	m.status.DownloadSource = fmt.Sprintf("正在并发测速 %d 条高速线路...", minInt(len(candidates), 4))
+	m.status.DownloadSpeedBps = 0
+	m.status.DownloadAttempt = 1
+	m.status.DownloadAttemptsTotal = len(candidates)
 	m.status.DownloadedBytes = 0
 	m.status.TotalBytes = asset.SizeBytes
-	m.status.ProgressPct = 1
+	m.status.ProgressPct = 0
 	m.status.DownloadError = ""
 	m.status.VerifiedSHA256 = false
 	m.mu.Unlock()
 	m.emitStatus()
 
-	// Candidate download URLs (all strictly verified by SHA-256 before applying!)
-	urls := []string{}
-	addURL := func(u string) {
-		u = strings.TrimSpace(u)
-		if u == "" {
-			return
-		}
-		for _, exist := range urls {
-			if exist == u {
-				return
-			}
-		}
-		urls = append(urls, u)
-	}
-	addURL(asset.URL)
-	addURL(asset.MirrorURL)
-	if strings.HasPrefix(asset.MirrorURL, "https://github.com/") {
-		addURL("https://gh-proxy.com/" + asset.MirrorURL)
-		addURL("https://ghfast.top/" + asset.MirrorURL)
-	}
-
 	finalPath := filepath.Join(m.updatesDir, filepath.Base(asset.Name))
 	partPath := finalPath + ".part"
 	var lastErr error
+	tried := make([]bool, len(candidates))
 
-	for _, u := range urls {
-		if u == "" {
-			continue
+	// Phase 1: Race the top candidates in parallel (up to 4) so the fastest reachable mirror starts streaming in <1s!
+	raceCount := minInt(len(candidates), 4)
+	if raceCount >= 1 {
+		idx, resp, cancelReq, rerr := m.raceFastestStream(dlCtx, candidates[:raceCount])
+		if rerr == nil && resp != nil {
+			tried[idx] = true
+			cand := candidates[idx]
+			hashHex, nBytes, serr := m.consumeStream(dlCtx, resp, cancelReq, cand.label, partPath, asset.SizeBytes)
+			if serr == nil {
+				if err := m.finalizeDownload(partPath, finalPath, hashHex, asset.SHA256, nBytes); err == nil {
+					return m.Status(), nil
+				} else {
+					lastErr = err
+				}
+			} else {
+				_ = os.Remove(partPath)
+				lastErr = serr
+			}
+		} else if rerr != nil {
+			lastErr = rerr
 		}
-		hashHex, nBytes, err := m.streamDownload(u, partPath, asset.SizeBytes)
-		if err != nil {
+		if dlCtx.Err() != nil {
 			_ = os.Remove(partPath)
-			lastErr = err
+			return m.Status(), dlCtx.Err()
+		}
+	}
+
+	// Phase 2: Sequential failover across any remaining candidates (including proxied overseas mirrors / Drive)
+	attemptNum := 1
+	for i, cand := range candidates {
+		if tried[i] {
 			continue
 		}
-		if asset.SHA256 != "" && !strings.EqualFold(hashHex, strings.TrimSpace(asset.SHA256)) {
+		if dlCtx.Err() != nil {
 			_ = os.Remove(partPath)
-			lastErr = errors.New("安装包安全校验未通过（已自动删除不完整文件），请重试或去官网下载覆盖安装")
-			continue
+			return m.Status(), dlCtx.Err()
 		}
-		if err := os.Rename(partPath, finalPath); err != nil {
-			_ = os.Remove(partPath)
-			lastErr = err
-			continue
-		}
+		attemptNum++
 		m.mu.Lock()
-		m.status.DownloadState = "ready"
-		m.status.DownloadedBytes = nBytes
-		m.status.TotalBytes = nBytes
-		m.status.ProgressPct = 100
-		m.status.DownloadedPath = finalPath
-		m.status.VerifiedSHA256 = asset.SHA256 != ""
-		m.status.UpdateCacheBytes = dirSizeBytes(m.updatesDir)
-		st := m.status
+		m.status.DownloadPhase = "connecting"
+		m.status.DownloadSource = cand.label
+		m.status.DownloadAttempt = minInt(attemptNum, len(candidates))
+		m.status.DownloadSpeedBps = 0
+		m.status.DownloadedBytes = 0
+		m.status.ProgressPct = 0
 		m.mu.Unlock()
 		m.emitStatus()
-		return st, nil
+
+		resp, cancelReq, oerr := m.openStreamCandidate(dlCtx, cand)
+		if oerr != nil {
+			lastErr = oerr
+			continue
+		}
+		hashHex, nBytes, serr := m.consumeStream(dlCtx, resp, cancelReq, cand.label, partPath, asset.SizeBytes)
+		if serr != nil {
+			_ = os.Remove(partPath)
+			lastErr = serr
+			continue
+		}
+		if err := m.finalizeDownload(partPath, finalPath, hashHex, asset.SHA256, nBytes); err != nil {
+			lastErr = err
+			continue
+		}
+		return m.Status(), nil
+	}
+
+	if dlCtx.Err() != nil {
+		_ = os.Remove(partPath)
+		return m.Status(), dlCtx.Err()
 	}
 
 	m.mu.Lock()
 	m.status.DownloadState = "error"
+	m.status.DownloadPhase = "error"
+	m.status.DownloadSpeedBps = 0
 	if lastErr != nil {
 		m.status.DownloadError = lastErr.Error()
 	} else {
-		m.status.DownloadError = "下载新版安装包失败，请检查网络后重试或点下方按钮去官网下载覆盖安装"
+		m.status.DownloadError = "所有更新线路均未能连通，请检查网络后重试，或点下方按钮去官网下载覆盖安装"
 	}
 	st := m.status
 	m.mu.Unlock()
@@ -792,93 +1021,339 @@ func (m *Manager) downloadPackageInternal(pkgKey string, alreadyMarkedDownloadin
 	return st, lastErr
 }
 
-func (m *Manager) streamDownload(rawURL, destPart string, expectedSize int64) (string, int64, error) {
-	doStream := func(cl *http.Client) (string, int64, error) {
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-		if err != nil {
-			return "", 0, err
-		}
-		req.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
-		resp, err := cl.Do(req)
-		if err != nil {
-			return "", 0, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return "", 0, fmt.Errorf("下载线路返回异常 (HTTP %d)", resp.StatusCode)
-		}
-		ct := strings.ToLower(resp.Header.Get("Content-Type"))
-		if strings.Contains(ct, "text/html") {
-			return "", 0, errors.New("云盘下载线路返回了网页提示页，自动切换备用线路")
-		}
-		total := resp.ContentLength
-		if total <= 0 {
-			total = expectedSize
-		}
+func (m *Manager) finalizeDownload(partPath, finalPath, hashHex, expectedSHA string, nBytes int64) error {
+	m.mu.Lock()
+	m.status.DownloadPhase = "verifying"
+	m.status.ProgressPct = 99
+	m.mu.Unlock()
+	m.emitStatus()
 
-		f, err := os.Create(destPart)
-		if err != nil {
-			return "", 0, err
-		}
-		defer f.Close()
+	if expectedSHA != "" && !strings.EqualFold(hashHex, strings.TrimSpace(expectedSHA)) {
+		_ = os.Remove(partPath)
+		return errors.New("安装包完整性校验未通过（已自动删除不完整文件），正在切换备用线路")
+	}
+	if err := os.Rename(partPath, finalPath); err != nil {
+		_ = os.Remove(partPath)
+		return err
+	}
+	m.mu.Lock()
+	m.status.DownloadState = "ready"
+	m.status.DownloadPhase = "ready"
+	m.status.DownloadedBytes = nBytes
+	m.status.TotalBytes = nBytes
+	m.status.ProgressPct = 100
+	m.status.DownloadSpeedBps = 0
+	m.status.DownloadedPath = finalPath
+	m.status.VerifiedSHA256 = expectedSHA != ""
+	m.status.UpdateCacheBytes = dirSizeBytes(m.updatesDir)
+	m.mu.Unlock()
+	m.emitStatus()
+	return nil
+}
 
-		hasher := sha256.New()
-		buf := make([]byte, 64*1024)
-		var written int64
-		lastEmitPct := 0
-		lastEmitAt := time.Now()
+func (m *Manager) openStreamCandidate(parentCtx context.Context, cand downloadCandidate) (*http.Response, context.CancelFunc, error) {
+	reqCtx, cancel := context.WithCancel(parentCtx)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cand.rawURL, nil)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	req.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
+	req.Header.Set("Accept", "application/octet-stream, */*")
+
+	cl := newStreamClient(cand.proxyURL, m.connectTimeout)
+	if cl == nil {
+		cancel()
+		return nil, nil, errors.New("代理地址无效")
+	}
+	// Guard the initial connect + response-header phase with a tight timeout so blocked hosts never hang.
+	headerDone := make(chan struct{})
+	go func() {
+		t := time.NewTimer(m.connectTimeout + 4*time.Second)
+		defer t.Stop()
+		select {
+		case <-headerDone:
+		case <-t.C:
+			cancel()
+		case <-parentCtx.Done():
+		}
+	}()
+
+	resp, err := cl.Do(req)
+	close(headerDone)
+	if err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("%s 连接失败: %w", cand.label, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		cancel()
+		return nil, nil, fmt.Errorf("%s 返回异常 (HTTP %d)", cand.label, resp.StatusCode)
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/html") {
+		_ = resp.Body.Close()
+		cancel()
+		return nil, nil, fmt.Errorf("%s 返回了网页提示页而非安装包", cand.label)
+	}
+	return resp, cancel, nil
+}
+
+// raceFastestStream opens all candidates in parallel and returns the FIRST one that responds
+// with HTTP 200 and a valid non-HTML stream, immediately cancelling all slower racers.
+func (m *Manager) raceFastestStream(parentCtx context.Context, cands []downloadCandidate) (int, *http.Response, context.CancelFunc, error) {
+	if len(cands) == 1 {
+		resp, cancel, err := m.openStreamCandidate(parentCtx, cands[0])
+		return 0, resp, cancel, err
+	}
+
+	type raceOutcome struct {
+		idx    int
+		resp   *http.Response
+		cancel context.CancelFunc
+		err    error
+	}
+
+	raceCtx, raceCancel := context.WithCancel(parentCtx)
+	defer raceCancel()
+
+	var winnerClaimed atomic.Bool
+	ch := make(chan raceOutcome, len(cands))
+	for i, c := range cands {
+		go func(idx int, cand downloadCandidate) {
+			// Each racer's request uses a context tied to parentCtx (NOT raceCtx) so the winner stays alive
+			// after we cancel raceCtx for all losing racers!
+			reqCtx, reqCancel := context.WithCancel(parentCtx)
+			// Cancel this racer if another racer wins BEFORE headers arrive
+			stopWatch := context.AfterFunc(raceCtx, func() {
+				if !winnerClaimed.Load() {
+					reqCancel()
+				}
+			})
+
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cand.rawURL, nil)
+			if err != nil {
+				stopWatch()
+				reqCancel()
+				ch <- raceOutcome{idx: idx, err: err}
+				return
+			}
+			req.Header.Set("User-Agent", "QuantPulse-Updater/"+Version)
+			req.Header.Set("Accept", "application/octet-stream, */*")
+
+			cl := newStreamClient(cand.proxyURL, m.connectTimeout)
+			if cl == nil {
+				stopWatch()
+				reqCancel()
+				ch <- raceOutcome{idx: idx, err: errors.New("代理地址无效")}
+				return
+			}
+
+			headerTimer := time.AfterFunc(m.connectTimeout+4*time.Second, reqCancel)
+			resp, err := cl.Do(req)
+			headerTimer.Stop()
+			stopWatch()
+
+			if err != nil {
+				reqCancel()
+				ch <- raceOutcome{idx: idx, err: fmt.Errorf("%s 连接失败: %w", cand.label, err)}
+				return
+			}
+			if resp.StatusCode != http.StatusOK {
+				_ = resp.Body.Close()
+				reqCancel()
+				ch <- raceOutcome{idx: idx, err: fmt.Errorf("%s 返回异常 (HTTP %d)", cand.label, resp.StatusCode)}
+				return
+			}
+			ct := strings.ToLower(resp.Header.Get("Content-Type"))
+			if strings.Contains(ct, "text/html") {
+				_ = resp.Body.Close()
+				reqCancel()
+				ch <- raceOutcome{idx: idx, err: fmt.Errorf("%s 返回了网页提示页", cand.label)}
+				return
+			}
+
+			if winnerClaimed.CompareAndSwap(false, true) {
+				ch <- raceOutcome{idx: idx, resp: resp, cancel: reqCancel}
+			} else {
+				_ = resp.Body.Close()
+				reqCancel()
+				ch <- raceOutcome{idx: idx, err: context.Canceled}
+			}
+		}(i, c)
+	}
+
+	var lastErr error
+	for received := 0; received < len(cands); received++ {
+		res := <-ch
+		if res.err == nil && res.resp != nil {
+			// Cancel remaining racers cleanly without cancelling the winner's reqCtx
+			raceCancel()
+			// Drain remaining goroutines asynchronously so nothing blocks
+			rem := len(cands) - received - 1
+			if rem > 0 {
+				go func(n int) {
+					for k := 0; k < n; k++ {
+						r2 := <-ch
+						if r2.resp != nil {
+							_ = r2.resp.Body.Close()
+						}
+						if r2.cancel != nil {
+							r2.cancel()
+						}
+					}
+				}(rem)
+			}
+			return res.idx, res.resp, res.cancel, nil
+		}
+		if res.err != nil && !errors.Is(res.err, context.Canceled) {
+			lastErr = res.err
+		}
+	}
+	return -1, nil, nil, lastErr
+}
+
+func (m *Manager) consumeStream(
+	parentCtx context.Context,
+	resp *http.Response,
+	cancelReq context.CancelFunc,
+	sourceLabel, destPart string,
+	expectedSize int64,
+) (string, int64, error) {
+	defer resp.Body.Close()
+	defer cancelReq()
+
+	total := resp.ContentLength
+	if total <= 0 {
+		total = expectedSize
+	}
+
+	f, err := os.Create(destPart)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+
+	m.mu.Lock()
+	m.status.DownloadPhase = "downloading"
+	m.status.DownloadSource = sourceLabel
+	m.status.TotalBytes = total
+	m.status.DownloadedBytes = 0
+	m.status.ProgressPct = 1
+	m.status.DownloadSpeedBps = 0
+	m.mu.Unlock()
+	m.emitStatus()
+
+	// Stall watchdog: if no bytes arrive for stallTimeout, abort this stream so we failover immediately.
+	stallTimeout := m.stallTimeout
+	if stallTimeout <= 0 {
+		stallTimeout = 15 * time.Second
+	}
+	var lastReadUnixNano atomic.Int64
+	lastReadUnixNano.Store(time.Now().UnixNano())
+	var stalled atomic.Bool
+	watchDone := make(chan struct{})
+	go func() {
+		checkEvery := stallTimeout / 3
+		if checkEvery < 100*time.Millisecond {
+			checkEvery = 100 * time.Millisecond
+		}
+		if checkEvery > 2*time.Second {
+			checkEvery = 2 * time.Second
+		}
+		tk := time.NewTicker(checkEvery)
+		defer tk.Stop()
 		for {
-			nr, rerr := resp.Body.Read(buf)
-			if nr > 0 {
-				if _, werr := f.Write(buf[:nr]); werr != nil {
-					return "", written, werr
+			select {
+			case <-watchDone:
+				return
+			case <-parentCtx.Done():
+				cancelReq()
+				return
+			case <-tk.C:
+				idle := time.Since(time.Unix(0, lastReadUnixNano.Load()))
+				if idle >= stallTimeout {
+					stalled.Store(true)
+					cancelReq()
+					return
 				}
-				_, _ = hasher.Write(buf[:nr])
-				written += int64(nr)
-				pct := 1
-				if total > 0 {
-					pct = int((written * 100) / total)
-					if pct < 1 {
-						pct = 1
-					}
-					if pct > 99 {
-						pct = 99
-					}
-				}
-				m.mu.Lock()
-				m.status.DownloadedBytes = written
-				m.status.TotalBytes = total
-				m.status.ProgressPct = pct
-				m.mu.Unlock()
-				if pct-lastEmitPct >= 3 || time.Since(lastEmitAt) >= 350*time.Millisecond {
-					lastEmitPct = pct
-					lastEmitAt = time.Now()
-					m.emitStatus()
-				}
-			}
-			if rerr == io.EOF {
-				break
-			}
-			if rerr != nil {
-				return "", written, rerr
 			}
 		}
-		return hex.EncodeToString(hasher.Sum(nil)), written, nil
-	}
+	}()
+	defer close(watchDone)
 
-	hashHex, nBytes, err := doStream(m.dlClient)
-	if err == nil {
-		return hashHex, nBytes, nil
-	}
-	if px := detectLocalHTTPProxy(); px != "" {
-		if pcl := clientWithProxy(px, 15*time.Minute); pcl != nil {
-			_ = os.Remove(destPart)
-			if h2, n2, err2 := doStream(pcl); err2 == nil {
-				return h2, n2, nil
+	hasher := sha256.New()
+	buf := make([]byte, 64*1024)
+	var written int64
+	lastEmitPct := 0
+	lastEmitAt := time.Now()
+	speedWindowStart := time.Now()
+	var speedWindowBytes int64
+	var smoothedBps int64
+
+	for {
+		nr, rerr := resp.Body.Read(buf)
+		if nr > 0 {
+			now := time.Now()
+			lastReadUnixNano.Store(now.UnixNano())
+			if _, werr := f.Write(buf[:nr]); werr != nil {
+				return "", written, werr
+			}
+			_, _ = hasher.Write(buf[:nr])
+			written += int64(nr)
+			speedWindowBytes += int64(nr)
+
+			if dt := now.Sub(speedWindowStart).Seconds(); dt >= 0.35 {
+				inst := int64(float64(speedWindowBytes) / dt)
+				if smoothedBps == 0 {
+					smoothedBps = inst
+				} else {
+					smoothedBps = (smoothedBps*6 + inst*4) / 10
+				}
+				speedWindowStart = now
+				speedWindowBytes = 0
+			}
+
+			pct := 1
+			if total > 0 {
+				pct = int((written * 100) / total)
+				if pct < 1 {
+					pct = 1
+				}
+				if pct > 99 {
+					pct = 99
+				}
+			}
+			m.mu.Lock()
+			m.status.DownloadedBytes = written
+			m.status.TotalBytes = total
+			m.status.ProgressPct = pct
+			m.status.DownloadSpeedBps = smoothedBps
+			m.mu.Unlock()
+			if pct-lastEmitPct >= 1 || time.Since(lastEmitAt) >= 200*time.Millisecond {
+				lastEmitPct = pct
+				lastEmitAt = now
+				m.emitStatus()
 			}
 		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			if stalled.Load() {
+				return "", written, fmt.Errorf("%s 下载卡顿超时，自动切换备用线路", sourceLabel)
+			}
+			return "", written, rerr
+		}
 	}
-	return "", 0, err
+	return hex.EncodeToString(hasher.Sum(nil)), written, nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // ApplyInPlace atomically swaps the installed app in-place, relaunches cleanly, and deletes ALL temporary
@@ -913,25 +1388,7 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 			targetApp = exePath[:idx+4]
 		}
 		scriptPath := filepath.Join(m.updatesDir, "apply_macos_inplace.sh")
-		script := fmt.Sprintf(`#!/bin/bash
-set -euo pipefail
-PKG=%q
-TARGET=%q
-STAGE="$(mktemp -d /tmp/quantpulse-stage.XXXXXX)"
-trap 'rm -rf "$STAGE" "$PKG" "$0"' EXIT
-sleep 1
-ditto -x -k "$PKG" "$STAGE"
-NEW_APP="$(find "$STAGE" -maxdepth 2 -name 'QuantPulse.app' -type d | head -n 1)"
-if [ -z "$NEW_APP" ]; then exit 1; fi
-rm -rf "${TARGET}.new" "${TARGET}.old"
-ditto "$NEW_APP" "${TARGET}.new"
-xattr -cr "${TARGET}.new" 2>/dev/null || true
-codesign --force --deep --sign - "${TARGET}.new" >/dev/null 2>&1 || true
-if [ -d "$TARGET" ]; then mv "$TARGET" "${TARGET}.old"; fi
-mv "${TARGET}.new" "$TARGET"
-rm -rf "${TARGET}.old"
-open -n "$TARGET"
-`, pkgPath, targetApp)
+		script := buildMacApplyScript(pkgPath, targetApp, os.Getpid())
 		res.Strategy = "macos_atomic_bundle_swap"
 		res.ScriptPath = scriptPath
 		res.Message = "正在原地更新 macOS 新版本并自动重新打开，您的持仓和设置已 100% 保留！"
@@ -957,38 +1414,26 @@ open -n "$TARGET"
 
 	case "windows":
 		scriptPath := filepath.Join(m.updatesDir, "apply_win_inplace.cmd")
-		if strings.Contains(strings.ToLower(filepath.Base(pkgPath)), "setup") {
-			script := fmt.Sprintf("@echo off\r\ntimeout /t 2 /nobreak >nul\r\n\"%s\" /S\r\ndel /f /q \"%s\" 2>nul\r\ndel /f /q \"%%~f0\" 2>nul\r\n", pkgPath, pkgPath)
+		isSetup := strings.Contains(strings.ToLower(filepath.Base(pkgPath)), "setup")
+		script := buildWindowsApplyScript(pkgPath, exePath, isSetup)
+		if isSetup {
 			res.Strategy = "windows_nsis_silent_inplace"
-			res.ScriptPath = scriptPath
 			res.Message = "正在静默覆盖安装新版本并自动重新打开，您的持仓和设置已 100% 保留！"
-			if dryRun {
-				return res, nil
-			}
-			if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-				return res, err
-			}
-			cmd := exec.Command("cmd", "/C", scriptPath)
-			configureSilentCmd(cmd)
-			if err := cmd.Start(); err != nil {
-				return res, err
-			}
 		} else {
-			script := fmt.Sprintf("@echo off\r\nfor /L %%%%i in (1,1,15) do (\r\n  timeout /t 1 /nobreak >nul\r\n  move /Y \"%s\" \"%s.old\" >nul 2>nul && goto :swapped\r\n)\r\n:swapped\r\nmove /Y \"%s\" \"%s\" >nul 2>nul\r\ndel /f /q \"%s.old\" 2>nul\r\nstart \"\" \"%s\"\r\ndel /f /q \"%%~f0\" 2>nul\r\n", exePath, exePath, pkgPath, exePath, exePath, exePath)
 			res.Strategy = "windows_portable_atomic_swap"
-			res.ScriptPath = scriptPath
 			res.Message = "正在原地替换绿色版程序并自动重新打开，您的持仓和设置已 100% 保留！"
-			if dryRun {
-				return res, nil
-			}
-			if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-				return res, err
-			}
-			cmd := exec.Command("cmd", "/C", scriptPath)
-			configureSilentCmd(cmd)
-			if err := cmd.Start(); err != nil {
-				return res, err
-			}
+		}
+		res.ScriptPath = scriptPath
+		if dryRun {
+			return res, nil
+		}
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			return res, err
+		}
+		cmd := exec.Command("cmd", "/C", scriptPath)
+		configureSilentCmd(cmd)
+		if err := cmd.Start(); err != nil {
+			return res, err
 		}
 		res.Relaunching = true
 		go func() {
@@ -1007,10 +1452,103 @@ open -n "$TARGET"
 			return res, nil
 		}
 		tmpTarget := exePath + ".new"
-		if data, err := os.ReadFile(pkgPath); err == nil {
+		if strings.HasSuffix(strings.ToLower(pkgPath), ".tar.gz") {
+			if err := extractLinuxTarGzBinary(pkgPath, tmpTarget); err != nil {
+				return res, err
+			}
+			_ = os.Remove(pkgPath)
+		} else if data, err := os.ReadFile(pkgPath); err == nil {
 			_ = os.WriteFile(tmpTarget, data, 0o755)
 			_ = os.Remove(pkgPath)
 		}
 		return res, nil
 	}
+}
+
+// buildWindowsApplyScript uses ping -n instead of timeout /t because timeout /t exits immediately
+// with "Input redirection is not supported" when launched hidden from a GUI process without a console!
+func buildWindowsApplyScript(pkgPath, exePath string, isSetup bool) string {
+	if isSetup {
+		return fmt.Sprintf(
+			"@echo off\r\n"+
+				"ping -n 3 127.0.0.1 >nul\r\n"+
+				"\"%s\" /S\r\n"+
+				"del /f /q \"%s\" 2>nul\r\n"+
+				"del /f /q \"%%~f0\" 2>nul\r\n",
+			pkgPath, pkgPath,
+		)
+	}
+	return fmt.Sprintf(
+		"@echo off\r\n"+
+			"for /L %%%%i in (1,1,25) do (\r\n"+
+			"  ping -n 2 127.0.0.1 >nul\r\n"+
+			"  move /Y \"%s\" \"%s.old\" >nul 2>nul && goto :swapped\r\n"+
+			")\r\n"+
+			":swapped\r\n"+
+			"move /Y \"%s\" \"%s\" >nul 2>nul || copy /Y \"%s\" \"%s\" >nul 2>nul\r\n"+
+			"del /f /q \"%s\" 2>nul\r\n"+
+			"del /f /q \"%s.old\" 2>nul\r\n"+
+			"start \"\" \"%s\"\r\n"+
+			"del /f /q \"%%~f0\" 2>nul\r\n",
+		exePath, exePath, pkgPath, exePath, pkgPath, exePath, pkgPath, exePath, exePath,
+	)
+}
+
+func buildMacApplyScript(pkgPath, targetApp string, oldPID int) string {
+	return fmt.Sprintf(`#!/bin/bash
+set -euo pipefail
+PKG=%q
+TARGET=%q
+OLD_PID=%d
+STAGE="$(mktemp -d /tmp/quantpulse-stage.XXXXXX)"
+trap 'rm -rf "$STAGE" "$PKG" "$0"' EXIT
+for _ in $(seq 1 20); do
+  if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi
+  sleep 0.25
+done
+ditto -x -k "$PKG" "$STAGE"
+NEW_APP="$(find "$STAGE" -maxdepth 2 -name 'QuantPulse.app' -type d | head -n 1)"
+if [ -z "$NEW_APP" ]; then exit 1; fi
+rm -rf "${TARGET}.new" "${TARGET}.old"
+ditto "$NEW_APP" "${TARGET}.new"
+xattr -cr "${TARGET}.new" 2>/dev/null || true
+codesign --force --deep --sign - "${TARGET}.new" >/dev/null 2>&1 || true
+if [ -d "$TARGET" ]; then mv "$TARGET" "${TARGET}.old"; fi
+mv "${TARGET}.new" "$TARGET"
+rm -rf "${TARGET}.old"
+open -n "$TARGET"
+`, pkgPath, targetApp, oldPID)
+}
+
+func extractLinuxTarGzBinary(tarGzPath, outPath string) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == "quantpulse" {
+			out, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+			if err != nil {
+				return err
+			}
+			_, cerr := io.Copy(out, tr)
+			_ = out.Close()
+			return cerr
+		}
+	}
+	return errors.New("压缩包中未找到 quantpulse 可执行文件")
 }

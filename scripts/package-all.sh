@@ -2,9 +2,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${QP_VERSION:-1.0.0}"
+DEFAULT_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || echo '1.1.0')"
+VERSION="${QP_VERSION:-$DEFAULT_VERSION}"
 BUILD_TS="${QP_BUILD_TS:-$(date -u +%s)}"
-COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo 'release')"
+COMMIT="${QP_COMMIT:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo 'release')}"
 DIST_DIR="$ROOT/dist/release"
 WORK_DIR="$(mktemp -d)"
 ICON_DIR="$WORK_DIR/icons"
@@ -39,8 +40,15 @@ mkdir -p "$DIST_DIR" "$ICON_DIR"
 
 echo "==> [QuantPulse v${VERSION}] Generating HiDPI Windows .ico, macOS Retina .icns & Win32 resources..."
 python3 "$ROOT/packaging/gen_icons_and_universal.py" --icons "$ROOT/frontend/public/favicon.svg" "$ICON_DIR"
-cp "$ROOT/packaging/quantpulse.rc" "$ICON_DIR/quantpulse.rc"
-cp "$ROOT/packaging/quantpulse.manifest" "$ICON_DIR/quantpulse.manifest"
+VER_COMMAS="$(echo "$VERSION" | awk -F. '{printf "%d,%d,%d,0", $1+0, $2+0, $3+0}')"
+VER_DOT4="$(echo "$VERSION" | awk -F. '{printf "%d.%d.%d.0", $1+0, $2+0, $3+0}')"
+sed -E \
+  -e "s/FILEVERSION[[:space:]]+[0-9,]+/FILEVERSION     ${VER_COMMAS}/" \
+  -e "s/PRODUCTVERSION[[:space:]]+[0-9,]+/PRODUCTVERSION  ${VER_COMMAS}/" \
+  -e "s/\"FileVersion\",[[:space:]]+\"[^\"]+\"/\"FileVersion\",      \"${VERSION}\"/" \
+  -e "s/\"ProductVersion\",[[:space:]]+\"[^\"]+\"/\"ProductVersion\",   \"${VERSION}\"/" \
+  "$ROOT/packaging/quantpulse.rc" > "$ICON_DIR/quantpulse.rc"
+sed -E "s/version=\"[0-9.]+\"/version=\"${VER_DOT4}\"/" "$ROOT/packaging/quantpulse.manifest" > "$ICON_DIR/quantpulse.manifest"
 (
   cd "$ICON_DIR"
   x86_64-w64-mingw32-windres -i quantpulse.rc -O coff -o "$ROOT/backend/rsrc_windows_amd64.syso"

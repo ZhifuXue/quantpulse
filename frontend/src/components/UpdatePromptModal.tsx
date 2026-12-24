@@ -11,9 +11,15 @@ interface Props {
 }
 
 function formatMB(bytes: number): string {
-  if (!bytes || bytes <= 0) return '';
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatSpeed(bps?: number): string {
+  if (!bps || bps <= 0) return '';
+  if (bps < 1024 * 1024) return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
 export const UpdatePromptModal: React.FC<Props> = ({
@@ -37,6 +43,18 @@ export const UpdatePromptModal: React.FC<Props> = ({
     }
   };
 
+  const startPolling = () => {
+    stopPolling();
+    pollRef.current = window.setInterval(async () => {
+      try {
+        const stRes = await api.getUpdaterStatus();
+        if (stRes.status) onUpdaterChanged(stRes.status);
+      } catch {
+        // ignore transient poll error while restarting
+      }
+    }, 300);
+  };
+
   useEffect(() => {
     return () => stopPolling();
   }, []);
@@ -49,6 +67,13 @@ export const UpdatePromptModal: React.FC<Props> = ({
         setStage('idle');
         setErrMsg('');
       }
+      return;
+    }
+    // If a download is already running in the background (e.g., modal reopened), attach immediately!
+    if (updater.downloadState === 'downloading') {
+      setStage('downloading');
+      setErrMsg('');
+      startPolling();
       return;
     }
     // When manually opened with no check result yet (or previous network error), check immediately
@@ -68,18 +93,28 @@ export const UpdatePromptModal: React.FC<Props> = ({
 
   // React to live WebSocket / polled status transitions during one-click update
   useEffect(() => {
+    if (open && updater.downloadState === 'downloading' && stage === 'idle') {
+      setStage('downloading');
+      setErrMsg('');
+      return;
+    }
     if (stage !== 'downloading') return;
+    if (updater.downloadState === 'idle') {
+      stopPolling();
+      setStage('idle');
+      return;
+    }
     if (updater.downloadState === 'error') {
       stopPolling();
       setStage('error');
-      setErrMsg(updater.downloadError || '下载新版失败，请检查网络或点击下方去官网下载覆盖安装');
+      setErrMsg(updater.downloadError || '下载新版失败，请检查网络后重试，或点下方按钮去官网下载覆盖安装');
       return;
     }
     if (updater.downloadState === 'ready' && !autoAppliedRef.current) {
       autoAppliedRef.current = true;
       stopPolling();
       setStage('applying');
-      setStatusMsg('下载与安全校验完成，正在原地替换旧程序并自动重启...');
+      setStatusMsg('下载与完整性校验通过，正在原地替换旧程序并自动重启...');
       api
         .applyUpdate(false)
         .then((res) => {
@@ -120,19 +155,11 @@ export const UpdatePromptModal: React.FC<Props> = ({
     setErrMsg('');
     autoAppliedRef.current = false;
     setStage('downloading');
-    setStatusMsg('正在连接高速线路下载新版本（支持国内免翻墙镜像自动切换）...');
+    setStatusMsg('正在并发测速，自动选择最快的国内高速线路...');
     try {
       const res = await api.downloadUpdate(updater.recommendedKey, true);
       onUpdaterChanged(res.status);
-      stopPolling();
-      pollRef.current = window.setInterval(async () => {
-        try {
-          const stRes = await api.getUpdaterStatus();
-          if (stRes.status) onUpdaterChanged(stRes.status);
-        } catch {
-          // ignore transient poll error while restarting
-        }
-      }, 450);
+      startPolling();
     } catch (e: unknown) {
       stopPolling();
       setStage('error');
@@ -140,13 +167,71 @@ export const UpdatePromptModal: React.FC<Props> = ({
     }
   };
 
+  const handleCancelDownload = async () => {
+    stopPolling();
+    try {
+      const res = await api.cancelUpdateDownload();
+      if (res.status) onUpdaterChanged(res.status);
+    } catch {
+      // ignore
+    }
+    setStage('idle');
+    setStatusMsg('');
+    setErrMsg('');
+    onNotify('已取消本次下载');
+  };
+
   const busy = stage === 'downloading' || stage === 'applying' || stage === 'restarting';
   const latestVer = updater.latestManifest?.version || updater.localVersion;
   const localDate = updater.localBuildTimeISO ? updater.localBuildTimeISO.slice(0, 10) : '';
   const latestDate = updater.latestManifest?.buildTimeISO ? updater.latestManifest.buildTimeISO.slice(0, 10) : '';
-  const latestCommit = updater.latestManifest?.commit ? ` (${updater.latestManifest.commit.slice(0, 7)})` : '';
-  const localCommit = updater.localCommit && updater.localCommit !== 'dev' ? ` (${updater.localCommit.slice(0, 7)})` : '';
-  const pct = Math.max(2, Math.min(100, updater.progressPct || 0));
+  const versionChanged = latestVer !== updater.localVersion;
+  const latestCommit =
+    !versionChanged && updater.latestManifest?.commit && updater.latestManifest.commit !== 'main'
+      ? ` (${updater.latestManifest.commit.slice(0, 7)})`
+      : '';
+  const localCommit =
+    !versionChanged && updater.localCommit && updater.localCommit !== 'dev'
+      ? ` (${updater.localCommit.slice(0, 7)})`
+      : '';
+
+  const phase = updater.downloadPhase || (updater.downloadedBytes > 0 ? 'downloading' : 'connecting');
+  const isConnecting = stage === 'downloading' && phase === 'connecting' && updater.downloadedBytes === 0;
+  const isVerifying = stage === 'downloading' && phase === 'verifying';
+  const rawPct =
+    updater.totalBytes > 0 && updater.downloadedBytes > 0
+      ? Math.min(99, Math.max(1, Math.round((updater.downloadedBytes * 100) / updater.totalBytes)))
+      : updater.progressPct || 0;
+  const pct = stage === 'downloading' ? (isVerifying ? 99 : Math.max(0, Math.min(100, rawPct))) : 100;
+  const speedText = formatSpeed(updater.downloadSpeedBps);
+  const directPkgUrl =
+    (updater.recommendedKey && updater.latestManifest?.packages?.[updater.recommendedKey]?.url) ||
+    updater.portalUrl ||
+    'https://zhifuxue.github.io/quantpulse/';
+
+  const progressHeading =
+    stage === 'applying'
+      ? '正在原地替换旧程序...'
+      : stage === 'restarting'
+      ? '✅ 更新完成，正在自动重新打开软件...'
+      : isConnecting
+      ? '正在并发测速，挑选最快国内线路...'
+      : isVerifying
+      ? '下载完成，正在核对文件完整性...'
+      : `正在下载 v${latestVer}（${pct}%）${speedText ? ` · ${speedText}` : ''}`;
+
+  const progressSubText =
+    stage === 'downloading'
+      ? isConnecting
+        ? updater.downloadSource || '同时测速多条国内免翻墙线路，最快线路接通后立即开始下载...'
+        : isVerifying
+        ? '正在检查安装包完整性，核对通过后自动覆盖重启...'
+        : `当前线路：${updater.downloadSource || '国内高速线路'}${
+            updater.downloadAttemptsTotal && updater.downloadAttemptsTotal > 1 && updater.downloadAttempt
+              ? `（第 ${updater.downloadAttempt}/${updater.downloadAttemptsTotal} 路）`
+              : ''
+          }`
+      : statusMsg;
 
   return (
     <div
@@ -170,7 +255,7 @@ export const UpdatePromptModal: React.FC<Props> = ({
         className="qp-card"
         style={{
           width: '100%',
-          maxWidth: 480,
+          maxWidth: 492,
           padding: '22px 24px',
           boxShadow: '0 20px 50px rgba(15, 23, 42, 0.22)',
           borderColor: updater.hasUpdate ? 'var(--accent)' : 'var(--border-strong)',
@@ -179,20 +264,24 @@ export const UpdatePromptModal: React.FC<Props> = ({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14 }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <h2 className="qp-card-title" style={{ fontSize: 18 }}>
-                {updater.hasUpdate ? '🎉 发现新版本，建议立即升级' : '版本检查与一键更新'}
+                {updater.hasUpdate ? `🎉 发现新版本 v${latestVer}` : '版本检查与一键更新'}
               </h2>
               {updater.hasUpdate && <span className="qp-tag blue">有新版</span>}
             </div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
-              当前：v{updater.localVersion}{localDate ? ` · ${localDate}` : ''}{localCommit}
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 5 }}>
+              当前：<span className="mono">v{updater.localVersion}</span>
+              {localDate ? ` (${localDate})` : ''}
+              {localCommit}
               {updater.hasUpdate && (
                 <>
                   {' → '}
-                  <strong style={{ color: 'var(--accent)' }}>
-                    最新：v{latestVer}{latestDate ? ` · ${latestDate}` : ''}{latestCommit}
+                  <strong className="mono" style={{ color: 'var(--accent)' }}>
+                    最新：v{latestVer}
                   </strong>
+                  {latestDate ? <span style={{ color: 'var(--accent)' }}>{` (${latestDate})`}</span> : ''}
+                  {latestCommit}
                 </>
               )}
             </div>
@@ -230,7 +319,7 @@ export const UpdatePromptModal: React.FC<Props> = ({
               </div>
               <div>
                 {updater.latestManifest?.notes ||
-                  '包含最新界面简化、券商一键直连优化与自动托管稳定性升级。'}
+                  '包含全新高级持仓首页、国内高速多线一键更新与券商实盘自动重连优化。'}
               </div>
             </>
           ) : (
@@ -244,39 +333,45 @@ export const UpdatePromptModal: React.FC<Props> = ({
 
         {/* Live Progress Bar during 1-Click Update */}
         {busy && (
-          <div style={{ marginBottom: 16 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 6 }}>
-              <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                {stage === 'downloading'
-                  ? `正在下载新版本（${pct}%）...`
-                  : stage === 'applying'
-                  ? '正在校验并原地替换程序...'
-                  : '✅ 更新完成，正在自动重新打开软件...'}
+          <div id="update-progress-panel" style={{ marginBottom: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12.5, marginBottom: 7 }}>
+              <span id="update-progress-heading" style={{ fontWeight: 650, color: 'var(--text-primary)' }}>
+                {progressHeading}
               </span>
               {stage === 'downloading' && updater.totalBytes > 0 && (
-                <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                <span id="update-progress-bytes" className="mono" style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                   {formatMB(updater.downloadedBytes)} / {formatMB(updater.totalBytes)}
                 </span>
               )}
             </div>
             <div
               style={{
-                height: 8,
+                height: 9,
                 borderRadius: 999,
                 background: 'var(--border-hairline)',
                 overflow: 'hidden',
+                position: 'relative',
               }}
             >
-              <div
-                style={{
-                  width: `${stage === 'downloading' ? pct : 100}%`,
-                  height: '100%',
-                  background: stage === 'restarting' ? 'var(--emerald)' : 'var(--accent)',
-                  transition: 'width 0.25s ease',
-                }}
-              />
+              {isConnecting ? (
+                <div className="qp-progress-indeterminate" />
+              ) : (
+                <div
+                  id="update-progress-bar"
+                  className={stage === 'downloading' ? 'qp-progress-active' : ''}
+                  style={{
+                    width: `${pct}%`,
+                    height: '100%',
+                    borderRadius: 999,
+                    background: stage === 'restarting' ? 'var(--emerald)' : 'var(--accent)',
+                    transition: 'width 0.2s linear',
+                  }}
+                />
+              )}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>{statusMsg}</div>
+            <div id="update-progress-sub" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 7 }}>
+              {progressSubText}
+            </div>
           </div>
         )}
 
@@ -298,17 +393,28 @@ export const UpdatePromptModal: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Single Clear Action Row */}
+        {/* Clear Action Row */}
         <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+          {stage === 'downloading' && (
+            <button
+              type="button"
+              id="btn-modal-cancel-download"
+              className="qp-btn"
+              onClick={handleCancelDownload}
+            >
+              取消下载
+            </button>
+          )}
+
           {!busy && (
             <a
-              href={updater.portalUrl || 'https://zhifuxue.github.io/quantpulse/'}
+              href={updater.hasUpdate ? directPkgUrl : updater.portalUrl || 'https://zhifuxue.github.io/quantpulse/'}
               target="_blank"
               rel="noreferrer"
               className="qp-btn"
               style={{ textDecoration: 'none' }}
             >
-              去官网下载覆盖安装 ↗
+              {updater.hasUpdate ? '浏览器直接下载安装包 ↗' : '去官网下载覆盖安装 ↗'}
             </a>
           )}
 
@@ -330,7 +436,7 @@ export const UpdatePromptModal: React.FC<Props> = ({
                 style={{ fontWeight: 700, padding: '0 18px' }}
                 onClick={handleOneClickUpdate}
               >
-                {stage === 'error' ? '重试一键更新' : '立即一键更新并重启'}
+                {stage === 'error' ? '重试一键更新' : `立即升级到 v${latestVer}`}
               </button>
             </>
           )}

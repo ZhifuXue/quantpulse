@@ -312,6 +312,12 @@ export const api = {
       body: JSON.stringify({ key, async: asyncMode }),
     }),
 
+  cancelUpdateDownload: () =>
+    request<{ ok: boolean; status: UpdaterStatus }>('/api/updater/cancel', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
   applyUpdate: (dryRun = false) =>
     request<{ ok: boolean; result: { ok: boolean; message: string; relaunching: boolean } }>('/api/updater/apply', {
       method: 'POST',

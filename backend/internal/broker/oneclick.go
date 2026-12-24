@@ -51,8 +51,8 @@ type LiveSyncHoldingInput struct {
 
 // OneClickConnectRequest drives the unified 30-second zero-friction real-account wizard for all 4 markets.
 type OneClickConnectRequest struct {
-	BrokerID              string                 `json:"brokerId"`              // ths | tencent | mt5 | mt4 | binance | okx | alpaca
-	BrokerBrand           string                 `json:"brokerBrand,omitempty"` // e.g. "guotou" / "国投证券（原安信证券）"
+	BrokerID              string                 `json:"brokerId"`               // ths | tencent | mt5 | mt4 | binance | okx | alpaca
+	BrokerBrand           string                 `json:"brokerBrand,omitempty"`  // e.g. "guotou" / "国投证券（原安信证券）"
 	ConnectStyle          string                 `json:"connectStyle,omitempty"` // auto_pc | qmt | native_win32 | ths_tdx | direct_api | live_sync | native_mt | api_auto
 	Mode                  string                 `json:"mode,omitempty"`         // optional live | testnet | paper | bridge | native_win32 | live_sync
 	Endpoint              string                 `json:"endpoint,omitempty"`     // direct local/remote QMT/PTrade/broker HTTP gateway URL
@@ -229,55 +229,99 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 
 	// Scan Windows running broker processes + drives for QMT, xiadan.exe, and broker TDX clients
 	if runtime.GOOS == "windows" {
-		if winInfo := DetectNativeWin32Broker(); winInfo.Found {
-			res.NativeWin32Window = winInfo.WindowTitle
-		}
 		preset := ResolveCNBroker(brokerHint)
 		drives := []string{"C:", "D:", "E:", "F:", "G:"}
 		seenQMT := map[string]bool{}
 		seenXD := map[string]bool{}
 		seenTDX := map[string]bool{}
+		recordRunningExe := func(exePath string) {
+			exePath = strings.TrimSpace(exePath)
+			if exePath == "" {
+				return
+			}
+			base := strings.ToLower(filepath.Base(exePath))
+			res.RunningBrokers = append(res.RunningBrokers, filepath.Base(exePath))
+			dir := filepath.Dir(exePath)
+			if strings.Contains(base, "xtminiqmt") || strings.Contains(base, "xtitclient") || strings.Contains(base, "xtquant") {
+				for _, cand := range []string{
+					filepath.Join(dir, "userdata_mini"),
+					filepath.Join(filepath.Dir(dir), "userdata_mini"),
+					filepath.Join(filepath.Dir(filepath.Dir(dir)), "userdata_mini"),
+				} {
+					if st, serr := os.Stat(cand); serr == nil && st.IsDir() && !seenQMT[cand] {
+						seenQMT[cand] = true
+						res.QMTDirs = append(res.QMTDirs, cand)
+						if res.QMTPython == "" {
+							for _, pyCand := range []string{
+								filepath.Join(filepath.Dir(cand), "bin.x64", "python.exe"),
+								filepath.Join(dir, "python.exe"),
+							} {
+								if _, pyErr := os.Stat(pyCand); pyErr == nil {
+									res.QMTPython = pyCand
+									break
+								}
+							}
+						}
+					}
+				}
+			} else if base == "xiadan.exe" && !seenXD[exePath] {
+				seenXD[exePath] = true
+				res.XiadanPaths = append(res.XiadanPaths, exePath)
+			} else if (base == "tc.exe" || base == "tdxw.exe" || strings.Contains(base, "essence") || strings.Contains(base, "sdic") || strings.Contains(base, "anxin") || strings.Contains(base, "axzq") || strings.Contains(base, "gtzq")) && !seenTDX[exePath] {
+				seenTDX[exePath] = true
+				res.TDXPaths = append(res.TDXPaths, exePath)
+			}
+		}
 
-		// Fast live process scan (<400ms): catches QMT/同花顺/券商端 regardless of drive or install folder!
+		// Fast <5ms crash-safe Win32 scan catches running QMT/xiadan/Guotou windows & exact exe paths immediately!
+		if winInfo := DetectNativeWin32Broker(); winInfo.Found {
+			res.NativeWin32Window = winInfo.WindowTitle
+			if winInfo.ExePath != "" {
+				recordRunningExe(winInfo.ExePath)
+			}
+		}
+
+		// Secondary live process scan (<1.5s): catches background/minimized QMT/同花顺/国投 processes regardless of install drive!
 		pctx, pcancel := context.WithTimeout(ctx, 1800*time.Millisecond)
 		psCmd := exec.CommandContext(pctx, "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
-			`Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'XtMiniQmt|XtItClient|xiadan|Tc\.exe|TdxW|hexin|mainfree' } | Select-Object -ExpandProperty ExecutablePath`)
+			`Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'XtMiniQmt|XtItClient|XtQuant|xiadan|Tc\.exe|TdxW|hexin|mainfree|Essence|SDIC|AnXin|axzq|gtzq' } | Select-Object -ExpandProperty ExecutablePath`)
 		configureBackgroundCmd(psCmd)
 		if rawOut, perr := psCmd.Output(); perr == nil {
 			for _, ln := range strings.Split(string(rawOut), "\n") {
-				exePath := strings.TrimSpace(ln)
-				if exePath == "" {
-					continue
-				}
-				base := strings.ToLower(filepath.Base(exePath))
-				res.RunningBrokers = append(res.RunningBrokers, filepath.Base(exePath))
-				dir := filepath.Dir(exePath)
-				if strings.Contains(base, "xtminiqmt") || strings.Contains(base, "xtitclient") {
-					for _, cand := range []string{
-						filepath.Join(dir, "userdata_mini"),
-						filepath.Join(filepath.Dir(dir), "userdata_mini"),
-					} {
-						if st, serr := os.Stat(cand); serr == nil && st.IsDir() && !seenQMT[cand] {
-							seenQMT[cand] = true
-							res.QMTDirs = append(res.QMTDirs, cand)
+				recordRunningExe(ln)
+			}
+		}
+		pcancel()
+
+		// Also check user profile & AppData roots in addition to C:\..G:\
+		extraRoots := []string{}
+		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+			extraRoots = append(extraRoots, home, filepath.Join(home, "Desktop"))
+		}
+		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+			extraRoots = append(extraRoots, localApp)
+		}
+		for _, eroot := range extraRoots {
+			for _, pat := range []string{
+				filepath.Join(eroot, "*", "userdata_mini"),
+				filepath.Join(eroot, "*", "*", "userdata_mini"),
+			} {
+				if hits, err := filepath.Glob(pat); err == nil {
+					for _, h := range hits {
+						if !seenQMT[h] {
+							seenQMT[h] = true
+							res.QMTDirs = append(res.QMTDirs, h)
 							if res.QMTPython == "" {
-								pyCand := filepath.Join(filepath.Dir(cand), "bin.x64", "python.exe")
-								if _, pyErr := os.Stat(pyCand); pyErr == nil {
+								pyCand := filepath.Join(filepath.Dir(h), "bin.x64", "python.exe")
+								if _, perr := os.Stat(pyCand); perr == nil {
 									res.QMTPython = pyCand
 								}
 							}
 						}
 					}
-				} else if base == "xiadan.exe" && !seenXD[exePath] {
-					seenXD[exePath] = true
-					res.XiadanPaths = append(res.XiadanPaths, exePath)
-				} else if (base == "tc.exe" || base == "tdxw.exe") && !seenTDX[exePath] {
-					seenTDX[exePath] = true
-					res.TDXPaths = append(res.TDXPaths, exePath)
 				}
 			}
 		}
-		pcancel()
 
 		for _, drv := range drives {
 			root := drv + `\`
@@ -490,13 +534,13 @@ func DispatchWebhookAlert(webhookURL, brokerLabel string, ord types.Order) {
 		}
 		text := fmt.Sprintf("[QuantPulse 脉动量化 · %s] %s %s %.2f @ %.4f (%s)", brokerLabel, sideCN, ord.Symbol, ord.Quantity, ord.AvgFillPrice, ord.Reason)
 		payload := map[string]any{
-			"msgtype": "text",
+			"msgtype":  "text",
 			"msg_type": "text",
-			"title":   "QuantPulse 实盘信号提醒",
-			"body":    text,
-			"text":    map[string]string{"content": text},
-			"content": map[string]string{"text": text},
-			"order":   ord,
+			"title":    "QuantPulse 实盘信号提醒",
+			"body":     text,
+			"text":     map[string]string{"content": text},
+			"content":  map[string]string{"text": text},
+			"order":    ord,
 		}
 		raw, _ := json.Marshal(payload)
 		client := &http.Client{Timeout: 4 * time.Second}
@@ -752,12 +796,8 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 	if qmtPath == "" && len(scan.QMTDirs) > 0 {
 		qmtPath = pickMatchedPath(scan.QMTDirs, preset.QMTKeywords)
 	}
-	if xiadanPath == "" {
-		if len(scan.XiadanPaths) > 0 {
-			xiadanPath = scan.XiadanPaths[0]
-		} else if len(scan.TDXPaths) > 0 {
-			xiadanPath = pickMatchedPath(scan.TDXPaths, preset.TDXKeywords)
-		}
+	if xiadanPath == "" && len(scan.XiadanPaths) > 0 {
+		xiadanPath = scan.XiadanPaths[0]
 	}
 	pyBin := scan.QMTPython
 	if pyBin == "" {
@@ -1163,9 +1203,9 @@ func (r *Registry) oneClickConnectRestAPI(ctx context.Context, id string, ad Ada
 		}
 		return OneClickConnectResponse{
 			OK: true, Connected: false, ModeUsed: desiredMode, ProxyDetected: detectedProxy,
-			Message: fmt.Sprintf("连接未通过：%v", terr),
+			Message:   fmt.Sprintf("连接未通过：%v", terr),
 			NextSteps: tips,
-			Broker: ad.Profile(), Brokers: r.ListProfiles(),
+			Broker:    ad.Profile(), Brokers: r.ListProfiles(),
 		}, nil
 	}
 

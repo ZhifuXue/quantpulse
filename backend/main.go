@@ -5,12 +5,14 @@ import (
 	"embed"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -82,6 +84,17 @@ func main() {
 	dataDir := *dataDirFlag
 	if dataDir == "" {
 		dataDir = store.DefaultDataDir()
+	}
+	if !*headlessCheck {
+		_ = os.MkdirAll(dataDir, 0o755)
+		logPath := filepath.Join(dataDir, "quantpulse.log")
+		if fi, serr := os.Stat(logPath); serr == nil && fi.Size() > 2*1024*1024 {
+			_ = os.Truncate(logPath, 0)
+		}
+		if lf, lerr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); lerr == nil {
+			defer lf.Close()
+			log.SetOutput(io.MultiWriter(os.Stderr, lf))
+		}
 	}
 
 	webSub, err := fs.Sub(embeddedWebFS, "embedded_web")

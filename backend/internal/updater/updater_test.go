@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestZeroBloatSequentialUpdatesAndTamperRejection(t *testing.T) {
@@ -194,4 +197,119 @@ func TestParallelManifestRaceAndCommitDetection(t *testing.T) {
 	}
 }
 
+func TestParallelMirrorRacingProgressAndCancel(t *testing.T) {
+	// Simulate 256 KB payload streamed in chunks so progress moves smoothly >0% -> 100%
+	payload := make([]byte, 256*1024)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	sum := sha256.Sum256(payload)
+	validSHA := hex.EncodeToString(sum[:])
 
+	var srvURL string
+	hangRelease := make(chan struct{})
+	defer close(hangRelease)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				App:            "QuantPulse",
+				Version:        "1.2.0",
+				BuildTimestamp: 2000000100,
+				Commit:         "abc1234",
+				Packages: map[string]PackageAsset{
+					"win-x64-setup": {
+						Name:      "QuantPulse-Setup-1.2.0-Windows-x64.exe",
+						URL:       srvURL + "/hung-primary",
+						MirrorURL: srvURL + "/fast-mirror",
+						FallbackURLs: []string{
+							srvURL + "/hung-primary",
+							srvURL + "/fast-mirror",
+						},
+						SizeBytes: int64(len(payload)),
+						SHA256:    validSHA,
+					},
+				},
+			})
+		case "/hung-primary":
+			// Simulate GFW blackhole: hang until request context cancelled or test ends
+			select {
+			case <-r.Context().Done():
+			case <-hangRelease:
+			}
+		case "/fast-mirror":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", "262144")
+			fl, _ := w.(http.Flusher)
+			for off := 0; off < len(payload); off += 32 * 1024 {
+				end := off + 32*1024
+				if end > len(payload) {
+					end = len(payload)
+				}
+				_, _ = w.Write(payload[off:end])
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+		}
+	}))
+	defer ts.Close()
+	srvURL = ts.URL
+
+	mgr := NewManager(t.TempDir(), nil)
+	mgr.localVer = "1.0.0"
+	mgr.localCommit = "old0000"
+	mgr.connectTimeout = 2 * time.Second
+	mgr.stallTimeout = 3 * time.Second
+
+	var sawMidProgress bool
+	var mu sync.Mutex
+	mgr.SetStatusCallback(func(st UpdateStatus) {
+		mu.Lock()
+		if st.DownloadState == "downloading" && st.DownloadedBytes > 0 && st.ProgressPct >= 1 && st.ProgressPct < 100 {
+			sawMidProgress = true
+		}
+		mu.Unlock()
+	})
+
+	st, err := mgr.CheckNow(srvURL + "/manifest.json")
+	if err != nil || !st.HasUpdate || st.Reason != "new_version" {
+		t.Fatalf("expected new_version from 1.0.0 -> 1.2.0, got err=%v st=%+v", err, st)
+	}
+	start := time.Now()
+	dl, err := mgr.DownloadPackage("win-x64-setup")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("expected fast mirror to win over hung primary, got err=%v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("mirror racing took too long (%v); hung primary should not block fast mirror", elapsed)
+	}
+	if dl.DownloadState != "ready" || dl.ProgressPct != 100 || !dl.VerifiedSHA256 {
+		t.Fatalf("unexpected final download status: %+v", dl)
+	}
+	mu.Lock()
+	mid := sawMidProgress
+	mu.Unlock()
+	if !mid {
+		t.Fatalf("expected intermediate download progress events before 100%%")
+	}
+
+	// Verify Windows apply scripts never use timeout /t (which breaks under HideWindow) and always use ping -n
+	winSetup := buildWindowsApplyScript(`C:\tmp\Setup.exe`, `C:\app\QuantPulse.exe`, true)
+	winPort := buildWindowsApplyScript(`C:\tmp\Portable.exe`, `D:\QuantPulse.exe`, false)
+	for name, sc := range map[string]string{"setup": winSetup, "portable": winPort} {
+		if strings.Contains(strings.ToLower(sc), "timeout /t") {
+			t.Fatalf("%s script must not use timeout /t: %s", name, sc)
+		}
+		if !strings.Contains(strings.ToLower(sc), "ping -n") {
+			t.Fatalf("%s script must use ping -n delay: %s", name, sc)
+		}
+	}
+
+	// Verify commit "main" does not cause infinite update loop when version & timestamp match
+	if has, reason := CompareBuildsDetailed("1.1.0", 1798106938, "8c435e3", "1.1.0", 1798106938, "main"); has {
+		t.Fatalf("placeholder commit 'main' must not trigger false update loop, got reason=%s", reason)
+	}
+}

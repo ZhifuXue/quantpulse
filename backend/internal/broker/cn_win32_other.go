@@ -13,8 +13,12 @@ import (
 type NativeWin32BrokerInfo struct {
 	Found         bool   `json:"found"`
 	WindowTitle   string `json:"windowTitle"`
-	ClientKind    string `json:"clientKind"`
+	ClientKind    string `json:"clientKind"` // ths_xiadan | qmt_running | login_dialog | unsupported_tdx
 	ReadyForTrade bool   `json:"readyForTrade"`
+	ExePath       string `json:"exePath,omitempty"`
+	ProcessName   string `json:"processName,omitempty"`
+	PID           uint32 `json:"pid,omitempty"`
+	Elevated      bool   `json:"elevated,omitempty"`
 }
 
 func DetectNativeWin32Broker() NativeWin32BrokerInfo {

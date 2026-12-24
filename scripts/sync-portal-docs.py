@@ -167,22 +167,31 @@ def main() -> int:
 
     version = os.environ.get("QP_VERSION", "").strip()
     if not version:
-        # Fallback to existing manifest version if available, else 1.0.0
+        ver_file = ROOT / "VERSION"
+        if ver_file.exists():
+            version = ver_file.read_text(encoding="utf-8").strip()
+    if not version:
         manifest_path = ROOT / "release-manifest.json"
         if manifest_path.exists():
             import json
             try:
-                version = str(json.loads(manifest_path.read_text(encoding="utf-8")).get("version") or "1.0.0")
+                version = str(json.loads(manifest_path.read_text(encoding="utf-8")).get("version") or "1.1.0")
             except Exception:
-                version = "1.0.0"
+                version = "1.1.0"
         else:
-            version = "1.0.0"
+            version = "1.1.0"
 
     facts = parse_facts()
 
     if not args.verify:
         html = PORTAL_PATH.read_text(encoding="utf-8")
         new_html = replace_block(html, HTML_START, HTML_END, render_html_stamp(version, facts), "docs/index.html")
+        new_html = re.sub(
+            r'(<span[^>]*id="ver-badge"[^>]*>)v[0-9.]+([^<]*</span>)',
+            rf'\g<1>v{version}\2',
+            new_html,
+            count=1,
+        )
         if new_html != html:
             PORTAL_PATH.write_text(new_html, encoding="utf-8")
 

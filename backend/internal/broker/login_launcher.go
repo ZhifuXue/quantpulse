@@ -139,14 +139,32 @@ func (r *Registry) LaunchBrokerLogin(
 	}
 
 	// 2. Scan for installed official client executable to launch directly on Windows
-	scan := res.Scan
+	return r.startLoginWatchWithScan(ctx, brokerID, preset, strings.TrimSpace(accountID), strings.TrimSpace(endpoint), res.Scan, res.Message, onUpdate)
+}
+
+func (r *Registry) startLoginWatchWithScan(
+	ctx context.Context,
+	brokerID string,
+	preset CNBrokerPreset,
+	accountID string,
+	endpoint string,
+	scan *LocalEnvScanResult,
+	prevDiag string,
+	onUpdate func(st LoginWatchStatus, brokers []types.BrokerProfile),
+) LoginWatchStatus {
+	officialURL := preset.OfficialDownloadURL
+	if officialURL == "" {
+		officialURL = thsUniversalDownloadURL
+	}
 	if scan == nil {
 		s := ScanLocalTradingEnv(ctx, preset.Name)
 		scan = &s
 	}
 
+	// Check if a broker window is already open so we NEVER spawn a duplicate copy!
+	winInfo := DetectNativeWin32Broker()
 	launchedExe := ""
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && !winInfo.Found {
 		if exe := pickBrokerLoginExecutable(scan, preset); exe != "" {
 			cmd := exec.Command(exe)
 			cmd.Dir = filepath.Dir(exe)
@@ -163,9 +181,12 @@ func (r *Registry) LaunchBrokerLogin(
 	msg := ""
 	if launchedExe != "" {
 		phase = "launched"
-		msg = fmt.Sprintf("已为你打开【%s】官方安全登录窗口（%s）。请在弹出的窗口输入密码登录，登完后 2 秒内软件自动接管全自动交易，不用回来再点！", preset.ShortName, filepath.Base(launchedExe))
+		msg = fmt.Sprintf("已为你打开【%s】官方安全登录窗口（%s）。请在弹出的窗口输入密码登录，登完后 3 秒内软件自动接管全自动交易，不用回来再点！", preset.ShortName, filepath.Base(launchedExe))
+	} else if winInfo.Found && strings.TrimSpace(prevDiag) != "" {
+		phase = "launched"
+		msg = prevDiag
 	} else if runtime.GOOS == "windows" {
-		msg = fmt.Sprintf("本机暂未检测到已登录的【%s】客户端（受证监会规定，密码须在官方客户端内输入）。点下方获取「免费同花顺电脑版」（1 个软件支持国投等 100+ 券商）并登录，后台正在自动守望，登完 2 秒自动接管！", preset.ShortName)
+		msg = fmt.Sprintf("本机暂未检测到已登录的【%s】全自动交易客户端。点下方获取「免费同花顺电脑版」（1 个软件支持国投等 100+ 券商）→ 顶部点「委托」选「%s」登录，后台正在自动守望，登完 3 秒自动接管！", preset.ShortName, preset.ShortName)
 	} else {
 		msg = fmt.Sprintf("当前为 %s 系统（国内 A 股券商官方端仅支持 Windows）。你可以展开下方「手动指定连接方式」填 Windows/云主机网关地址远程全自动买卖 A 股，或切到「美股 / 炒币」免装软件直接全自动交易！", runtime.GOOS)
 	}
@@ -197,9 +218,9 @@ func (r *Registry) LaunchBrokerLogin(
 		onUpdate(st, r.ListProfiles())
 	}
 
-	// Start background auto-attach watcher (polls every 2s up to 10m until login completes)
+	// Start lightweight background auto-attach watcher (polls every 3s up to 10m without hammering disk/PowerShell)
 	if st.Active {
-		go r.runLoginAutoAttachLoop(watchCtx, brokerID, preset, strings.TrimSpace(accountID), strings.TrimSpace(endpoint), officialURL, expires, onUpdate)
+		go r.runLoginAutoAttachLoop(watchCtx, brokerID, preset, accountID, endpoint, officialURL, expires, onUpdate)
 	}
 	return st
 }
@@ -211,7 +232,8 @@ type SmartConnectResponse struct {
 }
 
 // SmartConnect is the single unified 1-button connection entry across all 4 markets:
-// tries every direct unattended channel in optimal order, and for A-shares seamlessly launches login + starts the 2s auto-attach watcher if not logged in yet.
+// tries every direct unattended channel in optimal order, and for A-shares seamlessly launches login (if not already open)
+// and starts the lightweight auto-attach watcher without ever double-scanning or crashing.
 func (r *Registry) SmartConnect(
 	ctx context.Context,
 	req OneClickConnectRequest,
@@ -254,6 +276,7 @@ func (r *Registry) SmartConnect(
 	if err != nil {
 		return SmartConnectResponse{}, err
 	}
+	preset := ResolveCNBroker(req.BrokerBrand)
 	if res.Connected {
 		if len(res.Positions) == 0 {
 			if ad, aerr := r.Get(id); aerr == nil {
@@ -264,7 +287,6 @@ func (r *Registry) SmartConnect(
 				pcancel()
 			}
 		}
-		preset := ResolveCNBroker(req.BrokerBrand)
 		watch := LoginWatchStatus{
 			Active:              false,
 			BrokerID:            id,
@@ -281,20 +303,10 @@ func (r *Registry) SmartConnect(
 		return SmartConnectResponse{OneClickConnectResponse: res, Watch: &watch}, nil
 	}
 
-	// Not logged in / reachable yet -> auto-launch matched broker login window & start background 2s auto-attach watcher!
-	watch := r.LaunchBrokerLogin(ctx, id, req.BrokerBrand, req.AccountID, req.Endpoint, onWatchUpdate)
-	if watch.Phase == "connected" && watch.Account != nil {
-		res.Connected = true
-		res.ModeUsed = watch.ConnectedMode
-		res.Account = watch.Account
-		res.Positions = watch.Positions
-		res.Message = watch.Message
-		res.Brokers = r.ListProfiles()
-		return SmartConnectResponse{OneClickConnectResponse: res, Watch: &watch}, nil
-	}
+	// Not connected yet -> reuse already-computed scan/diagnostics (NO duplicate OneClickConnect or duplicate exe launch!)
+	watch := r.startLoginWatchWithScan(ctx, id, preset, strings.TrimSpace(req.AccountID), strings.TrimSpace(req.Endpoint), res.Scan, res.Message, onWatchUpdate)
 	if strings.TrimSpace(watch.Message) != "" && res.ModeUsed == "scan_only" {
-		// Preserve specific Win32 incompatible-shell diagnostic when present; otherwise use the helpful watch message
-		if !strings.Contains(res.Message, "控件加密") && !strings.Contains(res.Message, "停留在登录框") {
+		if !strings.Contains(res.Message, "控件加密") && !strings.Contains(res.Message, "停留在登录框") && !strings.Contains(res.Message, "管理员身份") && !strings.Contains(res.Message, "极简模式") {
 			res.Message = watch.Message
 		}
 	}
@@ -311,14 +323,26 @@ func (r *Registry) runLoginAutoAttachLoop(
 	expires time.Time,
 	onUpdate func(st LoginWatchStatus, brokers []types.BrokerProfile),
 ) {
-	ticker := time.NewTicker(2 * time.Second)
+	defer func() {
+		if rec := recover(); rec != nil {
+			globalLoginWatch.mu.Lock()
+			globalLoginWatch.status.Active = false
+			globalLoginWatch.status.Phase = "stopped"
+			globalLoginWatch.cancel = nil
+			globalLoginWatch.mu.Unlock()
+		}
+	}()
+
+	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
+	tick := 0
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			tick++
 			if time.Now().UTC().After(expires) {
 				globalLoginWatch.mu.Lock()
 				globalLoginWatch.status.Active = false
@@ -332,7 +356,19 @@ func (r *Registry) runLoginAutoAttachLoop(
 				return
 			}
 
-			tryCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			// Fast <3ms Win32 check first so idle ticks NEVER spawn PowerShell or scan disks!
+			shouldTryFull := endpoint != "" || tick%5 == 0
+			if runtime.GOOS == "windows" && !shouldTryFull {
+				winInfo := DetectNativeWin32Broker()
+				if winInfo.ReadyForTrade || winInfo.ClientKind == "qmt_running" {
+					shouldTryFull = true
+				}
+			}
+			if !shouldTryFull {
+				continue
+			}
+
+			tryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			style := "auto_pc"
 			if endpoint != "" {
 				style = "direct_api"
@@ -414,17 +450,6 @@ func pickBrokerLoginExecutable(scan *LocalEnvScanResult, preset CNBrokerPreset) 
 	if len(scan.XiadanPaths) > 0 {
 		return scan.XiadanPaths[0]
 	}
-	// 3. Only fall back to TDX if it explicitly matches the selected broker's keywords
-	if len(scan.TDXPaths) > 0 {
-		for _, p := range scan.TDXPaths {
-			lp := strings.ToLower(p)
-			for _, kw := range preset.TDXKeywords {
-				kw = strings.ToLower(strings.TrimSpace(kw))
-				if kw != "" && strings.Contains(lp, kw) {
-					return p
-				}
-			}
-		}
-	}
+	// Never auto-launch incompatible encrypted TDX shells (Tc.exe / TdxW.exe) since autopilot cannot trade through them.
 	return ""
 }

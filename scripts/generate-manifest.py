@@ -1,23 +1,47 @@
 #!/usr/bin/env python3
-"""Generates release-manifest.json and docs/manifest.json with exact SHA-256 hashes & byte sizes."""
+"""Generates release-manifest.json and docs/manifest.json with exact SHA-256 hashes, byte sizes,
+and multi-CDN China-accessible (zero-VPN) + Google Drive download URLs."""
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, "dist", "release")
-VERSION = os.environ.get("QP_VERSION", "1.0.0")
+
+
+def read_default_version() -> str:
+    vf = os.path.join(ROOT, "VERSION")
+    if os.path.exists(vf):
+        v = open(vf, "r", encoding="utf-8").read().strip()
+        if v:
+            return v
+    return "1.1.0"
+
+
+def canonical_slot(fname: str) -> str:
+    """Normalize versioned filenames so e.g. QuantPulse-Setup-1.0.0-Windows-x64.exe and 1.1.0 share one Drive slot."""
+    return re.sub(r"-\d+\.\d+\.\d+(?=-|\.)", "-VERSION", fname)
+
+
+VERSION = os.environ.get("QP_VERSION", "").strip() or read_default_version()
 BUILD_TS = int(os.environ.get("QP_BUILD_TS", str(int(datetime.now(timezone.utc).timestamp()))))
-COMMIT = os.environ.get("QP_COMMIT", "main")
+COMMIT = os.environ.get("QP_COMMIT", "").strip() or "release"
+OTA_TAG = os.environ.get("QP_OTA_TAG", "").strip() or f"ota-v{VERSION}"
 DRIVE_FOLDER_ID = os.environ.get("QP_DRIVE_FOLDER_ID", "13uFeZvwZIYKsNkZW3O8yDGEvyWHZDpvS")
 DRIVE_MAP_PATH = os.path.join(ROOT, "dist", "drive-file-ids.json")
+# jsDelivr /gh/ serves individual files up to 20 MB (20,971,520 B); stay safely below 19.5 MB for primary jsDelivr links.
+JSDELIVR_MAX_BYTES = 19_500_000
 
 drive_ids = {}
+drive_ids_by_slot = {}
 if os.path.exists(DRIVE_MAP_PATH):
     with open(DRIVE_MAP_PATH, "r", encoding="utf-8") as f:
         drive_ids = json.load(f)
+    for k, v in drive_ids.items():
+        drive_ids_by_slot[canonical_slot(k)] = v
 
 
 def sha256_file(path: str) -> str:
@@ -46,27 +70,43 @@ for key, fname in pkg_specs.items():
     fpath = os.path.join(DIST, fname)
     if not os.path.exists(fpath):
         continue
-    gh_url = f"https://github.com/ZhifuXue/quantpulse/releases/download/v{VERSION}/{fname}"
-    fid = drive_ids.get(fname)
-    if fid:
-        drive_dl = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
-        drive_alt = f"https://drive.google.com/uc?export=download&confirm=t&id={fid}"
-        entry = {
-            "name": fname,
-            "fileId": fid,
-            "url": drive_dl,
-            "driveViewUrl": f"https://drive.google.com/file/d/{fid}/view",
-            "mirrorUrl": drive_alt,
-            "sizeBytes": os.path.getsize(fpath),
-            "sha256": sha256_file(fpath),
-        }
+    size_bytes = os.path.getsize(fpath)
+    digest = sha256_file(fpath)
+    fid = drive_ids.get(fname) or drive_ids_by_slot.get(canonical_slot(fname), "")
+
+    # Immutable version-tagged CDN & China mirror URLs (zero VPN required, zero stale branch cache!)
+    raw_url = f"https://raw.githubusercontent.com/ZhifuXue/quantpulse/{OTA_TAG}/{fname}"
+    jsdelivr_url = f"https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@{OTA_TAG}/{fname}"
+    fastly_url = f"https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@{OTA_TAG}/{fname}"
+    gcore_url = f"https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@{OTA_TAG}/{fname}"
+    ghproxy1_url = f"https://gh-proxy.org/{raw_url}"
+    ghproxy2_url = f"https://gh-proxy.com/{raw_url}"
+    drive_dl = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t" if fid else ""
+
+    if size_bytes <= JSDELIVR_MAX_BYTES:
+        primary_url = jsdelivr_url
+        mirror_url = ghproxy1_url
+        fallbacks = [jsdelivr_url, fastly_url, ghproxy1_url, ghproxy2_url, gcore_url, raw_url]
     else:
-        entry = {
-            "name": fname,
-            "url": gh_url,
-            "sizeBytes": os.path.getsize(fpath),
-            "sha256": sha256_file(fpath),
-        }
+        primary_url = ghproxy1_url
+        mirror_url = ghproxy2_url
+        fallbacks = [ghproxy1_url, ghproxy2_url, raw_url]
+
+    if drive_dl:
+        fallbacks.append(drive_dl)
+
+    entry = {
+        "name": fname,
+        "url": primary_url,
+        "mirrorUrl": mirror_url,
+        "fallbackUrls": fallbacks,
+        "sizeBytes": size_bytes,
+        "sha256": digest,
+    }
+    if fid:
+        entry["fileId"] = fid
+        entry["driveUrl"] = drive_dl
+        entry["driveViewUrl"] = f"https://drive.google.com/file/d/{fid}/view"
     packages[key] = entry
 
 build_iso = datetime.fromtimestamp(BUILD_TS, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -98,6 +138,7 @@ manifest = {
     "buildTimestamp": BUILD_TS,
     "buildTimeISO": build_iso,
     "commit": COMMIT,
+    "otaTag": OTA_TAG,
     "portalUrl": portal_base,
     "githubUrl": "https://github.com/ZhifuXue/quantpulse",
     "driveFolderUrl": f"https://drive.google.com/drive/folders/{DRIVE_FOLDER_ID}",
@@ -110,7 +151,11 @@ manifest = {
         "lastSyncedISO": build_iso,
         **usage_counts,
     },
-    "notes": "本次首页高级化升级：① 全新持仓首页：一打开就看到总资产、今天赚/亏多少、一共赚/亏多少与资产走势小图，逐只列出每只股票的成本价、最新价、今日涨跌、仓位占比与赚亏（可按市值/盈亏/今日涨跌一键排序）；② 圆环图告诉你钱都放在哪，几只在赚、几只在亏、表现最好与最差一眼看清；③ 新增「隐藏金额」一键遮挡，深色/浅色主题与小屏幕全面适配；新版本自动弹窗、1 键智能连券商与掉线自动重连全部保留。",
+    "notes": (
+        f"v{VERSION} 重点升级：① 彻底修好 Windows 一键连接国投证券闪退问题：重构 Win32 窗口识别引擎（消除 2000 回调表溢出与异常窗口文本崩溃，新增管理员权限冲突检测与全链路异常保护），不再重复弹窗，精准识别国投 miniQMT / 同花顺 / 通达信客户端；"
+        "② 彻底修好一键更新：改用国内免翻墙多路高速 CDN 并发测速选线，进度条实时显示百分比、已下载大小与实时网速并支持取消，修好 Windows 绿色版替换重启，每次发版正式递增版本号（本次升级至 v1.1.0）；"
+        "③ 全新高级持仓首页：总资产、今日盈亏、累计盈亏、资产走势小图、持仓占比圆环图与一键隐藏金额。"
+    ),
     "packages": packages,
 }
 
@@ -124,4 +169,4 @@ for target in [
         json.dump(manifest, f, indent=2, ensure_ascii=False)
         f.write("\n")
 
-print(f"Generated release manifests with {len(packages)} verified packages (v{VERSION}, ts={BUILD_TS})")
+print(f"Generated release manifests with {len(packages)} verified packages (v{VERSION}, tag={OTA_TAG}, ts={BUILD_TS}, commit={COMMIT})")

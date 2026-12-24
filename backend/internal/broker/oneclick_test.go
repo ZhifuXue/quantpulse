@@ -684,7 +684,42 @@ func TestSmartConnectAndAutoReconnectSelfHealing(t *testing.T) {
 	}
 }
 
+func TestWindowsWin32CrashSafetyInvariantsAndGuotouPicker(t *testing.T) {
+	// 1. Static safety audit on cn_win32_windows.go:
+	//    - MUST allocate at most 2 singleton syscall.NewCallback slots (never inside loops/per-call -> prevents Go's 2000-slot Windows crash!)
+	//    - MUST NOT use blocking SendMessageW or unbounded wmGetTextLength allocation
+	raw, err := os.ReadFile("cn_win32_windows.go")
+	if err != nil {
+		t.Fatalf("failed to read cn_win32_windows.go: %v", err)
+	}
+	src := string(raw)
+	if cnt := strings.Count(src, "syscall.NewCallback("); cnt != 2 {
+		t.Fatalf("cn_win32_windows.go must allocate exactly 2 singleton syscall.NewCallback slots (got %d) to prevent Windows 2000-callback panic", cnt)
+	}
+	if !strings.Contains(src, "cbInitOnce.Do(") {
+		t.Fatalf("cn_win32_windows.go must guard syscall.NewCallback inside sync.Once")
+	}
+	if strings.Contains(src, "procSendMessageW") || strings.Contains(src, "wmGetTextLength") {
+		t.Fatalf("cn_win32_windows.go must use bounded buffers + SendMessageTimeoutW, never blocking SendMessageW or unbounded wmGetTextLength")
+	}
 
+	// 2. pickBrokerLoginExecutable must NEVER auto-launch incompatible TDX Tc.exe/TdxW.exe for Guotou
+	preset := ResolveCNBroker("国投证券")
+	tdxOnlyScan := &LocalEnvScanResult{
+		OS:       "windows",
+		TDXPaths: []string{`D:\国投证券安睿版\TdxW.exe`, `D:\安信证券\Tc.exe`},
+	}
+	if picked := pickBrokerLoginExecutable(tdxOnlyScan, preset); picked != "" {
+		t.Fatalf("expected pickBrokerLoginExecutable to skip incompatible TDX exe, got %q", picked)
+	}
 
-
-
+	// 3. Universal 同花顺 xiadan.exe should be preferred when no QMT is installed
+	thsScan := &LocalEnvScanResult{
+		OS:          "windows",
+		XiadanPaths: []string{`C:\同花顺软件\同花顺\xiadan.exe`},
+		TDXPaths:    []string{`D:\国投证券安睿版\TdxW.exe`},
+	}
+	if picked := pickBrokerLoginExecutable(thsScan, preset); picked != `C:\同花顺软件\同花顺\xiadan.exe` {
+		t.Fatalf("expected xiadan.exe to be selected, got %q", picked)
+	}
+}

@@ -1,27 +1,62 @@
 #!/usr/bin/env bash
-# QuantPulse Unified Dual-Sync Release Script (GitHub Code + Releases + Pages + Google Drive In-Place Update)
+# QuantPulse Unified Dual-Sync Release Script (GitHub Code + Releases + Pages + Orphan CDN Tag + Google Drive In-Place Update)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${QP_VERSION:-1.0.0}"
+VERSION_FILE="$ROOT/VERSION"
+DEFAULT_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || echo '1.1.0')"
+VERSION="${QP_VERSION:-$DEFAULT_VERSION}"
 DRIVE_FOLDER_ID="${QP_DRIVE_FOLDER_ID:-13uFeZvwZIYKsNkZW3O8yDGEvyWHZDpvS}"
 DOCS_ONLY=0
-if [ "${1:-}" = "--docs-only" ]; then
-  DOCS_ONLY=1
-  shift
-fi
+
+while [ $# -gt 0 ]; do
+  case "${1:-}" in
+    --docs-only)
+      DOCS_ONLY=1
+      shift
+      ;;
+    --version)
+      VERSION="$2"
+      printf '%s\n' "$VERSION" > "$VERSION_FILE"
+      shift 2
+      ;;
+    --bump)
+      BUMP_KIND="${2:-patch}"
+      VERSION="$(python3 - "$VERSION" "$BUMP_KIND" <<'PY'
+import sys
+v, kind = sys.argv[1], sys.argv[2]
+maj, min_, pat = [int(x) for x in (v.split(".") + ["0", "0"])[:3]]
+if kind == "major":
+    maj, min_, pat = maj + 1, 0, 0
+elif kind == "minor":
+    min_, pat = min_ + 1, 0
+else:
+    pat += 1
+print(f"{maj}.{min_}.{pat}")
+PY
+)"
+      printf '%s\n' "$VERSION" > "$VERSION_FILE"
+      shift 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
 COMMIT_MSG="${1:-release: QuantPulse v${VERSION} Win/Mac native packages & portal}"
 DRIVE_MAP="$ROOT/dist/drive-file-ids.json"
+OTA_TAG="ota-v${VERSION}"
 
 cd "$ROOT"
 
-echo "==> [0] Syncing & verifying portal/README usage & account guides..."
+echo "==> [0] Syncing & verifying portal/README usage & account guides (v${VERSION})..."
 QP_VERSION="$VERSION" python3 "$ROOT/scripts/sync-portal-docs.py"
 
 if [ "$DOCS_ONLY" = "1" ]; then
   echo "==> [DOCS-ONLY] Refreshing manifest usageGuide metadata (preserving package checksums)..."
   BUILD_TS="$(date -u +%s)"
-  COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo 'main')"
+  COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo 'release')"
   python3 - "$ROOT" "$VERSION" "$BUILD_TS" "$COMMIT" "$DRIVE_FOLDER_ID" <<'PY'
 import importlib.util, json, os, sys
 from datetime import datetime, timezone
@@ -38,7 +73,6 @@ facts = mod.parse_facts()
 
 mf_path = os.path.join(root, "release-manifest.json")
 mf = json.load(open(mf_path, "r", encoding="utf-8"))
-mf["commit"] = commit
 mf["usageGuide"] = {
     "portalQuickstartUrl": f"{portal_base}#quickstart",
     "portalAccountsUrl": f"{portal_base}#accounts",
@@ -88,18 +122,23 @@ else
   echo "==> [1/5] Running 5-Stage Zero-Bug Regression Gate..."
   bash "$ROOT/scripts/run-regression-suite.sh"
 
-  echo "==> [2/5] Packaging Windows & macOS native installers..."
+  echo "==> [2/5] Packaging Windows & macOS native installers (v${VERSION})..."
   BUILD_TS="$(date -u +%s)"
-  export QP_VERSION="$VERSION" QP_BUILD_TS="$BUILD_TS" QP_DRIVE_FOLDER_ID="$DRIVE_FOLDER_ID"
+  COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo 'release')"
+  export QP_VERSION="$VERSION" QP_BUILD_TS="$BUILD_TS" QP_COMMIT="$COMMIT" QP_OTA_TAG="$OTA_TAG" QP_DRIVE_FOLDER_ID="$DRIVE_FOLDER_ID"
   bash "$ROOT/scripts/package-all.sh"
 
-echo "==> [3/5] Syncing deliverables to dedicated Google Drive folder ($DRIVE_FOLDER_ID)..."
-mkdir -p "$ROOT/dist"
-EXISTING_JSON="$(gdrive readonly ls "$DRIVE_FOLDER_ID" --json 2>/dev/null || echo '[]')"
-python3 - "$ROOT/dist/release" "$DRIVE_FOLDER_ID" "$DRIVE_MAP" "$EXISTING_JSON" <<'PY'
-import json, os, subprocess, sys
+  echo "==> [3a/5] Syncing deliverables in-place (with version rename, zero duplicates) to Drive folder ($DRIVE_FOLDER_ID)..."
+  mkdir -p "$ROOT/dist"
+  EXISTING_JSON="$(gdrive readonly ls "$DRIVE_FOLDER_ID" --json 2>/dev/null || echo '[]')"
+  python3 - "$ROOT/dist/release" "$DRIVE_FOLDER_ID" "$DRIVE_MAP" "$EXISTING_JSON" <<'PY'
+import json, os, re, subprocess, sys
 
 rel_dir, folder_id, map_path, existing_raw = sys.argv[1:5]
+
+def canonical_slot(name: str) -> str:
+    return re.sub(r"-\d+\.\d+\.\d+(?=-|\.)", "-VERSION", name)
+
 try:
     existing_items = json.loads(existing_raw)
     if isinstance(existing_items, dict):
@@ -108,21 +147,31 @@ except Exception:
     existing_items = []
 
 name_to_id = {}
+slot_to_item = {}
 for it in existing_items:
     if isinstance(it, dict) and it.get("name") and it.get("id"):
         name_to_id[it["name"]] = it["id"]
+        slot_to_item[canonical_slot(it["name"])] = (it["name"], it["id"])
 
 targets = sorted(os.listdir(rel_dir))
-file_ids = dict(name_to_id)
+file_ids = {}
 
 for fname in targets:
     fpath = os.path.join(rel_dir, fname)
     if not os.path.isfile(fpath):
         continue
+    slot = canonical_slot(fname)
     if fname in name_to_id:
         fid = name_to_id[fname]
         print(f"  -> Updating in-place on Drive: {fname} ({fid})")
         subprocess.run(["gdrive", "mutate", "update", fid, fpath], check=True)
+        file_ids[fname] = fid
+    elif slot in slot_to_item:
+        old_name, fid = slot_to_item[slot]
+        print(f"  -> Updating & renaming in-place on Drive: {old_name} -> {fname} ({fid})")
+        subprocess.run(["gdrive", "mutate", "update", fid, fpath], check=True)
+        subprocess.run(["gdrive", "mutate", "rename", fid, fname], check=True)
+        file_ids[fname] = fid
     else:
         print(f"  -> Uploading new file to Drive: {fname}")
         out = subprocess.check_output(["gdrive", "mutate", "upload", fpath, "--parent", folder_id, "--json"], text=True)
@@ -132,7 +181,6 @@ for fname in targets:
         except Exception:
             fid = ""
         if not fid:
-            # Parse plain text fallback if CLI prints ID
             for tok in out.split():
                 if len(tok) >= 25 and tok.replace("-", "").replace("_", "").isalnum():
                     fid = tok.strip("()\"',.")
@@ -143,23 +191,42 @@ for fname in targets:
 subprocess.run(["gdrive", "mutate", "share", folder_id, "--type", "anyone", "--role", "reader"], check=False)
 
 with open(map_path, "w", encoding="utf-8") as f:
-    json.dump(file_ids, f, indent=2)
-print(f"  -> Synced {len(targets)} release files to Google Drive folder {folder_id}")
+    json.dump(file_ids, f, indent=2, sort_keys=True)
+    f.write("\n")
+print(f"  -> Synced {len(file_ids)} release files in-place to Google Drive folder {folder_id}")
 PY
 
-# Refresh manifests now that Drive file IDs are known!
-python3 "$ROOT/scripts/generate-manifest.py"
-# Update release-manifest.json in-place on Drive as well
-MANIFEST_FID="$(python3 -c "import json; d=json.load(open('$DRIVE_MAP')); print(d.get('release-manifest.json',''))")"
-if [ -n "$MANIFEST_FID" ]; then
-  gdrive mutate update "$MANIFEST_FID" "$ROOT/dist/release/release-manifest.json"
-fi
+  # Refresh manifests with exact Drive file IDs + versioned China CDN tag URLs
+  python3 "$ROOT/scripts/generate-manifest.py"
+
+  echo "==> [3b/5] Publishing binary packages to clean orphan CDN branch (ota-dist) & immutable tag (${OTA_TAG})..."
+  TMP_OTA="$(mktemp -d)"
+  trap 'rm -rf "$TMP_OTA"' EXIT
+  cp "$ROOT/dist/release/"* "$TMP_OTA/"
+  (
+    cd "$TMP_OTA"
+    git init -q -b ota-dist
+    git remote add origin "https://github.com/ZhifuXue/quantpulse.git"
+    git add -A
+    git commit -q -m "ota: QuantPulse v${VERSION} release packages (${BUILD_TS})"
+    git tag -f "$OTA_TAG"
+    git push -f origin ota-dist
+    git push -f origin "refs/tags/${OTA_TAG}"
+  )
+  rm -rf "$TMP_OTA"
+  trap - EXIT
+
+  # Update release-manifest.json in-place on Drive with final CDN + Drive URLs
+  MANIFEST_FID="$(python3 -c "import json; d=json.load(open('$DRIVE_MAP')); print(d.get('release-manifest.json',''))")"
+  if [ -n "$MANIFEST_FID" ]; then
+    gdrive mutate update "$MANIFEST_FID" "$ROOT/dist/release/release-manifest.json"
+  fi
 fi
 
-echo "==> [4/5] Committing & pushing clean source + GitHub Pages portal to GitHub..."
+echo "==> [4/5] Committing & pushing clean source + GitHub Pages portal to GitHub (main)..."
 git add .
 if git diff --cached --name-only | grep -E '\.(exe|dmg|zip|tar\.gz)$|^dist/|node_modules/'; then
-  echo "ERROR: Refusing to commit binaries to git!"
+  echo "ERROR: Refusing to commit binaries to git main!"
   exit 1
 fi
 if ! git diff --cached --quiet; then
@@ -171,7 +238,7 @@ git push -u origin main
 gh api -X POST repos/ZhifuXue/quantpulse/pages -f build_type=legacy -f source[branch]=main -f source[path]=/docs >/dev/null 2>&1 || \
 gh api -X PUT  repos/ZhifuXue/quantpulse/pages -f build_type=legacy -f source[branch]=main -f source[path]=/docs >/dev/null 2>&1 || true
 
-echo "==> [5/5] Publishing GitHub Release v${VERSION} metadata & direct verified download table..."
+echo "==> [5/5] Publishing GitHub Release v${VERSION} metadata & multi-CDN direct download table..."
 REL_TAG="v${VERSION}"
 python3 - "$ROOT/release-manifest.json" "$REL_TAG" "$VERSION" <<'PY'
 import json, subprocess, sys
@@ -181,7 +248,7 @@ with open(manifest_path, "r", encoding="utf-8") as f:
     mf = json.load(f)
 
 rows = [
-    "| 套件 / 平台 | 文件名 | 体积 | SHA-256 (前16位) | 一键高速下载 |",
+    "| 套件 / 平台 | 文件名 | 体积 | SHA-256 (前16位) | 一键高速下载（国内免翻墙） |",
     "| :--- | :--- | :---: | :---: | :---: |",
 ]
 labels = {
@@ -203,9 +270,16 @@ def fmt_size(b):
 for k, pkg in mf.get("packages", {}).items():
     label = labels.get(k, k)
     dl = pkg.get("url", "")
+    mirror = pkg.get("mirrorUrl", "")
     view = pkg.get("driveViewUrl", "")
-    link = f"[直接下载]({dl})" + (f" · [云盘预览]({view})" if view else "")
-    rows.append(f"| {label} | `{pkg['name']}` | {fmt_size(pkg['sizeBytes'])} | `{pkg['sha256'][:16]}…` | {link} |")
+    parts = []
+    if dl:
+        parts.append(f"[国内高速下载]({dl})")
+    if mirror and mirror != dl:
+        parts.append(f"[备用加速]({mirror})")
+    if view:
+        parts.append(f"[云盘预览]({view})")
+    rows.append(f"| {label} | `{pkg['name']}` | {fmt_size(pkg['sizeBytes'])} | `{pkg['sha256'][:16]}…` | {' · '.join(parts)} |")
 
 body = "\n".join([
     f"### QuantPulse 脉动量化 v{version}（全市场原生桌面终端）",
@@ -217,17 +291,17 @@ body = "\n".join([
     f"- **Google 云盘同步镜像**：{mf.get('driveFolderUrl', '')}",
     "",
     "#### 核心亮点",
+    "- **🛡️ 彻底修复 Windows 一键连接国投证券闪退**：重构 Windows 原生券商窗口识别引擎，将 `syscall.NewCallback` 改为进程级 2 槽单例复用（根除 2000 回调上限溢出崩溃）、改用固定缓冲区 + `SendMessageTimeoutW` 防异常控件崩溃与死锁、精准识别国投 miniQMT / 同花顺 / 安睿通达信及管理员 UAC 权限冲突，全链路加装 panic 保护与诊断日志",
+    f"- **🚀 真正高速的一键在线更新（v{version} 正式版本递增）**：安装包同步分发至多路国内免翻墙高速 CDN（jsDelivr / Fastly / 国内镜像 / 云盘），点击更新自动并发测速挑最快线路，实时显示进度百分比、已下载大小与实时网速（MB/s），支持随时取消；修复 Windows 绿色版原地替换重启问题，每次发版正式递增语义化版本号",
     "- **💎 全新高级持仓首页**：一打开就看到总资产、今日盈亏、累计盈亏与资产走势小图；每只股票成本价 / 最新价 / 今日涨跌 / 仓位占比 / 赚亏一目了然（可按市值、盈亏、今日涨跌排序），圆环图显示资金分布与盈亏只数，支持「隐藏金额」一键遮挡",
-    "- **🔔 真正可用的新版本自动弹窗 + 国内多线秒检**：启动 1.2 秒并发探测国内直连 CDN / 官网 / 云盘与 Windows 系统代理（每 30 分钟后台复检），发现新版**直接自动弹窗**（永不永久静音，顶栏常驻红点），支持云盘 / GitHub Release / 国内加速镜像多路下载 + 强制 `SHA-256` 校验原地覆盖重启（缓存恒定 `0 B`）",
-    "- **⚡ 1 键智能连券商 + 修掉多券商登录 Bug + 掉线自动重连**：合并为唯一主按钮自动探测「官方 QMT（`query_account_infos` 自动识号）→ 标准同花顺免 Python 原生 Win32（25 秒缓存不抢焦点、剪贴板自动备份还原、严格防假连并捕获真实拒单原因）→ 弹出登录窗并 2 秒守望接管」；实盘托管引擎内置**断线自愈看门狗**，重启软件自动续连",
-    "- **✨ 极简收纳界面（功能 0 删减）**：首页直看持仓/成本/最新价/盈亏；接实盘账户、自动赚钱、侧栏与顶栏全部减负，把正版客户端下载、远程 Mac 网关、AI 军师、资金风格微调、历史回测与净值曲线整齐收纳进折叠抽屉",
-    "- **免翻墙国内直连 + 8 大原创跨周期策略（12 专核基因融合）**：腾讯自选股/同花顺 (`Proxy: nil` 国内直连 + 新浪 10 年精确前复权)，12 只 A 股 10 年联赛稳居 `#1`（均收 **`+60.30%`** / 均撤 `-13.45%` / `12/12` 盈利），全球 28 标的均收 **`+68.24%`** / 均撤 **`-11.64%`** / `0/28` 超 18% 回撤",
+    "- **⚡ 1 键智能连券商 + 掉线自动重连**：合并为唯一主按钮自动探测「官方 QMT → 标准同花顺免 Python 原生 Win32 → 弹出登录窗并 2 秒守望接管」；实盘托管引擎内置断线自愈看门狗，重启软件自动续连",
+    "- **免翻墙国内直连 + 8 大原创跨周期策略（12 专核基因融合）**：腾讯自选股/同花顺 (`Proxy: nil` 国内直连 + 新浪 10 年精确前复权)，12 只 A 股 10 年联赛稳居 `#1`（均收 **`+60.30%`** / 均撤 `-13.45%` / `12/12` 盈利）",
     "- **可选 12 大主流 AI 助手**：DeepSeek、Qwen、GLM、Kimi、豆包（国内直连）及 OpenAI、Claude、Gemini、Grok、OpenRouter、本地 Ollama",
     "",
     "#### 全部经校验安装包直链",
     *rows,
     "",
-    f"> 构建时间戳：`{mf.get('buildTimeISO', '')}` · 所有安装包均已通过 5 阶段零 Bug 回归门禁（`go vet`、`go test -race`、前端严格构建、端到端实盘探针与双端交叉编译）。",
+    f"> 版本号：`v{version}` · 构建时间戳：`{mf.get('buildTimeISO', '')}` · 所有安装包均已通过 5 阶段零 Bug 回归门禁（`go vet`、`go test -race`、前端严格构建、端到端实盘探针与双端交叉编译）。",
 ])
 
 payload = json.dumps({
@@ -237,16 +311,17 @@ payload = json.dumps({
     "body": body,
     "draft": False,
     "prerelease": False,
+    "make_latest": "true",
 }, ensure_ascii=False)
 
 check = subprocess.run(["gh", "api", f"repos/ZhifuXue/quantpulse/releases/tags/{rel_tag}"], capture_output=True, text=True)
 if check.returncode == 0:
     rel_id = json.loads(check.stdout)["id"]
     subprocess.run(["gh", "api", "-X", "PATCH", f"repos/ZhifuXue/quantpulse/releases/{rel_id}", "--input", "-"], input=payload, text=True, check=True, stdout=subprocess.DEVNULL)
-    print(f"  -> Updated GitHub Release {rel_tag} (id={rel_id}) with verified Drive download table")
+    print(f"  -> Updated GitHub Release {rel_tag} (id={rel_id}) with multi-CDN & Drive download table")
 else:
     subprocess.run(["gh", "api", "-X", "POST", "repos/ZhifuXue/quantpulse/releases", "--input", "-"], input=payload, text=True, check=True, stdout=subprocess.DEVNULL)
-    print(f"  -> Created GitHub Release {rel_tag} with verified Drive download table")
+    print(f"  -> Created GitHub Release {rel_tag} with multi-CDN & Drive download table")
 PY
 
-echo "==> DUAL-SYNC COMPLETE! Portal: https://zhifuxue.github.io/quantpulse/ | Drive: https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}"
+echo "==> DUAL-SYNC COMPLETE! v${VERSION} | Portal: https://zhifuxue.github.io/quantpulse/ | Drive: https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}"

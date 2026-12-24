@@ -544,6 +544,11 @@ export interface UpdaterStatus {
   lastCheckedAt?: string;
   checkError?: string;
   downloadState: string;
+  downloadPhase?: string;
+  downloadSource?: string;
+  downloadSpeedBps?: number;
+  downloadAttempt?: number;
+  downloadAttemptsTotal?: number;
   downloadedBytes: number;
   totalBytes: number;
   progressPct: number;

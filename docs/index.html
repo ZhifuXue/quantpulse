@@ -456,7 +456,7 @@
         <div class="cta-top">
           <div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
-              <span class="tag tag-blue mono" id="ver-badge">v1.0.0</span>
+              <span class="tag tag-blue mono" id="ver-badge">v1.1.0</span>
               <span class="tag tag-green">零门槛 · 自带免费模拟盘</span>
               <span class="tag" id="detected-os">正在识别您的电脑系统...</span>
             </div>
@@ -476,7 +476,7 @@
       <!-- QP-DOC-STAMP-START -->
       <div class="sync-strip">
         <span class="tag tag-green">文档随发版自动同步</span>
-        <span id="guide-sync-meta" class="mono">v1.0.0 · 支持 8 大交易接口 · 5 套官方桥接 · 8 大原生策略 / 12 专核 · 12 大 AI 模型</span>
+        <span id="guide-sync-meta" class="mono">v1.1.0 · 支持 8 大交易接口 · 5 套官方桥接 · 8 大原生策略 / 12 专核 · 12 大 AI 模型</span>
         <span style="font-size:12px;">每次构建自动校验 <span class="mono">docs/index.html</span> 与 <span class="mono">README.md</span> 接入说明</span>
       </div>
       <!-- QP-DOC-STAMP-END -->
@@ -1016,12 +1016,12 @@
       </div>
       <div class="grid-3">
         <div class="card">
-          <h3>① 有新版直接自动弹窗，绝不漏提醒</h3>
-          <p>启动 1.2 秒后并发探测多条国内免翻墙镜像与系统代理（每 30 分钟后台复检），发现新版立刻弹出升级窗并展示新旧构建对比；点「稍后提醒」顶栏仍保留脉冲红点提示，点 1 下<strong>「立即一键更新并重启」</strong>全自动搞定。</p>
+          <h3>① 正式递增版本号 + 启动自动弹窗</h3>
+          <p>每次更新都会正式递增版本号（例如 <code>v1.0.0 → v1.1.0</code>）。打开软件 1.2 秒内并发探测多条国内免翻墙线路（每 30 分钟复检），有新版立刻弹窗提示；点一下<strong>「立即升级」</strong>即可全自动覆盖并重启。</p>
         </div>
         <div class="card">
-          <h3>② 多镜像秒下 + 严格校验 + 零冗余</h3>
-          <p>自动在云盘、GitHub Release 与国内高速加速节点间择优下载，强制通过 <code>SHA-256</code> 指纹校验后原地替换旧程序（自动区分 Windows 绿色版/安装版与 macOS），用完秒删临时包，缓存恒定 <code>0 B</code>（<code>updateCacheBytes = 0</code>）。</p>
+          <h3>② 国内多路高速并发选线 · 实时进度与网速</h3>
+          <p>同时测速 jsDelivr / Fastly / 国内镜像 / 云盘多条高速线路，最快线路毫秒接通后立即开下，进度条实时显示 <strong>百分比、已下载大小与实时网速（MB/s）</strong> 并可随时取消；强制通过 <code>SHA-256</code> 校验后自动原地替换（支持 Windows 安装版/绿色版与 macOS），缓存恒定 <code>0 B</code>。</p>
         </div>
         <div class="card">
           <h3>③ 钥匙、持仓和策略 100% 保留</h3>
@@ -1194,8 +1194,9 @@
           <td class="mono">${fmtSize(pkg.sizeBytes)}</td>
           <td class="mono" style="font-size:11.5px; color:var(--muted);" title="${pkg.sha256}">${pkg.sha256.slice(0, 16)}…</td>
           <td style="white-space:nowrap;">
-            <a class="btn btn-primary" style="padding:5px 11px; font-size:12px;" href="${pkg.url}" target="_blank" rel="noreferrer">直接下载</a>
-            ${pkg.driveViewUrl ? `<a class="btn" style="padding:5px 10px; font-size:12px; margin-left:6px;" href="${pkg.driveViewUrl}" target="_blank" rel="noreferrer">云盘预览</a>` : ''}
+            <a class="btn btn-primary" style="padding:5px 11px; font-size:12px;" href="${pkg.url}" target="_blank" rel="noreferrer">国内高速下载</a>
+            ${pkg.mirrorUrl && pkg.mirrorUrl !== pkg.url ? `<a class="btn" style="padding:5px 10px; font-size:12px; margin-left:6px;" href="${pkg.mirrorUrl}" target="_blank" rel="noreferrer">备用镜像</a>` : ''}
+            ${pkg.driveViewUrl ? `<a class="btn" style="padding:5px 10px; font-size:12px; margin-left:6px;" href="${pkg.driveViewUrl}" target="_blank" rel="noreferrer">云盘</a>` : ''}
           </td>
         `;
         tbody.appendChild(tr);

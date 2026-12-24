@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,6 +139,11 @@ func (s *Server) StartBackground() {
 	s.Updater.StartHourlyAutoCheck(30 * time.Minute)
 	// Fast non-blocking background environment radar + automatic reconnect of previously linked real brokers on startup
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[bg] recovered panic in startup radar: %v\n%s", rec, string(debug.Stack()))
+			}
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		scan := broker.ScanLocalTradingEnv(ctx, "国投证券")
 		cancel()
@@ -159,6 +166,11 @@ func (s *Server) StartBackground() {
 	}()
 	// Periodic throttled live watchlist quote & real-broker portfolio push over WebSocket (every 3s while clients are connected)
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[bg] recovered panic in quote loop: %v\n%s", rec, string(debug.Stack()))
+			}
+		}()
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
 		tickCount := 0
@@ -366,6 +378,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/updater/status", s.handleUpdaterStatus)
 	mux.HandleFunc("/api/updater/check", s.handleUpdaterCheck)
 	mux.HandleFunc("/api/updater/download", s.handleUpdaterDownload)
+	mux.HandleFunc("/api/updater/cancel", s.handleUpdaterCancel)
 	mux.HandleFunc("/api/updater/apply", s.handleUpdaterApply)
 	mux.HandleFunc("/api/updater/cleanup", s.handleUpdaterCleanup)
 
@@ -392,7 +405,19 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	return withCORS(mux)
+	return withRecovery(withCORS(mux))
+}
+
+func withRecovery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[http] recovered panic on %s %s: %v\n%s", r.Method, r.URL.Path, rec, string(debug.Stack()))
+				writeErr(w, http.StatusInternalServerError, fmt.Sprintf("服务处理请求时发生内部异常（已安全拦截，未退出程序）: %v", rec))
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 func withCORS(next http.Handler) http.Handler {
@@ -1659,6 +1684,15 @@ func (s *Server) handleUpdaterApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+}
+
+func (s *Server) handleUpdaterCancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	st := s.Updater.CancelDownload()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
 }
 
 func (s *Server) handleUpdaterCleanup(w http.ResponseWriter, r *http.Request) {
