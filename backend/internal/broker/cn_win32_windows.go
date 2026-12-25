@@ -166,8 +166,10 @@ const (
 
 	vkReturn  = 0x0D
 	vkControl = 0x11
+	vkEscape  = 0x1B
 	vkF1      = 0x70
 	vkF2      = 0x71
+	vkF3      = 0x72
 	vkF4      = 0x73
 	vkF5      = 0x74
 	vkC       = 0x43
@@ -544,11 +546,12 @@ func autoConfirmPopupDialogs(parentTitle string) string {
 }
 
 // hasStandardTHSTradeControls inspects child controls in a SINGLE pass (using the singleton enumChildCB).
+// Also recognizes the left-hand SysTreeView32 navigation tree present inside logged-in xiadan.exe even when on a splash/other tab.
 func hasStandardTHSTradeControls(hwnd uintptr) bool {
 	if hwnd == 0 {
 		return false
 	}
-	var hasCode, hasSubmit, hasCash, hasTotal, hasGrid bool
+	var hasCode, hasSubmit, hasCash, hasTotal, hasGrid, hasNavTree bool
 	if h, _, _ := procGetDlgItem.Call(hwnd, uintptr(thsCtrlStockCode)); h != 0 {
 		hasCode = true
 	}
@@ -572,12 +575,88 @@ func hasStandardTHSTradeControls(hwnd uintptr) bool {
 		case thsCtrlGridList:
 			hasGrid = true
 		}
+		if !hasNavTree {
+			cls := strings.ToLower(getClassName(child))
+			if cls == "systreeview32" || cls == "cvirtualgridctrl" {
+				hasNavTree = true
+			}
+		}
 		if (hasCode && hasSubmit) || hasCash || hasTotal || hasGrid {
 			return false
 		}
 		return true
 	})
-	return (hasCode && hasSubmit) || hasCash || hasTotal || hasGrid
+	return (hasCode && hasSubmit) || hasCash || hasTotal || hasGrid || hasNavTree
+}
+
+// findFirstGridChild locates the holdings/orders grid by standard ctrl ID first, then by CVirtualGridCtrl / SysListView32 class.
+func findFirstGridChild(root uintptr) uintptr {
+	if g := findChildByCtrlID(root, thsCtrlGridList); g != 0 {
+		return g
+	}
+	var found uintptr
+	enumChildWindows(root, func(child uintptr) bool {
+		cls := strings.ToLower(getClassName(child))
+		if cls == "cvirtualgridctrl" || cls == "syslistview32" {
+			found = child
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// findBalanceByStaticLabel scans Static/Edit controls in a single pass and extracts a numeric value paired with a balance label
+// (handles customized broker skins where control IDs differ from standard THS 0x3F4..0x3F8).
+func findBalanceByStaticLabel(root uintptr, labelKeywords []string) (float64, bool) {
+	if root == 0 {
+		return 0, false
+	}
+	var texts []string
+	enumChildWindows(root, func(child uintptr) bool {
+		cls := strings.ToLower(getClassName(child))
+		if cls == "static" || cls == "edit" {
+			if txt := strings.TrimSpace(getChildControlText(child)); txt != "" {
+				texts = append(texts, txt)
+			}
+		}
+		return true
+	})
+	parseNum := func(raw string) (float64, bool) {
+		clean := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, ",", ""), "元", ""))
+		if clean == "" {
+			return 0, false
+		}
+		v, err := strconv.ParseFloat(clean, 64)
+		return v, err == nil && !math.IsNaN(v) && !math.IsInf(v, 0)
+	}
+	for i, txt := range texts {
+		matched := false
+		for _, kw := range labelKeywords {
+			if kw != "" && strings.Contains(txt, kw) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		// Pattern 1: "可用金额: 123456.78" inside the same control
+		for _, sep := range []string{":", "："} {
+			if idx := strings.Index(txt, sep); idx >= 0 {
+				if v, ok := parseNum(txt[idx+len(sep):]); ok {
+					return v, true
+				}
+			}
+		}
+		// Pattern 2: label static control followed immediately by numeric static/edit sibling
+		if i+1 < len(texts) {
+			if v, ok := parseNum(texts[i+1]); ok {
+				return v, true
+			}
+		}
+	}
+	return 0, false
 }
 
 type topWindowSnapshot struct {
@@ -603,8 +682,11 @@ func isIgnoredNonBrokerExe(base string) bool {
 func isLikelyBrokerWindow(title, exeBase string) bool {
 	if exeBase != "" {
 		for _, tok := range []string{
-			"xiadan", "hexin", "xtminiqmt", "xtitclient", "xtquant",
-			"tdxw", "tc.exe", "essence", "sdic", "anxin", "axzq", "gtzq", "mainfree",
+			"xiadan", "hexin", "xtminiqmt", "xtitclient", "xtquant", "ptrade",
+			"tdxw", "tc.exe", "essence", "sdic", "anxin", "axzq", "gtzq",
+			"mainfree", "eastmoney", "emtrade", "htzq", "zlcft", "citics", "zxzq",
+			"gtja", "cmschina", "zszq", "gfzq", "yhzq", "chinastock", "htsec",
+			"pazq", "pingan", "swhy", "xyzq", "cicc",
 		} {
 			if strings.Contains(exeBase, tok) {
 				return true
@@ -613,8 +695,9 @@ func isLikelyBrokerWindow(title, exeBase string) bool {
 	}
 	for _, kw := range []string{
 		"网上股票交易", "核新网上交易", "同花顺", "通达信", "智远一户通", "安睿版",
-		"国投证券", "安信证券", "东方财富", "华泰证券", "中信证券", "国泰君安",
-		"广发证券", "银河证券", "海通证券", "招商证券", "QMT", "迅投", "交易登录", "用户登录",
+		"国投证券", "安信证券", "东方财富", "华泰证券", "涨乐", "中信证券", "国泰君安", "君弘",
+		"广发证券", "易淘金", "银河证券", "双子星", "海通证券", "招商证券", "平安证券",
+		"申万宏源", "兴业证券", "中金财富", "QMT", "迅投", "PTrade", "交易登录", "用户登录",
 	} {
 		if strings.Contains(title, kw) {
 			return true
@@ -625,7 +708,7 @@ func isLikelyBrokerWindow(title, exeBase string) bool {
 
 // DetectNativeWin32Broker scans visible Windows top-level windows safely (zero callback leaks, zero nested
 // EnumChildWindows, zero blocking SendMessageW) to identify logged-in 同花顺 xiadan.exe, running QMT,
-// login dialogs, or proprietary broker shells like 国投证券通达信/安睿版/智远一户通.
+// login dialogs, or proprietary broker shells like 国投/东财/华泰/中信/招商/银河/国君.
 func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -713,8 +796,8 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 			continue
 		}
 
-		// Standard 同花顺/核新 independent order client (xiadan.exe / embedded hexin.exe trading panel)
-		isTHS := w.exeBase == "xiadan.exe" ||
+		// Standard 同花顺/核新 independent order client (including broker-renamed *xiadan*.exe)
+		isTHS := strings.Contains(w.exeBase, "xiadan") ||
 			strings.Contains(w.title, "网上股票交易系统") ||
 			strings.Contains(w.title, "核新网上交易") ||
 			(strings.Contains(w.title, "同花顺") && strings.Contains(w.title, "交易"))
@@ -738,7 +821,7 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 			continue
 		}
 
-		// Some broker-branded clients (e.g. 国投证券同花顺版 / hexin.exe) embed standard THS trade controls directly
+		// Some broker-branded clients (e.g. 国投/华泰/银河/中信同花顺版 / hexin.exe) embed standard THS trade controls directly
 		if hasStandardTHSTradeControls(w.hwnd) {
 			consider(5, NativeWin32BrokerInfo{
 				Found:         true,
@@ -757,9 +840,12 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 		// Proprietary TDX / broker desktop shells (国投安睿版 / 智远一户通 / 安信通达信 / 东财 / 华泰等)
 		isProprietary := w.exeBase == "tdxw.exe" || w.exeBase == "tc.exe" || w.exeBase == "hexin.exe" || w.exeBase == "mainfree.exe" ||
 			strings.Contains(w.exeBase, "essence") || strings.Contains(w.exeBase, "sdic") ||
-			strings.Contains(w.exeBase, "anxin") || strings.Contains(w.exeBase, "axzq") || strings.Contains(w.exeBase, "gtzq")
+			strings.Contains(w.exeBase, "anxin") || strings.Contains(w.exeBase, "axzq") || strings.Contains(w.exeBase, "gtzq") ||
+			strings.Contains(w.exeBase, "eastmoney") || strings.Contains(w.exeBase, "htzq") || strings.Contains(w.exeBase, "citics") ||
+			strings.Contains(w.exeBase, "gtja") || strings.Contains(w.exeBase, "cmschina") || strings.Contains(w.exeBase, "gfzq") ||
+			strings.Contains(w.exeBase, "yhzq") || strings.Contains(w.exeBase, "htsec") || strings.Contains(w.exeBase, "pazq")
 		if !isProprietary {
-			for _, kw := range []string{"通达信", "智远一户通", "安睿版", "国投证券", "安信证券", "东方财富", "华泰证券", "中信证券", "国泰君安", "广发证券", "银河证券", "海通证券", "招商证券"} {
+			for _, kw := range []string{"通达信", "智远一户通", "安睿版", "国投证券", "安信证券", "东方财富", "华泰证券", "涨乐", "中信证券", "国泰君安", "广发证券", "银河证券", "海通证券", "招商证券", "平安证券", "申万宏源", "兴业证券", "中金财富"} {
 				if strings.Contains(w.title, kw) {
 					isProprietary = true
 					break
@@ -889,10 +975,28 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 			hasCash = true
 		}
 	}
+	if !hasCash {
+		if v, ok := findBalanceByStaticLabel(info.HWND, []string{"可用金额", "可用资金", "资金余额"}); ok {
+			cash = v
+			hasCash = true
+		}
+	}
 	mv, hasMV := parseCtrlFloat(thsCtrlMarketVal)
+	if !hasMV {
+		if v, ok := findBalanceByStaticLabel(info.HWND, []string{"股票市值", "参考市值", "证券市值"}); ok {
+			mv = v
+			hasMV = true
+		}
+	}
 	equity, hasEq := parseCtrlFloat(thsCtrlTotalAsset)
+	if !hasEq {
+		if v, ok := findBalanceByStaticLabel(info.HWND, []string{"总资产", "资产总值"}); ok {
+			equity = v
+			hasEq = true
+		}
+	}
 
-	grid := findChildByCtrlID(info.HWND, thsCtrlGridList)
+	grid := findFirstGridChild(info.HWND)
 	if grid != 0 {
 		clearClipboard()
 		_, _, _ = procSetForegroundWindow.Call(info.HWND)
@@ -1051,6 +1155,50 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}, nil
+}
+
+// NativeWin32CancelOrder switches the active Windows broker client to the F3 撤单 panel and cancels open entrusts safely.
+func NativeWin32CancelOrder(_ context.Context, _ string, symbol, _ string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[win32] NativeWin32CancelOrder recovered panic: %v\n%s", r, string(debug.Stack()))
+			err = fmt.Errorf("触发券商撤单时被系统拦截，请检查客户端是否处于登录状态")
+		}
+	}()
+
+	win32Mu.Lock()
+	defer win32Mu.Unlock()
+
+	info := DetectNativeWin32Broker()
+	if !info.Found || !info.ReadyForTrade {
+		return fmt.Errorf("未检测到已登录的券商下单端，无法执行实盘撤单")
+	}
+	if info.Elevated && !isCurrentProcessElevated() {
+		return fmt.Errorf("券商下单端以管理员身份运行，请以管理员身份启动 QuantPulse 后再撤单")
+	}
+
+	if iconic, _, _ := procIsIconic.Call(info.HWND); iconic != 0 {
+		_, _, _ = procShowWindow.Call(info.HWND, swRestore)
+	}
+	_, _, _ = procSetForegroundWindow.Call(info.HWND)
+	sendHotkey(info.HWND, vkF3) // F3 = 撤单面板
+	time.Sleep(240 * time.Millisecond)
+
+	// Locate cancel button ("撤单" / "全撤") on the F3 panel; if specific symbol requested, first click the first row in grid.
+	if grid := findFirstGridChild(info.HWND); grid != 0 {
+		_, _ = sendMsgTimeout(grid, wmSetFocus, 0, 0, 200)
+		time.Sleep(80 * time.Millisecond)
+	}
+	cancelBtn := findChildByTitle(info.HWND, []string{"全撤", "全部撤单", "撤单(Z)", "撤单"})
+	if cancelBtn == 0 {
+		return fmt.Errorf("未在撤单面板找到可点按钮（%s 可能已成交或无可撤挂单）", symbol)
+	}
+	_, _ = sendMsgTimeout(cancelBtn, bmClick, 0, 0, 400)
+	if rejectReason := autoConfirmPopupDialogs(info.WindowTitle); rejectReason != "" {
+		return fmt.Errorf("券商撤单提示：%s", rejectReason)
+	}
+	win32CacheAt = time.Time{}
+	return nil
 }
 
 func parseWin32HoldingsTSV(brokerID, tsv string) []types.Position {

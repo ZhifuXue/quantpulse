@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"net/http"
 	"runtime/debug"
 	"sort"
@@ -332,6 +333,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/portfolio/sync-holdings", s.handleSyncLiveHoldings)
 	mux.HandleFunc("/api/portfolio/parse-holdings", s.handleParseHoldings)
 	mux.HandleFunc("/api/orders", s.handleOrders)
+	mux.HandleFunc("/api/orders/cancel", s.handleCancelOrder)
+	mux.HandleFunc("/api/positions/close", s.handleClosePosition)
 	mux.HandleFunc("/api/paper/reset", s.handlePaperReset)
 
 	// Brokers & Bridges
@@ -362,6 +365,7 @@ func (s *Server) Handler() http.Handler {
 	// Autonomous Hosted Bots & Beginner 1-Click Smart Autopilot
 	mux.HandleFunc("/api/bots", s.handleBots)
 	mux.HandleFunc("/api/bots/action", s.handleBotAction)
+	mux.HandleFunc("/api/bots/stop-all", s.handleBotsStopAll)
 	mux.HandleFunc("/api/autopilot/smart-plan", s.handleSmartPlan)
 	mux.HandleFunc("/api/autopilot/one-click", s.handleOneClickAutopilot)
 
@@ -866,16 +870,212 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 		if aerr == nil {
 			s.Broadcast("account", acct)
 		}
+		s.Broadcast("positions", positions)
+		s.Broadcast("orders", s.Store.Snapshot().Orders)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"order":     ord,
 			"risk":      riskRes,
 			"account":   acct,
 			"positions": positions,
+			"orders":    s.Store.Snapshot().Orders,
 		})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "GET/POST only")
 	}
+}
+
+func (s *Server) handleCancelOrder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		OrderID  string `json:"orderId"`
+		BrokerID string `json:"brokerId"`
+		Symbol   string `json:"symbol"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	ord, err := s.Brokers.CancelOrder(ctx, req.BrokerID, req.Symbol, req.OrderID)
+	if err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+	orders := s.Store.Snapshot().Orders
+	s.Broadcast("orders", orders)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"order":  ord,
+		"orders": orders,
+	})
+}
+
+func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		BrokerID string  `json:"brokerId"`
+		Symbol   string  `json:"symbol"`
+		Ratio    float64 `json:"ratio"`    // 0 < ratio <= 1 (e.g. 0.5 = 卖一半, 1.0 = 全部平仓)
+		Quantity float64 `json:"quantity"` // optional exact quantity (e.g. 平掉某一笔订单对应数量)
+		PauseBot *bool   `json:"pauseBot"` // default true so bot doesn't immediately buy back after user manually closes
+		Reason   string  `json:"reason"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sym := strings.TrimSpace(req.Symbol)
+	if sym == "" {
+		writeErr(w, http.StatusBadRequest, "请选择要平仓的股票代码")
+		return
+	}
+	bid := strings.ToLower(strings.TrimSpace(req.BrokerID))
+	if bid == "" {
+		bid = "paper"
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+
+	ad, err := s.Brokers.Get(bid)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	positions, err := ad.GetPositions(ctx)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("读取当前持仓失败：%v", err))
+		return
+	}
+	var target *types.Position
+	for i := range positions {
+		if strings.EqualFold(positions[i].Symbol, sym) {
+			p := positions[i]
+			target = &p
+			break
+		}
+	}
+	if target == nil || math.Abs(target.Quantity) < 1e-8 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"ok":    false,
+			"error": "当前账户已无该股票持仓，无需平仓",
+		})
+		return
+	}
+
+	side := types.SideSell
+	avail := target.Quantity
+	if target.Quantity < 0 {
+		side = types.SideBuy
+		avail = -target.Quantity
+	} else if target.Market == types.MarketCNStock && s.Guardian.Config().EnforceCN_TPlus1 {
+		avail = target.AvailableQty
+		if avail < 100 {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"ok":    false,
+				"error": fmt.Sprintf("A 股 T+1 规则：该股今日新买入（当前可卖 %.0f 股），明日开盘即可卖出", avail),
+			})
+			return
+		}
+	}
+
+	closeQty := avail
+	if req.Quantity > 0 {
+		closeQty = math.Min(req.Quantity, avail)
+	} else if req.Ratio > 0 && req.Ratio < 0.999 {
+		closeQty = avail * req.Ratio
+	}
+	switch target.Market {
+	case types.MarketCNStock:
+		closeQty = math.Floor(closeQty/100.0) * 100.0
+		if closeQty < 100 && avail >= 100 {
+			closeQty = 100
+		}
+	case types.MarketUSStock:
+		if closeQty >= 1 {
+			closeQty = math.Floor(closeQty)
+		}
+	default:
+		closeQty = math.Round(closeQty*10000) / 10000
+	}
+	if closeQty <= 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"ok":    false,
+			"error": "可平仓数量不足 1 手，无法卖出",
+		})
+		return
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		if req.Quantity > 0 {
+			reason = "用户手动平掉该笔委托对应仓位"
+		} else if req.Ratio > 0 && req.Ratio < 0.999 {
+			reason = fmt.Sprintf("用户手动减仓 %.0f%%", req.Ratio*100)
+		} else {
+			reason = "用户手动一键卖出平仓"
+		}
+	}
+
+	ord, riskRes, oerr := s.Brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+		ClientOrderID: fmt.Sprintf("qp_close_%d", time.Now().UnixNano()),
+		BrokerID:      bid,
+		Symbol:        target.Symbol,
+		Market:        target.Market,
+		Side:          side,
+		Type:          types.OrderMarket,
+		Quantity:      closeQty,
+		Price:         target.CurrentPrice,
+		Reason:        reason,
+		ReduceOnly:    true,
+	})
+	if oerr != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"ok":    false,
+			"error": oerr.Error(),
+			"risk":  riskRes,
+		})
+		return
+	}
+
+	// Default: pause any running quant bot on this symbol so it won't immediately buy back what the user just manually closed!
+	pausedBots := 0
+	if req.PauseBot == nil || *req.PauseBot {
+		pausedBots = s.Daemon.PauseBotsForSymbol(bid, target.Symbol)
+	}
+
+	freshAcct, aerr := ad.GetAccount(ctx)
+	freshPos, _ := ad.GetPositions(ctx)
+	freshOrders := s.Store.Snapshot().Orders
+	freshBots := s.Daemon.ListBots()
+	if aerr == nil {
+		s.Broadcast("account", freshAcct)
+	}
+	s.Broadcast("positions", freshPos)
+	s.Broadcast("orders", freshOrders)
+	s.Broadcast("bots", freshBots)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"order":      ord,
+		"risk":       riskRes,
+		"account":    freshAcct,
+		"positions":  freshPos,
+		"orders":     freshOrders,
+		"bots":       freshBots,
+		"pausedBots": pausedBots,
+	})
 }
 
 func (s *Server) handlePaperReset(w http.ResponseWriter, r *http.Request) {
@@ -1506,6 +1706,22 @@ func (s *Server) handleBotAction(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleBotsStopAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		DeleteAll bool `json:"deleteAll"`
+	}
+	_ = decodeBody(r, &req)
+	bots := s.Daemon.StopAllBots(req.DeleteAll)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"bots": bots,
+	})
+}
+
 func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -1902,23 +2118,23 @@ func recommendedRiskForProfile(profile string, cur types.RiskConfig) types.RiskC
 	cfg.EnforceCN_TPlus1 = true
 	cfg.AllowShortSelling = true
 	cfg.MaxPriceDeviationPct = 5.0
-	cfg.MaxOrdersPerMinute = 20
+	cfg.MaxOrdersPerMinute = 30
 	switch strings.ToLower(strings.TrimSpace(profile)) {
 	case "conservative":
 		cfg.MaxSingleOrderPct = 35.0
-		cfg.MaxSymbolExposurePct = 45.0
-		cfg.MaxDailyLossPct = 2.0
-		cfg.MaxDrawdownPct = 6.0
+		cfg.MaxSymbolExposurePct = 50.0
+		cfg.MaxDailyLossPct = 2.5
+		cfg.MaxDrawdownPct = 7.0
 	case "aggressive":
-		cfg.MaxSingleOrderPct = 65.0
-		cfg.MaxSymbolExposurePct = 85.0
-		cfg.MaxDailyLossPct = 5.0
-		cfg.MaxDrawdownPct = 15.0
+		cfg.MaxSingleOrderPct = 85.0
+		cfg.MaxSymbolExposurePct = 95.0
+		cfg.MaxDailyLossPct = 8.0
+		cfg.MaxDrawdownPct = 22.0
 	default:
-		cfg.MaxSingleOrderPct = 48.0
-		cfg.MaxSymbolExposurePct = 68.0
-		cfg.MaxDailyLossPct = 3.5
-		cfg.MaxDrawdownPct = 10.0
+		cfg.MaxSingleOrderPct = 55.0
+		cfg.MaxSymbolExposurePct = 75.0
+		cfg.MaxDailyLossPct = 4.5
+		cfg.MaxDrawdownPct = 12.0
 	}
 	return cfg
 }
@@ -1964,7 +2180,7 @@ func (s *Server) handleSmartPlan(w http.ResponseWriter, r *http.Request) {
 			minLot := q.Price * 105.0
 			if req.Capital < minLot {
 				suggestedAlt = "sh510300"
-				affordNote = fmt.Sprintf("检测到 %s 当前 1 手（100股）约需 ¥%.0f，高于您的单票预算 ¥%.0f；一键智驾会自动切换为低门槛蓝筹标的 沪深300ETF (sh510300) 或自动补充仿真资金。", req.Symbol, minLot, req.Capital)
+				affordNote = fmt.Sprintf("检测到 %s 当前 1 手（100股）约需 ¥%.0f，高于您的单票预算 ¥%.0f；一键自动炒股会自动切换为低门槛蓝筹标的 沪深300ETF (sh510300) 或自动补充模拟资金。", req.Symbol, minLot, req.Capital)
 			}
 		}
 	}
@@ -1989,6 +2205,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		Symbols      []string `json:"symbols"`
 		RiskProfile  string   `json:"riskProfile"`
 		TotalCapital float64  `json:"totalCapital"`
+		CapitalPct   float64  `json:"capitalPct"` // Optional % of live account equity (e.g. 85 / 65 / 45)
 		BrokerID     string   `json:"brokerId"`
 		UseAI        bool     `json:"useAi"`
 	}
@@ -2002,23 +2219,46 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	if req.RiskProfile == "" {
 		req.RiskProfile = "aggressive"
 	}
-	if req.TotalCapital <= 0 {
-		req.TotalCapital = 500000
-	}
 	if req.BrokerID == "" {
 		req.BrokerID = "paper"
 	}
 
-	// 1. Auto-configure Guardian hard risk limits tailored to user's comfort profile
+	// 1. Auto-configure Guardian risk limits matched to user's chosen firepower profile
 	recRisk := recommendedRiskForProfile(req.RiskProfile, s.Guardian.Config())
 	s.Guardian.UpdateConfig(recRisk)
 	_ = s.Store.Update(func(st *store.PersistedState) {
 		st.RiskConfig = recRisk
 	})
 
-	// 2. If running on paper broker and requested capital exceeds current cash, auto-provision paper balance
+	// 2. Determine dynamic budget from actual account equity when capitalPct is provided or totalCapital is omitted
+	liveEquity := 0.0
+	if ad, gerr := s.Brokers.Get(req.BrokerID); gerr == nil {
+		if a, aerr := ad.GetAccount(r.Context()); aerr == nil && a.Equity > 0 {
+			liveEquity = a.Equity
+		}
+	}
+	if req.TotalCapital <= 0 {
+		pct := req.CapitalPct
+		if pct <= 0 || pct > 98 {
+			switch strings.ToLower(strings.TrimSpace(req.RiskProfile)) {
+			case "conservative":
+				pct = 45
+			case "balanced":
+				pct = 65
+			default:
+				pct = 85
+			}
+		}
+		if liveEquity > 0 {
+			req.TotalCapital = math.Round(liveEquity * (pct / 100.0))
+		} else {
+			req.TotalCapital = 850000
+		}
+	}
+
+	// If running on paper broker and requested capital exceeds current cash, auto-provision paper balance
 	if req.BrokerID == "paper" {
-		if acct, err := s.Brokers.Paper.GetAccount(r.Context()); err == nil && acct.Cash < req.TotalCapital {
+		if acct, err := s.Brokers.Paper.GetAccount(r.Context()); err == nil && acct.Cash < req.TotalCapital && len(s.Store.Snapshot().PaperPositions) == 0 {
 			s.Brokers.Paper.Reset(req.TotalCapital * 1.05)
 		}
 	}
@@ -2038,7 +2278,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		mkt := market.ClassifySymbol(sym)
-		// Auto-guard A-share 100-lot affordability for novices
+		// Auto-guard A-share 100-lot affordability
 		if mkt == types.MarketCNStock {
 			if q, qerr := s.Router.GetQuote(ctx, sym, ""); qerr == nil && q.Price > 0 && perCap < q.Price*105.0 {
 				fallback := "sh510300"
@@ -2058,15 +2298,21 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		preset := strategy.ProfileForMarket(mkt)
 		reports = append(reports, best)
 
+		// Honor aggressive firepower choice cleanly
+		botRiskLevel := best.RiskLevel
+		if strings.EqualFold(req.RiskProfile, "aggressive") && botRiskLevel < 92 {
+			botRiskLevel = 92
+		}
+
 		bot, berr := s.Daemon.CreateBot(autopilot.CreateBotRequest{
-			Name:            fmt.Sprintf("智驾 %s · %s", best.DisplayName, best.StrategyName),
+			Name:            fmt.Sprintf("%s · %s", best.DisplayName, best.StrategyName),
 			BrokerID:        req.BrokerID,
 			Symbol:          sym,
 			DisplayName:     best.DisplayName,
 			Interval:        best.Interval,
 			PollIntervalSec: preset.RecommendedPollSec,
 			StrategyID:      best.StrategyID,
-			RiskLevel:       best.RiskLevel,
+			RiskLevel:       botRiskLevel,
 			AllocatedCash:   perCap,
 			UseAI:           req.UseAI,
 			AutoStart:       true,
@@ -2077,19 +2323,25 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	}
 
 	acct, _ := s.Brokers.Paper.GetAccount(r.Context())
+	positions, _ := s.Brokers.Paper.GetPositions(r.Context())
 	if req.BrokerID != "" && req.BrokerID != "paper" {
 		if targetAd, gerr := s.Brokers.Get(req.BrokerID); gerr == nil {
 			if ta, terr := targetAd.GetAccount(r.Context()); terr == nil {
 				acct = ta
 			}
+			if tp, perr := targetAd.GetPositions(r.Context()); perr == nil {
+				positions = tp
+			}
 		}
 	}
-	summary := fmt.Sprintf("已为 %d 个交易品种完成 10 批次长周期真数据 + 5 大极端行情抗压寻优并自动启动全托管机器人（已自动配置日亏熔断 -%.1f%% / 最大回撤停机 -%.1f%%）",
-		len(createdBots), recRisk.MaxDailyLossPct, recRisk.MaxDrawdownPct)
+	summary := fmt.Sprintf("已启动 %d 个全自动量化策略（投入资金 ¥%.0f，日亏保护 -%.1f%% / 最大回撤保护 -%.1f%%），可在首页实时看运行和随时手动结束",
+		len(createdBots), req.TotalCapital, recRisk.MaxDailyLossPct, recRisk.MaxDrawdownPct)
 	if len(notes) > 0 {
 		summary += "；" + strings.Join(notes, "；")
 	}
 	s.Store.AppendAudit("INFO", "BOT", summary, "")
+	allBots := s.Daemon.ListBots()
+	s.Broadcast("bots", allBots)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
@@ -2097,8 +2349,10 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		"notes":          notes,
 		"reports":        reports,
 		"createdBots":    createdBots,
-		"bots":           s.Daemon.ListBots(),
+		"bots":           allBots,
 		"risk":           recRisk,
 		"account":        acct,
+		"positions":      positions,
+		"orders":         s.Store.Snapshot().Orders,
 	})
 }

@@ -87,10 +87,10 @@ func New(dataDir string) (*Store, error) {
 func defaultState() PersistedState {
 	now := time.Now().UTC()
 	rc := types.DefaultRiskConfig()
-	rc.MaxSingleOrderPct = 65.0
-	rc.MaxSymbolExposurePct = 85.0
-	rc.MaxDailyLossPct = 5.0
-	rc.MaxDrawdownPct = 15.0
+	rc.MaxSingleOrderPct = 85.0
+	rc.MaxSymbolExposurePct = 95.0
+	rc.MaxDailyLossPct = 8.0
+	rc.MaxDrawdownPct = 22.0
 	return PersistedState{
 		Version: 1,
 		Watchlist: []WatchlistItem{

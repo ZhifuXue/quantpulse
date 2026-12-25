@@ -195,6 +195,7 @@ export interface LocalEnvScanResult {
   xiadanPaths: string[];
   tdxPaths: string[];
   nativeWin32Window?: string;
+  detectedBrokerName?: string;
   runningBrokers?: string[];
   mt4ExpertsDirs: string[];
   mt5ExpertsDirs: string[];
@@ -418,6 +419,8 @@ export interface OneClickAutopilotResponse {
   bots: BotInstance[];
   risk: RiskConfig;
   account: AccountSnapshot;
+  positions?: Position[];
+  orders?: Order[];
 }
 
 export interface CustomScript {
@@ -462,6 +465,7 @@ export interface BotInstance {
   lastReason: string;
   lastAiDecision?: AIDecision;
   lastPrice: number;
+  trailingStopPrice?: number;
   cyclesRun: number;
   tradesExecuted: number;
   realizedPnl: number;

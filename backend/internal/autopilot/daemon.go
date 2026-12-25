@@ -237,10 +237,60 @@ func (d *Daemon) EmergencyStopAll() {
 	_ = d.store.Update(func(st *store.PersistedState) {
 		st.RiskConfig.KillSwitchActive = true
 	})
-	d.store.AppendAudit("RISK", "RISK", "已触发紧急一键全停熔断 (Kill-Switch)：所有托管策略已挂起并禁止发单", "")
+	d.store.AppendAudit("RISK", "RISK", "已触发紧急一键全停熔断：所有托管策略已挂起并禁止发单", "")
 	if d.onEvent != nil {
 		d.onEvent("bots", d.ListBots())
 	}
+}
+
+// StopAllBots cleanly stops (pauses or removes) every quant bot WITHOUT locking out manual trading.
+func (d *Daemon) StopAllBots(deleteAll bool) []types.BotInstance {
+	d.mu.Lock()
+	if deleteAll {
+		d.bots = make(map[string]*types.BotInstance)
+	} else {
+		for _, b := range d.bots {
+			if b.Status == "running" {
+				b.Status = "paused"
+				b.LastReason = "用户手动结束全部量化托管"
+			}
+		}
+	}
+	d.mu.Unlock()
+	d.persistBots()
+	list := d.ListBots()
+	if deleteAll {
+		d.store.AppendAudit("INFO", "BOT", "用户已手动结束并清空全部量化托管策略", "")
+	} else {
+		d.store.AppendAudit("INFO", "BOT", "用户已手动暂停全部量化托管策略（可随时手动买卖或重新开启）", "")
+	}
+	if d.onEvent != nil {
+		d.onEvent("bots", list)
+	}
+	return list
+}
+
+// PauseBotsForSymbol pauses any running bot watching a specific symbol (called when user manually sells/closes a holding).
+func (d *Daemon) PauseBotsForSymbol(brokerID, symbol string) int {
+	sym := strings.ToLower(strings.TrimSpace(symbol))
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	paused := 0
+	d.mu.Lock()
+	for _, b := range d.bots {
+		if b.Status == "running" && strings.EqualFold(b.Symbol, sym) && (bid == "" || strings.EqualFold(b.BrokerID, bid)) {
+			b.Status = "paused"
+			b.LastReason = "用户手动平仓，已自动暂停该股托管防止重复买入"
+			paused++
+		}
+	}
+	d.mu.Unlock()
+	if paused > 0 {
+		d.persistBots()
+		if d.onEvent != nil {
+			d.onEvent("bots", d.ListBots())
+		}
+	}
+	return paused
 }
 
 func (d *Daemon) runAllActive() {
@@ -462,8 +512,27 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	}
 	sig = strategy.ApplyExtremeRiskGovernor(sig, bot.RiskLevel, curWeight, acct.DrawdownPct)
 
+	// Honor user's high-firepower mode (RiskLevel >= 90): deploy fuller allocated budget on solid signals instead of tiny nibbles
+	if bot.RiskLevel >= 90 && acct.DrawdownPct < 9.0 {
+		if sig.Action == "BUY" && sig.TargetWeight > 0 && sig.TargetWeight < 0.85 {
+			boosted := math.Max(sig.TargetWeight*1.45, 0.78)
+			if boosted > 0.95 {
+				boosted = 0.95
+			}
+			sig.TargetWeight = boosted
+		} else if sig.Action == "SHORT" && math.Abs(sig.TargetWeight) > 0 && math.Abs(sig.TargetWeight) < 0.78 {
+			boosted := math.Max(math.Abs(sig.TargetWeight)*1.35, 0.72)
+			if boosted > 0.85 {
+				boosted = 0.85
+			}
+			sig.TargetWeight = -boosted
+		}
+	}
+
 	executed := false
-	allowShort := (bot.Market == types.MarketForex || bot.Market == types.MarketCrypto) && d.guardian.Config().AllowShortSelling
+	orderErrMsg := ""
+	rcfg := d.guardian.Config()
+	allowShort := (bot.Market == types.MarketForex || bot.Market == types.MarketCrypto) && rcfg.AllowShortSelling
 	switch sig.Action {
 	case "BUY":
 		if curQty < -1e-8 {
@@ -485,10 +554,32 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				executed = true
 				curQty = 0
 				nextTrailingStop = 0
+			} else {
+				orderErrMsg = oerr.Error()
 			}
 		}
-		targetVal := budget * math.Min(0.95, math.Max(0.05, sig.TargetWeight))
+		targetVal := budget * math.Min(0.96, math.Max(0.08, sig.TargetWeight))
 		deltaVal := targetVal - curQty*lastPrice
+		// Auto-fit deltaVal cleanly inside available buying power & risk caps so big orders fill maximally instead of bouncing!
+		if acct.BuyingPower > 0 && deltaVal > acct.BuyingPower*0.992 {
+			deltaVal = acct.BuyingPower * 0.992
+		}
+		eqBase := acct.Equity
+		if eqBase <= 0 {
+			eqBase = budget
+		}
+		if rcfg.MaxSingleOrderPct > 0 && eqBase > 0 {
+			maxSingle := eqBase * (rcfg.MaxSingleOrderPct / 100.0) * 0.99
+			if deltaVal > maxSingle {
+				deltaVal = maxSingle
+			}
+		}
+		if rcfg.MaxSymbolExposurePct > 0 && eqBase > 0 {
+			maxAdd := eqBase*(rcfg.MaxSymbolExposurePct/100.0)*0.99 - curQty*lastPrice
+			if deltaVal > maxAdd {
+				deltaVal = maxAdd
+			}
+		}
 		if deltaVal > budget*0.03 {
 			qty := deltaVal / lastPrice
 			if bot.Market == types.MarketCNStock {
@@ -531,6 +622,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					if sl > nextTrailingStop {
 						nextTrailingStop = sl
 					}
+				} else {
+					orderErrMsg = oerr.Error()
 				}
 			}
 		} else if curQty > 1e-8 && sig.StopLossPct > 0 {
@@ -553,6 +646,9 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					sellQty = 0
 				}
 			}
+			if bot.Market == types.MarketCNStock && sellQty > availQty {
+				sellQty = math.Floor(availQty/100.0) * 100.0
+			}
 			if sellQty > 1e-8 {
 				_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
 					ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
@@ -573,6 +669,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					if sig.Action == "CLOSE" || sellQty >= curQty-1e-6 {
 						nextTrailingStop = 0
 					}
+				} else {
+					orderErrMsg = oerr.Error()
 				}
 			}
 		} else if curQty < -1e-8 && sig.Action == "CLOSE" {
@@ -594,6 +692,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			if oerr == nil {
 				executed = true
 				nextTrailingStop = 0
+			} else {
+				orderErrMsg = oerr.Error()
 			}
 		}
 	case "SHORT":
@@ -616,13 +716,15 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				executed = true
 				curQty = 0
 				nextTrailingStop = 0
+			} else {
+				orderErrMsg = oerr.Error()
 			}
 		}
 		if allowShort {
-			targetW := math.Min(0.82, math.Max(0.05, math.Abs(sig.TargetWeight)))
+			targetW := math.Min(0.88, math.Max(0.08, math.Abs(sig.TargetWeight)))
 			curShortVal := math.Max(0, -curQty*lastPrice)
 			deltaVal := budget*targetW - curShortVal
-			if deltaVal > budget*0.03 && curShortVal+deltaVal <= budget*0.88 {
+			if deltaVal > budget*0.03 && curShortVal+deltaVal <= budget*0.92 {
 				shortQty := math.Round((deltaVal/lastPrice)*10000) / 10000
 				if shortQty > 0 {
 					var sl, tp float64
@@ -657,6 +759,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 						if sl > 0 && (nextTrailingStop == 0 || sl < nextTrailingStop) {
 							nextTrailingStop = sl
 						}
+					} else {
+						orderErrMsg = oerr.Error()
 					}
 				}
 			} else if curQty < -1e-8 && sig.StopLossPct > 0 {
@@ -692,7 +796,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		cur.LastSignal = sig.Action
 		cur.LastReason = sig.Reason
 		cur.LastAIDecision = aiDec
-		cur.LastError = ""
+		cur.LastError = orderErrMsg
 		if executed {
 			cur.TradesExecuted++
 		}
@@ -710,6 +814,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			if freshPos, perr := ad.GetPositions(ctx); perr == nil {
 				d.onEvent("positions", freshPos)
 			}
+			d.onEvent("orders", d.store.Snapshot().Orders)
 		}
 	}
 	return bot, nil
@@ -758,6 +863,9 @@ func (d *Daemon) recordBotErr(botID, msg string) {
 	}
 	d.mu.Unlock()
 	d.persistBots()
+	if d.onEvent != nil {
+		d.onEvent("bots", d.ListBots())
+	}
 }
 
 func (d *Daemon) persistBots() {

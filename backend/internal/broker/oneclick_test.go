@@ -723,3 +723,55 @@ func TestWindowsWin32CrashSafetyInvariantsAndGuotouPicker(t *testing.T) {
 		t.Fatalf("expected xiadan.exe to be selected, got %q", picked)
 	}
 }
+
+func TestAutoDetectMajorCNBrokersAndCancelOrder(t *testing.T) {
+	// 1. Auto-detect major A-share brokers from window titles and exe paths
+	cases := []struct {
+		title string
+		path  string
+		want  string
+	}{
+		{"国投证券网上交易系统5.0", `D:\SDIC\xiadan.exe`, "guotou"},
+		{"东方财富证券 PC 交易端", `C:\EastMoney\mainfree.exe`, "dongcai"},
+		{"华泰证券涨乐财富通", `D:\HTZQ\xiadan.exe`, "huatai"},
+		{"中信证券至信全能版", `C:\CITICS\xiadan.exe`, "citic"},
+		{"招商证券智远一户通", `D:\CMS\TdxW.exe`, "cms"},
+		{"中国银河证券双子星", `D:\YHZQ\xiadan.exe`, "galaxy"},
+		{"国泰君安君弘交易", `C:\GTJA\xiadan.exe`, "gtja"},
+	}
+	for _, tc := range cases {
+		got, ok := DetectCNBrokerFromHint(tc.title, tc.path)
+		if !ok || got.ID != tc.want {
+			t.Fatalf("DetectCNBrokerFromHint(%q, %q) = (%v, %s), want %s", tc.title, tc.path, ok, got.ID, tc.want)
+		}
+	}
+
+	// 2. Registry.CancelOrder cancels a pending/submitted order cleanly and rejects cancelling already-filled orders
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(st, v, market.NewRouter(""), risk.NewGuardian(types.DefaultRiskConfig()))
+
+	pendingID := "ORD-PENDING-1"
+	filledID := "ORD-FILLED-1"
+	_ = st.Update(func(ps *store.PersistedState) {
+		ps.Orders = []types.Order{
+			{ID: pendingID, BrokerID: "paper", Symbol: "sh600519", Side: types.SideBuy, Quantity: 100, Price: 1500, Status: types.OrderSubmitted},
+			{ID: filledID, BrokerID: "paper", Symbol: "usAAPL", Side: types.SideBuy, Quantity: 10, Price: 230, Status: types.OrderFilled},
+		}
+	})
+
+	canceled, err := reg.CancelOrder(context.Background(), "paper", "sh600519", pendingID)
+	if err != nil || canceled.Status != types.OrderCanceled {
+		t.Fatalf("expected pending order to be canceled, got err=%v ord=%+v", err, canceled)
+	}
+	if _, err := reg.CancelOrder(context.Background(), "paper", "usAAPL", filledID); err == nil {
+		t.Fatalf("expected error when cancelling an already-filled order")
+	}
+}

@@ -235,9 +235,20 @@ print(f"  [PASS] Smart-plan affordability guard verified: suggested={sp['suggest
 # Test One-Click Autopilot (auto-substitution to sh510300 + balanced risk + running bots)
 st, oc = req("/api/autopilot/one-click", "POST", {"symbols": ["sh600519", "usQQQ"], "riskProfile": "balanced", "totalCapital": 100000, "brokerId": "paper"})
 assert st == 200 and oc["ok"] and len(oc["createdBots"]) == 2, f"one-click autopilot failed: {oc}"
-assert oc["risk"]["maxDrawdownPct"] == 10.0, f"expected balanced maxDrawdownPct=10.0, got {oc['risk']['maxDrawdownPct']}"
+assert oc["risk"]["maxDrawdownPct"] == 12.0, f"expected balanced maxDrawdownPct=12.0, got {oc['risk']['maxDrawdownPct']}"
 assert any(b["symbol"] == "sh510300" for b in oc["createdBots"]), f"expected sh600519 auto-substituted to sh510300, got {[b['symbol'] for b in oc['createdBots']]}"
 print(f"  [PASS] One-click autopilot verified: {len(oc['createdBots'])} bots auto-optimized & started (symbols={[b['symbol'] for b in oc['createdBots']]})")
+
+# Test Manual Override Endpoints (stop-all without kill-switch, 1-click close position, cancel-order guard)
+st, sa = req("/api/bots/stop-all", "POST", {"deleteAll": False})
+assert st == 200 and sa["ok"] and all(b["status"] != "running" for b in sa["bots"]), f"stop-all failed: {sa}"
+st, buy_us = req("/api/orders", "POST", {"brokerId": "paper", "symbol": "usAAPL", "side": "BUY", "type": "MARKET", "quantity": 10})
+assert st == 200 and buy_us["ok"], f"usAAPL buy after stop-all failed: {buy_us}"
+st, cl_us = req("/api/positions/close", "POST", {"brokerId": "paper", "symbol": "usAAPL", "ratio": 0.5, "pauseBot": True})
+assert st == 200 and cl_us["ok"] and cl_us["order"]["quantity"] == 5, f"half closePosition failed: {cl_us}"
+st, cn_fill = req("/api/orders/cancel", "POST", {"orderId": cl_us["order"]["id"], "brokerId": "paper", "symbol": "usAAPL"})
+assert st == 422 and "已全部成交" in cn_fill.get("error", ""), f"cancel-order guard unexpected: {st} {cn_fill}"
+print("  [PASS] Manual override endpoints (/api/bots/stop-all, /api/positions/close, /api/orders/cancel) verified!")
 
 # Test Paper Order + T+1 Risk Guardian Block
 st, buy = req("/api/orders", "POST", {"brokerId": "paper", "symbol": "sh600519", "side": "BUY", "type": "MARKET", "quantity": 100})

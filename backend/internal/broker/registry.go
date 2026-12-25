@@ -295,3 +295,80 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 		req.Reason)
 	return ord, riskRes, nil
 }
+
+// CancelOrder cancels a single open/submitted order on its broker and marks it CANCELED in local order history.
+func (r *Registry) CancelOrder(ctx context.Context, brokerID, symbol, orderID string) (types.Order, error) {
+	oid := strings.TrimSpace(orderID)
+	if oid == "" {
+		return types.Order{}, fmt.Errorf("缺少订单编号，无法撤单")
+	}
+	snap := r.store.Snapshot()
+	var found types.Order
+	hasFound := false
+	for _, o := range snap.Orders {
+		if o.ID == oid {
+			found = o
+			hasFound = true
+			break
+		}
+	}
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" && hasFound {
+		bid = strings.ToLower(strings.TrimSpace(found.BrokerID))
+	}
+	if bid == "" {
+		bid = "paper"
+	}
+	sym := strings.TrimSpace(symbol)
+	if sym == "" && hasFound {
+		sym = found.Symbol
+	}
+
+	if hasFound && found.Status == types.OrderFilled {
+		return found, fmt.Errorf("该笔订单已全部成交，无法撤单（可直接点「平掉这笔」或「卖出平仓」）")
+	}
+	if hasFound && found.Status == types.OrderCanceled {
+		return found, nil
+	}
+
+	ad, err := r.Get(bid)
+	if err != nil {
+		return types.Order{}, err
+	}
+	if err := ad.CancelOrder(ctx, sym, oid); err != nil {
+		r.store.AppendAudit("ERROR", "ORDER", fmt.Sprintf("撤单失败 %s (%s)：%v", sym, oid, err), "")
+		return types.Order{}, err
+	}
+
+	now := types.NowUnix()
+	var updated types.Order
+	_ = r.store.Update(func(st *store.PersistedState) {
+		for i := range st.Orders {
+			if st.Orders[i].ID == oid {
+				st.Orders[i].Status = types.OrderCanceled
+				st.Orders[i].UpdatedAt = now
+				if st.Orders[i].Reason != "" {
+					st.Orders[i].Reason += " · 用户手动撤单"
+				} else {
+					st.Orders[i].Reason = "用户手动撤单"
+				}
+				updated = st.Orders[i]
+				break
+			}
+		}
+	})
+	if updated.ID == "" {
+		updated = found
+		updated.ID = oid
+		updated.BrokerID = bid
+		updated.Symbol = sym
+		updated.Status = types.OrderCanceled
+		updated.UpdatedAt = now
+	}
+	brokerCN := ad.Profile().Name
+	if bid == "paper" {
+		brokerCN = "模拟盘"
+	}
+	r.store.AppendAudit("TRADE", "ORDER", fmt.Sprintf("[%s] 已手动撤销订单 %s（单号 %s）", brokerCN, sym, oid), "")
+	return updated, nil
+}

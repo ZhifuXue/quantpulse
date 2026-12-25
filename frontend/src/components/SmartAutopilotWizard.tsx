@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { formatBrokerMode, formatBrokerShortName, formatDataSource, formatInterval } from '../lib/plainText';
+import { formatBrokerMode, formatBrokerShortName, formatDataSource, formatInterval, formatMoney } from '../lib/plainText';
 import type {
   AccountSnapshot,
   BotInstance,
   BrokerProfile,
   MultiBatchReport,
+  Order,
+  Position,
   RiskConfig,
   WatchlistItem,
 } from '../types/quant';
@@ -13,8 +15,17 @@ import type {
 interface Props {
   watchlist: WatchlistItem[];
   brokers?: BrokerProfile[];
+  account?: AccountSnapshot;
+  activeBrokerId?: string;
   killSwitchActive: boolean;
-  onLaunched: (bots: BotInstance[], risk: RiskConfig, account: AccountSnapshot, message: string) => void;
+  onLaunched: (
+    bots: BotInstance[],
+    risk: RiskConfig,
+    account: AccountSnapshot,
+    message: string,
+    positions?: Position[],
+    orders?: Order[]
+  ) => void;
   onNotify: (msg: string) => void;
   onOpenSymbol: (sym: string) => void;
   onOpenConnectWizard?: () => void;
@@ -32,15 +43,15 @@ interface MarketBundle {
 const MARKET_BUNDLES: MarketBundle[] = [
   {
     id: 'cn_flagship',
-    label: 'A股核心龙头（推荐）',
+    label: 'A股核心龙头',
     sub: '贵州茅台 · 宁德时代 · 比亚迪',
     symbols: ['sh600519', 'sz300750', 'sz002594'],
-    tag: '最受欢迎',
+    tag: '推荐',
     preferredBrokers: ['ths', 'tencent'],
   },
   {
     id: 'cn_low_cost',
-    label: 'A股低门槛稳健',
+    label: 'A股低门槛蓝筹',
     sub: '沪深300ETF · 中国平安 · 招商银行',
     symbols: ['sh510300', 'sh601318', 'sh600036'],
     tag: '几百元可买',
@@ -67,12 +78,12 @@ const MARKET_BUNDLES: MarketBundle[] = [
     label: '黄金与外汇',
     sub: '现货黄金 · 欧元/美元',
     symbols: ['XAUUSD', 'EURUSD'],
-    tag: '涨跌都能赚',
+    tag: '双向可做',
     preferredBrokers: ['mt5', 'mt4'],
   },
   {
     id: 'crypto_bi',
-    label: '数字货币（全天交易）',
+    label: '数字货币',
     sub: '比特币 · 以太坊 · SOL',
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
     tag: '24小时运行',
@@ -80,17 +91,35 @@ const MARKET_BUNDLES: MarketBundle[] = [
   },
 ];
 
-const RISK_PROFILES: {
-  id: 'conservative' | 'balanced' | 'aggressive';
-  short: string;
+const FIREPOWER_TIERS: {
+  id: 'aggressive' | 'balanced' | 'conservative';
+  title: string;
+  pct: number;
+  tag: string;
   desc: string;
 }[] = [
-  { id: 'aggressive', short: '最高收益（推荐）', desc: '牛市多赚、熊市自动防守' },
-  { id: 'balanced', short: '稳健均衡', desc: '收益与安稳兼顾' },
-  { id: 'conservative', short: '安全保本优先', desc: '宁可少赚，严控亏损' },
+  {
+    id: 'aggressive',
+    title: '积极猛攻（重仓）',
+    pct: 85,
+    tag: '推荐 · 高仓位',
+    desc: '动用 85% 资金敢下重手吃波段，配移动止损保护',
+  },
+  {
+    id: 'balanced',
+    title: '均衡增长',
+    pct: 65,
+    tag: '攻守兼备',
+    desc: '动用 65% 资金稳步做波段，波动更温和',
+  },
+  {
+    id: 'conservative',
+    title: '稳健防守',
+    pct: 45,
+    tag: '严控回撤',
+    desc: '动用 45% 资金轻仓慢跑，回撤保护更严格',
+  },
 ];
-
-const CAPITAL_CHIPS = [100000, 500000, 1000000];
 
 const isRealDirectBroker = (b: BrokerProfile) =>
   b.id !== 'paper' && b.connected && (b.mode === 'bridge' || b.mode === 'native_win32' || b.mode === 'live' || b.mode === 'testnet');
@@ -98,6 +127,8 @@ const isRealDirectBroker = (b: BrokerProfile) =>
 export const SmartAutopilotWizard: React.FC<Props> = ({
   watchlist,
   brokers = [],
+  account,
+  activeBrokerId,
   killSwitchActive,
   onLaunched,
   onNotify,
@@ -108,8 +139,12 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const [singleMode, setSingleMode] = useState(false);
   const [singleSym, setSingleSym] = useState<string>('sh600519');
   const [riskProfile, setRiskProfile] = useState<'conservative' | 'balanced' | 'aggressive'>('aggressive');
-  const [capital, setCapital] = useState<number>(500000);
+  const [customCapital, setCustomCapital] = useState<number>(0);
   const [brokerId, setBrokerId] = useState<string>(() => {
+    if (activeBrokerId && activeBrokerId !== 'paper') {
+      const cur = brokers.find((b) => b.id === activeBrokerId && isRealDirectBroker(b));
+      if (cur) return cur.id;
+    }
     const connectedReal =
       brokers.find((b) => (b.id === 'ths' || b.id === 'tencent') && isRealDirectBroker(b)) ||
       brokers.find(isRealDirectBroker);
@@ -121,7 +156,6 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const [launchNotes, setLaunchNotes] = useState<string[]>([]);
   const [statusText, setStatusText] = useState<string>('');
 
-  // Auto-match connected real direct broker when switching market bundles (unless user manually picked one)
   useEffect(() => {
     if (manualBrokerChosen) return;
     const bundle = MARKET_BUNDLES.find((b) => b.id === bundleId);
@@ -137,9 +171,11 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
     }
   }, [bundleId, brokers, manualBrokerChosen]);
 
+  const selectedTier = FIREPOWER_TIERS.find((t) => t.id === riskProfile) || FIREPOWER_TIERS[0];
+  const baseEquity = account && account.equity > 0 ? account.equity : 1000000;
+  const effectiveCapital = customCapital > 0 ? customCapital : Math.round(baseEquity * (selectedTier.pct / 100));
   const selectedBrokerObj = brokers.find((b) => b.id === brokerId);
   const selectedIsRealDirect = Boolean(selectedBrokerObj && isRealDirectBroker(selectedBrokerObj));
-  const riskLabel = RISK_PROFILES.find((r) => r.id === riskProfile)?.short || '最高收益';
   const accountLabel = brokerId === 'paper' ? '免费模拟盘' : formatBrokerShortName(brokerId, brokers);
 
   const activeSymbols = singleMode
@@ -149,11 +185,11 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const handlePreview = async () => {
     setBusyMode('preview');
     setLaunchNotes([]);
-    setStatusText('正在用过去多年的真实历史行情测算收益率和最大回撤，请稍等几秒...');
+    setStatusText('正在用真实历史行情测算收益率和最大回撤，请稍候...');
     try {
       const res = await api.runSymbolMatrix(activeSymbols, riskProfile, 2400);
       setReports(res.reports || []);
-      setStatusText(`测算完成！下方展示这 ${res.count} 个品种过去多年的真实历史模拟成绩`);
+      setStatusText(`测算完成！下方展示这 ${res.count} 个品种的真实历史模拟成绩`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setStatusText(`提示：${msg}`);
@@ -166,21 +202,22 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const handleLaunch = async () => {
     setBusyMode('launch');
     setLaunchNotes([]);
-    setStatusText('正在自动匹配最佳策略并启动全自动托管下单，请稍候...');
+    setStatusText('正在自动匹配最佳策略并启动全自动操盘，马上跳回首页看实时运行...');
     try {
       const res = await api.launchOneClickAutopilot({
         symbols: activeSymbols,
         riskProfile,
-        totalCapital: capital,
+        totalCapital: customCapital > 0 ? customCapital : 0,
+        capitalPct: selectedTier.pct,
         brokerId,
       });
       setReports(res.reports || []);
       setLaunchNotes(res.notes || []);
       const plainSummary = selectedIsRealDirect
-        ? `已开启 ${res.createdBots.length} 个实盘全自动托管策略（直连 ${formatBrokerShortName(brokerId, brokers)}），软件将 24 小时自动买卖并掉线自愈！`
-        : `已成功开启 ${res.createdBots.length} 个自动交易策略！你可以回到「我的持仓」随时查看收益。`;
+        ? `🚀 已开启 ${res.createdBots.length} 个实盘全自动策略（直连 ${formatBrokerShortName(brokerId, brokers)}），正在首页实时盯盘买卖！`
+        : `🚀 已开启 ${res.createdBots.length} 个全自动策略！可在首页实时看运行、持仓和随时手动结束。`;
       setStatusText(plainSummary);
-      onLaunched(res.bots, res.risk, res.account, plainSummary);
+      onLaunched(res.bots, res.risk, res.account, plainSummary, res.positions, res.orders);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setStatusText(`提示：${msg}`);
@@ -191,50 +228,87 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* CLEAN MAIN CARD: Pick Basket + 1 Giant Launch Button */}
-      <div className="qp-card" style={{ borderColor: 'var(--accent-border)', padding: '20px 22px' }}>
-        <div style={{ marginBottom: 14 }}>
-          <h2 className="qp-card-title" style={{ fontSize: 17 }}>选好想买的组合，点一下就开始全自动交易</h2>
-          <div className="qp-card-sub" style={{ marginTop: 3 }}>
-            默认采用「最高收益 + 硬止损保护」，自动匹配你已直连的实盘账户；随时可在首页一键暂停。
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="qp-card" style={{ borderColor: 'var(--accent-border)', padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: 18 }}>
+        {/* Step 1: Pick Stocks */}
+        <div>
+          <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>1. 选想让软件自动炒的股票</div>
+          <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12 }}>
+            选好组合后，软件会自动盯盘买卖；你随时可以在「首页」手动结束量化或平掉任意一笔单子
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+            {MARKET_BUNDLES.map((b) => {
+              const active = !singleMode && bundleId === b.id;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    setSingleMode(false);
+                    setBundleId(b.id);
+                  }}
+                  style={{
+                    textAlign: 'left',
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                    background: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                    cursor: 'pointer',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
+                    <span style={{ fontWeight: 700, fontSize: 13.5 }}>{b.label}</span>
+                    <span className={`qp-tag ${active ? 'blue' : ''}`} style={{ fontSize: 10.5 }}>
+                      {b.tag}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{b.sub}</div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, marginBottom: 16 }}>
-          {MARKET_BUNDLES.map((b) => {
-            const active = !singleMode && bundleId === b.id;
-            return (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => {
-                  setSingleMode(false);
-                  setBundleId(b.id);
-                }}
-                style={{
-                  textAlign: 'left',
-                  padding: '12px 14px',
-                  borderRadius: 11,
-                  border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-hairline)'}`,
-                  background: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
-                  cursor: 'pointer',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
-                  <span style={{ fontWeight: 700, fontSize: 13.5 }}>{b.label}</span>
-                  <span className={`qp-tag ${active ? 'blue' : ''}`} style={{ fontSize: 10.5, whiteSpace: 'nowrap' }}>
-                    {b.tag}
-                  </span>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{b.sub}</div>
-              </button>
-            );
-          })}
+        {/* Step 2: Pick Firepower / Position Sizing */}
+        <div>
+          <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>2. 选投入仓位与风格</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+            {FIREPOWER_TIERS.map((tier) => {
+              const active = riskProfile === tier.id;
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  id={`btn-risk-${tier.id}`}
+                  onClick={() => {
+                    setRiskProfile(tier.id);
+                    setCustomCapital(0);
+                  }}
+                  style={{
+                    textAlign: 'left',
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                    background: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                    cursor: 'pointer',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
+                    <span style={{ fontWeight: 700, fontSize: 13.5 }}>{tier.title}</span>
+                    <span className={`qp-tag ${active ? 'blue' : ''}`} style={{ fontSize: 10.5 }}>
+                      {tier.tag}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>{tier.desc}</div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Concise Action Strip */}
+        {/* Clean Launch Strip */}
         <div
           style={{
             display: 'flex',
@@ -242,111 +316,84 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
             justifyContent: 'space-between',
             gap: 12,
             flexWrap: 'wrap',
-            padding: '12px 14px',
-            borderRadius: 11,
+            padding: '14px 16px',
+            borderRadius: 12,
             background: selectedIsRealDirect ? 'var(--positive-soft)' : 'var(--bg-canvas)',
             border: `1px solid ${selectedIsRealDirect ? '#a7f3d0' : 'var(--border-hairline)'}`,
           }}
         >
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span className={`qp-tag ${selectedIsRealDirect ? 'green' : 'blue'}`}>
               {selectedIsRealDirect && selectedBrokerObj
                 ? `实盘直连 · ${accountLabel}（${formatBrokerMode(selectedBrokerObj.mode)}）`
-                : `账户：${accountLabel}`}
+                : `当前账户：${accountLabel}`}
             </span>
-            <span>风格：<strong>{riskLabel}</strong></span>
-            <span>预算：<strong>¥{(capital / 10000).toFixed(capital % 10000 === 0 ? 0 : 1)}万</strong></span>
-            {singleMode && <span className="qp-tag">单股：{singleSym}</span>}
+            <span>
+              拟投入资金：<strong className="num">{formatMoney(effectiveCapital, account?.currency || 'CNY')}</strong>
+              {customCapital <= 0 && <span style={{ color: 'var(--text-muted)' }}>（账户 {selectedTier.pct}%）</span>}
+            </span>
+            {singleMode && <span className="qp-tag">单只：{singleSym}</span>}
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             {!selectedIsRealDirect && onOpenConnectWizard && (
-              <button type="button" className="qp-btn" style={{ height: 40 }} onClick={onOpenConnectWizard}>
-                ⚡ 接真钱券商
+              <button type="button" className="qp-btn" style={{ height: 42 }} onClick={onOpenConnectWizard}>
+                ⚡ 连我的实盘券商
               </button>
             )}
             <button
               type="button"
               id="btn-one-click-autopilot"
               className="qp-btn qp-btn-primary"
-              style={{ height: 40, padding: '0 26px', fontSize: 14.5, fontWeight: 700 }}
+              style={{ height: 42, padding: '0 28px', fontSize: 14.5, fontWeight: 700 }}
               disabled={busyMode !== '' || killSwitchActive}
               onClick={handleLaunch}
             >
               {busyMode === 'launch'
-                ? '正在启动全自动交易...'
+                ? '正在启动全自动炒股...'
                 : selectedIsRealDirect
-                  ? '🚀 启动实盘全自动托管'
-                  : '🚀 开始自动赚钱（模拟试跑）'}
+                  ? '🚀 启动实盘全自动炒股'
+                  : '🚀 开始全自动炒股（模拟试跑）'}
             </button>
           </div>
         </div>
 
         {statusText && (
-          <div style={{ marginTop: 12, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
             <div>{statusText}</div>
             {launchNotes.map((nt, i) => (
               <div key={i} style={{ fontSize: 12, color: 'var(--amber)', marginTop: 3 }}>
-                贴心提醒：{nt}
+                提示：{nt}
               </div>
             ))}
           </div>
         )}
       </div>
 
-      {/* FOLDED TUNING DRAWER: All custom options neatly tucked away (0 features lost!) */}
+      {/* Folded Optional Settings */}
       <details className="qp-drawer" id="drawer-autopilot-settings">
         <summary>
-          <span>🎛️ 调整预算、交易风格、自选单只股票，或先看历史回测成绩</span>
+          <span>🎛️ 更多选项：指定单只股票、手输预算、切换账户或先看历史回测</span>
           <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)' }}>点此展开</span>
         </summary>
         <div className="qp-drawer-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
             <div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5 }}>交易风格</div>
-              <div className="qp-seg">
-                {RISK_PROFILES.map((rp) => (
-                  <button
-                    key={rp.id}
-                    type="button"
-                    className={`qp-seg-btn ${riskProfile === rp.id ? 'active' : ''}`}
-                    onClick={() => setRiskProfile(rp.id)}
-                    title={rp.desc}
-                  >
-                    {rp.short}
-                  </button>
-                ))}
-              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5 }}>自定义总预算（留空按仓位比例自动算）</div>
+              <input
+                type="number"
+                className="qp-input num"
+                style={{ width: 180, height: 34 }}
+                value={customCapital || ''}
+                min={5000}
+                step={10000}
+                placeholder={`自动 ${effectiveCapital.toLocaleString()}`}
+                onChange={(e) => setCustomCapital(Number(e.target.value) || 0)}
+              />
             </div>
 
             <div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5 }}>投入预算（元）</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <input
-                  type="number"
-                  className="qp-input num"
-                  style={{ width: 120, height: 34 }}
-                  value={capital}
-                  min={5000}
-                  step={10000}
-                  onChange={(e) => setCapital(Number(e.target.value))}
-                />
-                {CAPITAL_CHIPS.map((amt) => (
-                  <button
-                    key={amt}
-                    type="button"
-                    className={`qp-btn qp-btn-sm ${capital === amt ? 'qp-btn-primary' : ''}`}
-                    style={{ height: 32, padding: '0 10px' }}
-                    onClick={() => setCapital(amt)}
-                  >
-                    {amt / 10000}万
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5 }}>执行账户</div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5 }}>下单账户</div>
               <select
                 className="qp-select"
                 style={{ width: 220, height: 34 }}
@@ -356,7 +403,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                   setManualBrokerChosen(true);
                 }}
               >
-                <option value="paper">免费模拟盘（新手练手）</option>
+                <option value="paper">免费模拟盘（练手）</option>
                 <option value="ths">{formatBrokerShortName('ths', brokers)}</option>
                 <option value="tencent">{formatBrokerShortName('tencent', brokers)}</option>
                 <option value="mt5">{formatBrokerShortName('mt5', brokers)}</option>
@@ -368,10 +415,10 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed var(--border-hairline)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px dashed var(--border-hairline)' }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
               <input type="checkbox" checked={singleMode} onChange={(e) => setSingleMode(e.target.checked)} />
-              只托管单只股票
+              只自动炒单只股票
             </label>
             {singleMode && (
               <select className="qp-select" style={{ width: 240, height: 32 }} value={singleSym} onChange={(e) => setSingleSym(e.target.value)}>
@@ -389,19 +436,18 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
               disabled={busyMode !== ''}
               onClick={handlePreview}
             >
-              {busyMode === 'preview' ? '正在测算历史成绩...' : '📊 先看看历史回测赚了多少'}
+              {busyMode === 'preview' ? '正在测算...' : '📊 先看看历史回测成绩'}
             </button>
           </div>
         </div>
       </details>
 
-      {/* Historical Performance Card (Only shown if user explicitly runs Preview) */}
       {reports.length > 0 && (
         <div className="qp-card">
           <div className="qp-card-header">
             <div>
               <h3 className="qp-card-title">真实历史行情测算成绩</h3>
-              <div className="qp-card-sub">基于过去多年真实 K 线测算（已扣手续费和印花税）</div>
+              <div className="qp-card-sub">历史回测仅供参考，实盘交易请结合风险承受能力</div>
             </div>
           </div>
           <div className="qp-table-wrap">
@@ -409,10 +455,9 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
               <thead>
                 <tr>
                   <th>股票 / 品种</th>
-                  <th>自动匹配周期</th>
-                  <th className="qp-right">模拟总收益</th>
-                  <th className="qp-right">历史上最多回撤</th>
-                  <th className="qp-right">极端暴跌抗压</th>
+                  <th>周期</th>
+                  <th className="qp-right">历史模拟收益</th>
+                  <th className="qp-right">最大回撤</th>
                   <th>数据来源</th>
                 </tr>
               </thead>
@@ -435,7 +480,6 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                       {r.full.totalReturnPct >= 0 ? '+' : ''}{r.full.totalReturnPct.toFixed(1)}%
                     </td>
                     <td className="qp-right mono">-{r.full.maxDrawdownPct.toFixed(1)}%</td>
-                    <td className="qp-right mono">{r.extremeSurvivalPct.toFixed(0)}% 通过</td>
                     <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                       {formatDataSource(r.dataSource)} · {r.totalBars} 根行情
                     </td>

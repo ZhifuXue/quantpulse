@@ -499,6 +499,9 @@ func (a *LocalBridgeAdapter) CancelOrder(ctx context.Context, symbol, orderID st
 	if mode == "live_sync" {
 		return nil
 	}
+	if mode == "native_win32" {
+		return NativeWin32CancelOrder(ctx, a.id, symbol, orderID)
+	}
 	_, err := a.bridgeRequest(ctx, http.MethodPost, "/cancel", map[string]string{
 		"symbol":  symbol,
 		"orderId": orderID,

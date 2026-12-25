@@ -27,7 +27,7 @@ import (
 // Compile-time injected build identity:
 // -ldflags "-X quantpulse/internal/updater.Version=1.1.0 -X quantpulse/internal/updater.BuildTimestampStr=... -X quantpulse/internal/updater.BuildCommit=..."
 var (
-	Version           = "1.2.0"
+	Version           = "1.3.0"
 	BuildTimestampStr = "0"
 	BuildCommit       = "dev"
 	DefaultPortalURL  = "https://zhifuxue.github.io/quantpulse/"

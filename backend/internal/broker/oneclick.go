@@ -27,10 +27,11 @@ type LocalEnvScanResult struct {
 	OS                string   `json:"os"`
 	QMTDirs           []string `json:"qmtDirs"`
 	QMTPython         string   `json:"qmtPython,omitempty"`
-	XiadanPaths       []string `json:"xiadanPaths"`
-	TDXPaths          []string `json:"tdxPaths"`
-	NativeWin32Window string   `json:"nativeWin32Window,omitempty"`
-	RunningBrokers    []string `json:"runningBrokers,omitempty"`
+	XiadanPaths        []string `json:"xiadanPaths"`
+	TDXPaths           []string `json:"tdxPaths"`
+	NativeWin32Window  string   `json:"nativeWin32Window,omitempty"`
+	DetectedBrokerName string   `json:"detectedBrokerName,omitempty"`
+	RunningBrokers     []string `json:"runningBrokers,omitempty"`
 	MT4ExpertsDirs    []string `json:"mt4ExpertsDirs"`
 	MT5ExpertsDirs    []string `json:"mt5ExpertsDirs"`
 	MT4StateReady     bool     `json:"mt4StateReady"`
@@ -273,22 +274,32 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 			}
 		}
 
-		// Fast <5ms crash-safe Win32 scan catches running QMT/xiadan/Guotou windows & exact exe paths immediately!
+		// Fast <5ms crash-safe Win32 scan catches running QMT/xiadan/broker windows & exact exe paths immediately!
 		if winInfo := DetectNativeWin32Broker(); winInfo.Found {
 			res.NativeWin32Window = winInfo.WindowTitle
 			if winInfo.ExePath != "" {
 				recordRunningExe(winInfo.ExePath)
 			}
+			if detected, ok := DetectCNBrokerFromHint(winInfo.WindowTitle, winInfo.ExePath); ok {
+				res.DetectedBrokerName = detected.Name
+			} else if winInfo.ClientKind == "ths_xiadan" {
+				res.DetectedBrokerName = "同花顺通用实盘"
+			}
 		}
 
-		// Secondary live process scan (<1.5s): catches background/minimized QMT/同花顺/国投 processes regardless of install drive!
+		// Secondary live process scan (<1.5s): catches background/minimized QMT/同花顺/各大券商 processes regardless of install drive!
 		pctx, pcancel := context.WithTimeout(ctx, 1800*time.Millisecond)
 		psCmd := exec.CommandContext(pctx, "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
-			`Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'XtMiniQmt|XtItClient|XtQuant|xiadan|Tc\.exe|TdxW|hexin|mainfree|Essence|SDIC|AnXin|axzq|gtzq' } | Select-Object -ExpandProperty ExecutablePath`)
+			`Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'XtMiniQmt|XtItClient|XtQuant|PTrade|xiadan|Tc\.exe|TdxW|hexin|mainfree|EastMoney|EmTrade|Essence|SDIC|AnXin|axzq|gtzq|HTZQ|ZLCFT|CITICS|GTJA|CMSChina|GFZQ|YHZQ|HTSEC|PAZQ|SWHY|XYZQ' } | Select-Object -ExpandProperty ExecutablePath`)
 		configureBackgroundCmd(psCmd)
 		if rawOut, perr := psCmd.Output(); perr == nil {
 			for _, ln := range strings.Split(string(rawOut), "\n") {
 				recordRunningExe(ln)
+				if res.DetectedBrokerName == "" {
+					if detected, ok := DetectCNBrokerFromHint(ln); ok {
+						res.DetectedBrokerName = detected.Name
+					}
+				}
 			}
 		}
 		pcancel()
@@ -699,8 +710,7 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		}
 	}
 
-	// Direct Path 2: Windows PC Direct Broker Auto-Scan (miniQMT Official API -> Pure Go Native Win32 xiadan/Tc -> Silent Python Bridge)
-	scan := ScanLocalTradingEnv(ctx, preset.Name)
+	// Direct Path 2: Windows PC Direct Broker Auto-Connect (Live Gateway -> Instant Ready Win32 -> Full Disk/QMT Scan)
 	port := 18668
 	if id == "tencent" {
 		port = 18666
@@ -709,11 +719,15 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 	if endpoint == "" {
 		endpoint = fmt.Sprintf("http://127.0.0.1:%d", port)
 	}
+	isAutoBrand := strings.TrimSpace(req.BrokerBrand) == "" || strings.EqualFold(strings.TrimSpace(req.BrokerBrand), "auto") || strings.TrimSpace(req.BrokerBrand) == "自动识别"
 
-	// 2a. Check if local/custom QMT/broker gateway is already online AND authenticated
+	// 2a. Instant check: if local/custom QMT/broker gateway is ALREADY online AND authenticated (<1s, zero disk scan!)
 	if style != "native_win32" {
 		if lb, ok := ad.(*LocalBridgeAdapter); ok {
-			if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
+			pctx, pcancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+			_, berr := lb.bridgeRequest(pctx, http.MethodGet, "/health", nil)
+			pcancel()
+			if berr == nil {
 				_, _ = r.Configure(id, BrokerUpdatePayload{
 					Enabled:   true,
 					Mode:      "bridge",
@@ -728,15 +742,24 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 					return OneClickConnectResponse{
 						OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
 						Message: fmt.Sprintf("✅ 已直连【%s】券商官方实盘接口！总资产 ¥%.2f，支持 100%% 全自动无人值守交易。 %s", preset.Name, acct.Equity, msg),
-						Scan:    &scan, Broker: lb.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+						Broker:  lb.Profile(), Brokers: r.ListProfiles(), Account: &acct,
 					}, nil
 				}
 			}
 		}
 	}
 
-	// 2b. Pure Go Native Win32 direct driver (0 Python, 0 pip!) with strict anti-false-positive check
+	// 2b. Pure Go Native Win32 direct driver (0 Python, 0 pip!) with auto broker-brand identification
 	var win32Diag string
+	var scan LocalEnvScanResult
+	scanDone := false
+	ensureScan := func() *LocalEnvScanResult {
+		if !scanDone {
+			scan = ScanLocalTradingEnv(ctx, preset.Name)
+			scanDone = true
+		}
+		return &scan
+	}
 	tryNativeWin32 := func() (OneClickConnectResponse, bool) {
 		if runtime.GOOS != "windows" {
 			return OneClickConnectResponse{}, false
@@ -744,6 +767,19 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		info := DetectNativeWin32Broker()
 		if !info.Found {
 			return OneClickConnectResponse{}, false
+		}
+		// Auto-identify the actual logged-in broker brand when user clicked 1-click auto-connect!
+		if isAutoBrand {
+			if detected, ok := DetectCNBrokerFromHint(info.WindowTitle, info.ExePath); ok {
+				preset = detected
+				meta["brokerBrand"] = preset.ID
+				meta["brokerLabel"] = preset.Name
+			} else if info.ClientKind == "ths_xiadan" {
+				meta["brokerBrand"] = "ths_universal"
+				meta["brokerLabel"] = "同花顺通用实盘"
+				preset.Name = "同花顺通用实盘"
+				preset.ShortName = "同花顺实盘"
+			}
 		}
 		InvalidateNativeWin32Cache()
 		acct, pos, err := NativeWin32ReadPortfolio(ctx, id, preset.Name)
@@ -767,8 +803,7 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 			Connected:   true,
 			ModeUsed:    "native_win32",
 			BrokerLabel: preset.Name,
-			Message:     fmt.Sprintf("✅ 已免 Python 原生直连【%s】（%s）！读到真实总资产 ¥%.2f、持仓 %d 只，策略将全自动无人值守买卖！", preset.Name, info.WindowTitle, acct.Equity, len(pos)),
-			Scan:        &scan,
+			Message:     fmt.Sprintf("✅ 已秒连【%s】（%s）！读到真实总资产 ¥%.2f、持仓 %d 只，策略现可全自动无人值守操盘！", preset.Name, info.WindowTitle, acct.Equity, len(pos)),
 			Broker:      prof,
 			Brokers:     r.ListProfiles(),
 			Account:     &acct,
@@ -776,9 +811,26 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		}, true
 	}
 
-	if style == "native_win32" {
-		if resp, ok := tryNativeWin32(); ok {
-			return resp, nil
+	// Instant <0.5s fast path if user already has a ready 同花顺 / 券商下单端 open & logged in!
+	if style == "native_win32" || (style == "auto_pc" && runtime.GOOS == "windows") {
+		if info := DetectNativeWin32Broker(); info.Found && info.ReadyForTrade {
+			if resp, ok := tryNativeWin32(); ok {
+				return resp, nil
+			}
+		} else if style == "native_win32" {
+			if resp, ok := tryNativeWin32(); ok {
+				return resp, nil
+			}
+		}
+	}
+
+	// Full local environment scan (QMT dirs, xiadan paths, Python) when fast paths didn't immediately connect
+	ensureScan()
+	if isAutoBrand && scan.DetectedBrokerName != "" {
+		if detected, ok := DetectCNBrokerFromHint(scan.DetectedBrokerName); ok {
+			preset = detected
+			meta["brokerBrand"] = preset.ID
+			meta["brokerLabel"] = preset.Name
 		}
 	}
 

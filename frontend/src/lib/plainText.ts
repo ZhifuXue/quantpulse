@@ -204,3 +204,31 @@ export function formatPrice(price: number): string {
   if (price < 10) return price.toFixed(3);
   return price.toFixed(2);
 }
+
+export function formatStrategyName(strategyId: string, botName = ''): string {
+  if (botName && botName.includes('·')) {
+    const part = botName.split('·').slice(1).join('·').trim();
+    if (part) return part;
+  }
+  const s = (strategyId || '').toLowerCase();
+  if (s.startsWith('fusion:') || s === 'symbol_apex_fusion') return '单票基因融合引擎';
+  if (s.startsWith('custom:')) return '自定义量化脚本';
+  switch (s) {
+    case 'whale_footprint_sniper':
+      return '主力资金狙击';
+    case 'liquidity_sweep_hunter':
+      return '诱空反转捕手';
+    case 'phase_transition_resonator':
+      return '趋势启动共振';
+    case 'asymmetric_convexity_ratchet':
+      return '波段棘轮止盈';
+    case 'crowding_squeeze_frontrunner':
+      return '蓄势挤仓突破';
+    case 'adaptive_pulse_harvester':
+      return '自适应波段收割';
+    case 'evo_bandit_alpha_predator':
+      return '进化多因子择时';
+    default:
+      return '智能趋势策略';
+  }
+}

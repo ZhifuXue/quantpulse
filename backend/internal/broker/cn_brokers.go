@@ -305,7 +305,7 @@ func CNBrokerCatalog() []CNBrokerPreset {
 func ResolveCNBroker(query string) CNBrokerPreset {
 	q := strings.TrimSpace(query)
 	cat := CNBrokerCatalog()
-	if q == "" {
+	if q == "" || strings.EqualFold(q, "auto") || q == "自动识别" {
 		return cat[0]
 	}
 	lq := strings.ToLower(q)
@@ -332,4 +332,43 @@ func ResolveCNBroker(query string) CNBrokerPreset {
 		TDXKeywords:  []string{q},
 		Note:         "已为【" + q + "】启用全国通用接入方案：支持自动扫描 PC 端或免客户端 3 秒实盘同步。",
 	}
+}
+
+// DetectCNBrokerFromHint matches any window title, executable path, or QMT directory against all major A-share brokers.
+// Pass 1 checks primary broker ShortName/Name first so shared product aliases (e.g. 智远一户通) never shadow an explicit broker name.
+func DetectCNBrokerFromHint(hints ...string) (CNBrokerPreset, bool) {
+	combined := strings.ToLower(strings.TrimSpace(strings.Join(hints, " ")))
+	if combined == "" {
+		return CNBrokerPreset{}, false
+	}
+	cat := CNBrokerCatalog()
+	// Pass 1: primary broker ShortName / Name
+	for _, b := range cat {
+		if b.ID == "other_cn" || b.ID == "cinda" {
+			continue
+		}
+		for _, tok := range []string{b.ShortName, b.Name} {
+			lt := strings.ToLower(strings.TrimSpace(tok))
+			if len([]rune(lt)) >= 2 && strings.Contains(combined, lt) {
+				return b, true
+			}
+		}
+	}
+	// Pass 2: aliases & QMT/TDX keywords
+	for _, b := range cat {
+		if b.ID == "other_cn" || b.ID == "cinda" {
+			continue
+		}
+		candidates := make([]string, 0, len(b.Aliases)+len(b.QMTKeywords)+len(b.TDXKeywords))
+		candidates = append(candidates, b.Aliases...)
+		candidates = append(candidates, b.QMTKeywords...)
+		candidates = append(candidates, b.TDXKeywords...)
+		for _, tok := range candidates {
+			lt := strings.ToLower(strings.TrimSpace(tok))
+			if len([]rune(lt)) >= 2 && strings.Contains(combined, lt) {
+				return b, true
+			}
+		}
+	}
+	return CNBrokerPreset{}, false
 }

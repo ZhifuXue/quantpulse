@@ -24,8 +24,8 @@ interface NavDef {
 const NAV_ITEMS: NavDef[] = [
   {
     key: 'overview',
-    label: '我的持仓',
-    title: '我的持仓与盈亏',
+    label: '首页',
+    title: '资产与实盘监控',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <rect x="3" y="3" width="7" height="9" rx="2" />
@@ -37,8 +37,8 @@ const NAV_ITEMS: NavDef[] = [
   },
   {
     key: 'autopilot',
-    label: '自动赚钱',
-    title: '一键自动托管交易',
+    label: '自动炒股',
+    title: '一键自动炒股',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
@@ -47,8 +47,8 @@ const NAV_ITEMS: NavDef[] = [
   },
   {
     key: 'terminal',
-    label: '看行情买卖',
-    title: '看实时行情与手动买卖',
+    label: '手动买卖',
+    title: '看行情手动买卖',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <path d="M3 17l6-6 4 4 8-8" />
@@ -58,8 +58,8 @@ const NAV_ITEMS: NavDef[] = [
   },
   {
     key: 'brokers',
-    label: '接实盘账户',
-    title: '接入真实账户',
+    label: '连券商',
+    title: '一键连上我的券商',
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
@@ -69,8 +69,8 @@ const NAV_ITEMS: NavDef[] = [
   },
   {
     key: 'strategies',
-    label: '策略回测实验室',
-    title: '策略矩阵与历史回测',
+    label: '策略回测',
+    title: '历史回测验证',
     proOnly: true,
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -82,8 +82,8 @@ const NAV_ITEMS: NavDef[] = [
   },
   {
     key: 'scripts',
-    label: '自定义脚本',
-    title: '自定义策略脚本工坊',
+    label: '写策略',
+    title: '自定义量化脚本',
     proOnly: true,
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -232,6 +232,8 @@ export default function App() {
         });
       } else if (topic === 'bots' && Array.isArray(payload)) {
         setData((prev) => (prev ? { ...prev, bots: payload as BootstrapData['bots'] } : prev));
+      } else if (topic === 'orders' && Array.isArray(payload)) {
+        setData((prev) => (prev ? { ...prev, orders: payload as BootstrapData['orders'] } : prev));
       } else if (topic === 'updater' && payload) {
         const upd = payload as UpdaterStatus;
         setData((prev) => (prev ? { ...prev, updater: upd } : prev));
@@ -562,6 +564,7 @@ export default function App() {
               activeBrokerId={activeBrokerId}
               account={data.account}
               positions={data.positions}
+              orders={data.orders}
               equityHistory={data.equityHistory}
               bots={data.bots}
               quotes={quotes}
@@ -571,26 +574,6 @@ export default function App() {
               theme={data.preferences.theme}
               uiMode={uiMode}
               onSwitchAccount={handleSwitchAccount}
-              onHoldingsSynced={(bid, acct, pos, brokersList, wl) => {
-                setActiveBrokerId(bid);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        account: acct,
-                        positions: pos,
-                        brokers: brokersList,
-                        watchlist: wl,
-                        liveSyncPortfolios:
-                          bid !== 'paper'
-                            ? { ...(prev.liveSyncPortfolios || {}), [bid]: { account: acct, positions: pos } }
-                            : prev.liveSyncPortfolios,
-                        preferences: { ...prev.preferences, defaultBroker: bid },
-                      }
-                    : prev
-                );
-                api.savePreferences({ defaultBroker: bid }).catch(() => {});
-              }}
               onOpenSymbol={(sym) => {
                 setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });
                 setTab('terminal');
@@ -600,12 +583,66 @@ export default function App() {
                 setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
                 if (action === 'run_once') {
                   notify(`已刷新策略状态：${formatBotSignal(res.bot.lastSignal)}`);
+                } else {
+                  notify(action === 'pause' ? '已暂停该条量化策略' : '已继续运行该条量化策略');
                 }
               }}
               onDeleteBot={async (id) => {
                 const res = await api.deleteBot(id);
                 setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
-                notify('已移除这条自动交易策略');
+                notify('已结束并移除该条量化策略');
+              }}
+              onStopAllBots={async (deleteAll = false) => {
+                const res = await api.stopAllBots(deleteAll);
+                setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
+                notify(deleteAll ? '已结束并清空全部量化策略' : '已暂停全部量化策略（仍可随时手动买卖）');
+              }}
+              onClosePosition={async (payload) => {
+                try {
+                  const res = await api.closePosition(payload);
+                  if (!res.ok) {
+                    notify(`平仓提示：${res.error || '请稍后重试'}`);
+                    return;
+                  }
+                  setData((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          account: res.account || prev.account,
+                          positions: res.positions ?? prev.positions,
+                          orders: res.orders ?? prev.orders,
+                          bots: res.bots ?? prev.bots,
+                        }
+                      : prev
+                  );
+                  if (res.account?.brokerId === 'paper' && res.positions) {
+                    paperSnapshotRef.current = { account: res.account, positions: res.positions };
+                  }
+                  notify(
+                    res.pausedBots && res.pausedBots > 0
+                      ? `✅ 已平仓卖出，并自动暂停该股 ${res.pausedBots} 个量化策略防止买回`
+                      : '✅ 平仓卖出委托已提交'
+                  );
+                } catch (e: unknown) {
+                  notify(`平仓提示：${e instanceof Error ? e.message : String(e)}`);
+                }
+              }}
+              onCancelOrder={async (ord) => {
+                try {
+                  const res = await api.cancelOrder({
+                    orderId: ord.id,
+                    brokerId: ord.brokerId || activeBrokerId,
+                    symbol: ord.symbol,
+                  });
+                  if (!res.ok) {
+                    notify(`撤单提示：${res.error || '撤单失败'}`);
+                    return;
+                  }
+                  setData((prev) => (prev ? { ...prev, orders: res.orders } : prev));
+                  notify('✅ 已撤销该笔订单');
+                } catch (e: unknown) {
+                  notify(`撤单提示：${e instanceof Error ? e.message : String(e)}`);
+                }
               }}
               onNotify={notify}
               onJumpTab={(t) => setTab(t as TabKey)}
@@ -616,9 +653,22 @@ export default function App() {
             <SmartAutopilotWizard
               watchlist={data.watchlist}
               brokers={data.brokers}
+              account={data.account}
+              activeBrokerId={activeBrokerId}
               killSwitchActive={data.risk.killSwitchActive}
-              onLaunched={(bots, risk, account, msg) => {
-                setData((prev) => (prev ? { ...prev, bots, risk, account } : prev));
+              onLaunched={(bots, risk, account, msg, positions, orders) => {
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        bots,
+                        risk,
+                        account,
+                        positions: positions ?? prev.positions,
+                        orders: orders ?? prev.orders,
+                      }
+                    : prev
+                );
                 notify(msg);
                 setTab('overview');
               }}

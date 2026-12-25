@@ -89,10 +89,38 @@ export const api = {
     ),
 
   placeOrder: (payload: Record<string, unknown>) =>
-    request<{ ok: boolean; order: Order; risk: { allowed: boolean; normalizedQty: number; estimatedCost: number; warnings?: string[]; rejectReason?: string }; account?: AccountSnapshot; positions?: Position[] }>(
+    request<{ ok: boolean; order: Order; risk: { allowed: boolean; normalizedQty: number; estimatedCost: number; warnings?: string[]; rejectReason?: string }; account?: AccountSnapshot; positions?: Position[]; orders?: Order[] }>(
       '/api/orders',
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+
+  cancelOrder: (payload: { orderId: string; brokerId?: string; symbol?: string }) =>
+    request<{ ok: boolean; order?: Order; orders: Order[]; error?: string }>('/api/orders/cancel', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  closePosition: (payload: {
+    brokerId: string;
+    symbol: string;
+    ratio?: number;
+    quantity?: number;
+    pauseBot?: boolean;
+    reason?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      order?: Order;
+      account?: AccountSnapshot;
+      positions?: Position[];
+      orders?: Order[];
+      bots?: BotInstance[];
+      pausedBots?: number;
+      error?: string;
+    }>('/api/positions/close', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   resetPaper: (initialEquity: number) =>
     request<{ ok: boolean; account: AccountSnapshot }>('/api/paper/reset', {
@@ -194,7 +222,8 @@ export const api = {
   launchOneClickAutopilot: (payload: {
     symbols: string[];
     riskProfile: 'conservative' | 'balanced' | 'aggressive';
-    totalCapital: number;
+    totalCapital?: number;
+    capitalPct?: number;
     brokerId: string;
     useAi?: boolean;
   }) =>
@@ -240,6 +269,12 @@ export const api = {
     request<{ ok: boolean; bot: BotInstance; bots: BotInstance[] }>('/api/bots/action', {
       method: 'POST',
       body: JSON.stringify({ id, action }),
+    }),
+
+  stopAllBots: (deleteAll = false) =>
+    request<{ ok: boolean; bots: BotInstance[] }>('/api/bots/stop-all', {
+      method: 'POST',
+      body: JSON.stringify({ deleteAll }),
     }),
 
   deleteBot: (id: string) =>

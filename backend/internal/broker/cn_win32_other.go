@@ -34,3 +34,7 @@ func NativeWin32ReadPortfolio(_ context.Context, _, _ string) (types.AccountSnap
 func NativeWin32PlaceOrder(_ context.Context, _ string, _ types.OrderRequest, _ float64) (types.Order, error) {
 	return types.Order{}, fmt.Errorf("本机原生 Windows 券商直连仅支持 Windows 系统；macOS 请连接远程券商网关或原生 REST 接口")
 }
+
+func NativeWin32CancelOrder(_ context.Context, _, _, _ string) error {
+	return fmt.Errorf("本机原生 Windows 撤单仅支持 Windows 系统；macOS 请通过远程券商网关或原生接口撤单")
+}

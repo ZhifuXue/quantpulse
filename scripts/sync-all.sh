@@ -132,12 +132,31 @@ else
   mkdir -p "$ROOT/dist"
   EXISTING_JSON="$(gdrive readonly ls "$DRIVE_FOLDER_ID" --json 2>/dev/null || echo '[]')"
   python3 - "$ROOT/dist/release" "$DRIVE_FOLDER_ID" "$DRIVE_MAP" "$EXISTING_JSON" <<'PY'
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 
 rel_dir, folder_id, map_path, existing_raw = sys.argv[1:5]
 
 def canonical_slot(name: str) -> str:
     return re.sub(r"-\d+\.\d+\.\d+(?=-|\.)", "-VERSION", name)
+
+def run_gdrive_retry(cmd, capture=False):
+    waits = [6, 15, 30, 45, 65]
+    for attempt in range(len(waits) + 1):
+        res = subprocess.run(cmd, text=True, capture_output=True)
+        if res.returncode == 0:
+            if not capture and res.stdout.strip():
+                print(res.stdout.strip(), flush=True)
+            time.sleep(1.0)
+            return res.stdout
+        err_text = (res.stderr or "") + (res.stdout or "")
+        transient = any(k in err_text for k in ("RATE_LIMIT_EXCEEDED", "rateLimitExceeded", "Quota exceeded", "429", "503", "500"))
+        if transient and attempt < len(waits):
+            w = waits[attempt]
+            print(f"    [retry {attempt+1}/{len(waits)}] Drive transient limit, waiting {w}s...", flush=True)
+            time.sleep(w)
+            continue
+        sys.stderr.write(err_text)
+        raise subprocess.CalledProcessError(res.returncode, cmd, res.stdout, res.stderr)
 
 try:
     existing_items = json.loads(existing_raw)
@@ -163,18 +182,18 @@ for fname in targets:
     slot = canonical_slot(fname)
     if fname in name_to_id:
         fid = name_to_id[fname]
-        print(f"  -> Updating in-place on Drive: {fname} ({fid})")
-        subprocess.run(["gdrive", "mutate", "update", fid, fpath], check=True)
+        print(f"  -> Updating in-place on Drive: {fname} ({fid})", flush=True)
+        run_gdrive_retry(["gdrive", "mutate", "update", fid, fpath])
         file_ids[fname] = fid
     elif slot in slot_to_item:
         old_name, fid = slot_to_item[slot]
-        print(f"  -> Updating & renaming in-place on Drive: {old_name} -> {fname} ({fid})")
-        subprocess.run(["gdrive", "mutate", "update", fid, fpath], check=True)
-        subprocess.run(["gdrive", "mutate", "rename", fid, fname], check=True)
+        print(f"  -> Updating & renaming in-place on Drive: {old_name} -> {fname} ({fid})", flush=True)
+        run_gdrive_retry(["gdrive", "mutate", "update", fid, fpath])
+        run_gdrive_retry(["gdrive", "mutate", "rename", fid, fname])
         file_ids[fname] = fid
     else:
-        print(f"  -> Uploading new file to Drive: {fname}")
-        out = subprocess.check_output(["gdrive", "mutate", "upload", fpath, "--parent", folder_id, "--json"], text=True)
+        print(f"  -> Uploading new file to Drive: {fname}", flush=True)
+        out = run_gdrive_retry(["gdrive", "mutate", "upload", fpath, "--parent", folder_id, "--json"], capture=True)
         try:
             meta = json.loads(out)
             fid = meta.get("id") or meta.get("file", {}).get("id")
@@ -291,13 +310,12 @@ body = "\n".join([
     f"- **Google 云盘同步镜像**：{mf.get('driveFolderUrl', '')}",
     "",
     "#### 核心亮点",
-    "- **🔄 彻底修复一键更新后重启提示「应用程序不存在」**：Windows 更新升级改用 UTF-8 BOM PowerShell 独立进程（完美兼容中文用户名与跨盘路径，去除导致安装器自杀的 `taskkill /T`，同目录暂存校验 + 失败自动回滚，绝不删除原程序）；macOS 自动脱离 `AppTranslocation` 只读目录、强制 `chmod +x` + 失败回滚 + `lsregister` 重新注册，确保每次更新后 100% 正常打开",
-    "- **🛡️ 彻底修复 Windows 一键连接国投证券闪退 + 全功能防崩溃体检**：重构 Windows 原生券商窗口识别引擎（2 槽单例回调彻底消除 2000 上限崩溃、`SendMessageTimeoutW` 防死锁、管理员权限冲突检测）；修复 macOS 外链点击与自选股批量导入、实盘/模拟盘切换缓存与全后台协程 panic 防护",
-    f"- **🚀 国内免翻墙高速在线更新（v{version} 正式版本递增）**：安装包同步分发至多路国内高速镜像与 Google 云盘，点击更新并发测速挑最快线路，实时显示进度百分比、已下载大小与实时网速（MB/s），支持随时取消",
-    "- **💎 全新高级持仓首页**：一打开就看到总资产、今日盈亏、累计盈亏与资产走势小图；每只股票成本价 / 最新价 / 今日涨跌 / 仓位占比 / 赚亏一目了然（可按市值、盈亏、今日涨跌排序），圆环图显示资金分布与盈亏只数，支持「隐藏金额」一键遮挡",
-    "- **⚡ 1 键智能连券商 + 掉线自动重连**：合并为唯一主按钮自动探测「官方 QMT → 标准同花顺免 Python 原生 Win32 → 弹出登录窗并 2 秒守望接管」；实盘托管引擎内置断线自愈看门狗，重启软件自动续连",
-    "- **免翻墙国内直连 + 8 大原创跨周期策略（12 专核基因融合）**：腾讯自选股/同花顺 (`Proxy: nil` 国内直连 + 新浪 10 年精确前复权)，12 只 A 股 10 年联赛稳居 `#1`（均收 **`+60.30%`** / 均撤 `-13.45%` / `12/12` 盈利）",
-    "- **可选 12 大主流 AI 助手**：DeepSeek、Qwen、GLM、Kimi、豆包（国内直连）及 OpenAI、Claude、Gemini、Grok、OpenRouter、本地 Ollama",
+    "- **🖥️ 全新清爽首页 + 可视化量化实盘看板**：左侧精简为小白一眼看懂的 4 大页签（`首页` / `自动炒股` / `手动买卖` / `连券商`）；首页直接展示每条运行中量化策略的呼吸脉冲状态、实时现价、仓位进度条、移动止损保护线、实时委托与成交动态",
+    "- **🎛️ 100% 手动控制权（随时结束量化 / 撤单 / 单独平仓）**：支持一键「结束全部量化」、单条策略「暂停 / 结束」、每只持仓直接「卖一半 / 全卖」（自动暂停该股托管防反复买回）、每笔挂单直接「撤单」、每笔已成交买单单独「平掉这笔」",
+    "- **🔥 积极猛攻仓位火力 + 账户余额自适应**：「自动炒股」直观三档火力（默认积极猛攻 85% 资金 / 均衡 65% / 稳健 45%），自动贴合真实账户资金与可用购买力最大化下单，同时保留移动止损与回撤保护",
+    "- **⚡ 主流 A 股券商极简秒连**：支持一键「自动识别本机券商」（国投/安信、东财、华泰、中信、招商、银河、国泰君安、同花顺通用及 100+ 券商），已打开客户端秒速接管，新增 Win32 原生撤单与自定义皮肤余额识别",
+    "- **🔄 原子防损坏在线更新 + 全平台防崩溃**：Windows 采用 UTF-8 PowerShell 独立进程 + 同目录校验与失败自动回滚（彻底杜绝「应用程序不存在」）；国内多路高速更新实时显示百分比与网速",
+    "- **免翻墙国内直连 + 8 大原创策略（12 专核基因融合） + 可选 12 大 AI 助手**：腾讯/同花顺国内直连 (`Proxy: nil`)，支持 DeepSeek / 通义千问 / OpenAI 等 12 家模型",
     "",
     "#### 全部经校验安装包直链",
     *rows,
