@@ -115,9 +115,13 @@ export const RiskAndUpdates: React.FC<Props> = ({
   };
 
   const handleCleanup = async () => {
-    const res = await api.cleanupUpdateCache();
-    onUpdaterChanged(res.status);
-    onNotify(`✅ 已清理 ${res.removed} 项临时缓存，当前残留 0 B`);
+    try {
+      const res = await api.cleanupUpdateCache();
+      onUpdaterChanged(res.status);
+      onNotify(`✅ 已清理 ${res.removed} 项临时缓存，当前残留 0 B`);
+    } catch (e: unknown) {
+      onNotify(`清理缓存失败：${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   return (

@@ -40,7 +40,7 @@ for _ in $(seq 1 30); do
 done
 
 python3 - "$PORT" <<'PY'
-import json, sys, urllib.request, urllib.error
+import json, sys, time, urllib.request, urllib.error
 
 base = f"http://127.0.0.1:{sys.argv[1]}"
 
@@ -232,23 +232,39 @@ assert st == 200 and sp["ok"], f"smart-plan failed: {sp}"
 assert sp["suggestedAffordableSymbol"] == "sh510300" and sp["affordabilityNote"], f"expected sh510300 affordability suggestion, got: {sp.get('suggestedAffordableSymbol')} / {sp.get('affordabilityNote')}"
 print(f"  [PASS] Smart-plan affordability guard verified: suggested={sp['suggestedAffordableSymbol']}")
 
-# Test One-Click Autopilot (auto-substitution to sh510300 + balanced risk + running bots)
+# Test JS sandbox rejects onBar infinite loops immediately (<2s) & zero-period TA helpers never panic
+t0 = time.time()
+st, inf_val = req("/api/scripts/validate", "POST", {"language": "js", "code": "function onBar(ctx) { while(true){} }"})
+assert st == 200 and not inf_val["ok"] and (time.time() - t0) < 2.0, f"JS infinite loop validation failed or hung: {st} {inf_val}"
+st, edge_val = req("/api/scripts/validate", "POST", {"language": "js", "code": "function onBar(ctx){ ctx.ta.peakHigh(0); ctx.ta.troughLow(-2); ctx.ta.sma(0); return {action:'HOLD',weight:0}; }"})
+assert st == 200 and edge_val["ok"], f"JS TA zero-period edge guard failed: {st} {edge_val}"
+print("  [PASS] JS sandbox infinite-loop breaker & zero-period TA panic guards verified!")
+
+# Test One-Click Autopilot (auto-substitution to sh510300 + balanced risk + running bots + repeat-click deduplication)
 st, oc = req("/api/autopilot/one-click", "POST", {"symbols": ["sh600519", "usQQQ"], "riskProfile": "balanced", "totalCapital": 100000, "brokerId": "paper"})
 assert st == 200 and oc["ok"] and len(oc["createdBots"]) == 2, f"one-click autopilot failed: {oc}"
 assert oc["risk"]["maxDrawdownPct"] == 12.0, f"expected balanced maxDrawdownPct=12.0, got {oc['risk']['maxDrawdownPct']}"
 assert any(b["symbol"] == "sh510300" for b in oc["createdBots"]), f"expected sh600519 auto-substituted to sh510300, got {[b['symbol'] for b in oc['createdBots']]}"
-print(f"  [PASS] One-click autopilot verified: {len(oc['createdBots'])} bots auto-optimized & started (symbols={[b['symbol'] for b in oc['createdBots']]})")
+st, oc2 = req("/api/autopilot/one-click", "POST", {"symbols": ["sh600519", "usQQQ"], "riskProfile": "balanced", "totalCapital": 100000, "brokerId": "paper"})
+assert st == 200 and oc2["ok"] and len(oc2["bots"]) == len(oc["bots"]), f"repeat one-click spawned duplicate bots: before={len(oc['bots'])} after={len(oc2['bots'])}"
+print(f"  [PASS] One-click autopilot + duplicate-click deduplication verified ({len(oc2['bots'])} unique bots, symbols={[b['symbol'] for b in oc2['createdBots']]})")
 
-# Test Manual Override Endpoints (stop-all without kill-switch, 1-click close position, cancel-order guard)
+# Test Manual Override Endpoints (stop-all without kill-switch, 1-click close position, HK integer shares, cancel-order guard, paper reset)
 st, sa = req("/api/bots/stop-all", "POST", {"deleteAll": False})
 assert st == 200 and sa["ok"] and all(b["status"] != "running" for b in sa["bots"]), f"stop-all failed: {sa}"
 st, buy_us = req("/api/orders", "POST", {"brokerId": "paper", "symbol": "usAAPL", "side": "BUY", "type": "MARKET", "quantity": 10})
 assert st == 200 and buy_us["ok"], f"usAAPL buy after stop-all failed: {buy_us}"
 st, cl_us = req("/api/positions/close", "POST", {"brokerId": "paper", "symbol": "usAAPL", "ratio": 0.5, "pauseBot": True})
 assert st == 200 and cl_us["ok"] and cl_us["order"]["quantity"] == 5, f"half closePosition failed: {cl_us}"
+st, buy_hk = req("/api/orders", "POST", {"brokerId": "paper", "symbol": "hk00700", "side": "BUY", "type": "MARKET", "quantity": 3})
+assert st == 200 and buy_hk["ok"], f"hk00700 buy failed: {buy_hk}"
+st, cl_hk = req("/api/positions/close", "POST", {"brokerId": "paper", "symbol": "hk00700", "ratio": 0.5, "pauseBot": True})
+assert st == 200 and cl_hk["ok"] and cl_hk["order"]["quantity"] == 1, f"HK integer close failed (got fractional?): {cl_hk}"
 st, cn_fill = req("/api/orders/cancel", "POST", {"orderId": cl_us["order"]["id"], "brokerId": "paper", "symbol": "usAAPL"})
 assert st == 422 and "已全部成交" in cn_fill.get("error", ""), f"cancel-order guard unexpected: {st} {cn_fill}"
-print("  [PASS] Manual override endpoints (/api/bots/stop-all, /api/positions/close, /api/orders/cancel) verified!")
+st, rst = req("/api/paper/reset", "POST", {"initialEquity": 1000000})
+assert st == 200 and rst["ok"] and rst.get("positions") == [] and abs(rst["account"]["cash"] - 1000000) < 1.0, f"paper reset failed: {rst}"
+print("  [PASS] Manual override endpoints (/api/bots/stop-all, /api/positions/close HK+US, /api/orders/cancel, /api/paper/reset) verified!")
 
 # Test Paper Order + T+1 Risk Guardian Block
 st, buy = req("/api/orders", "POST", {"brokerId": "paper", "symbol": "sh600519", "side": "BUY", "type": "MARKET", "quantity": 100})

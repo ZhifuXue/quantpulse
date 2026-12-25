@@ -32,11 +32,12 @@ type ParseHoldingsResult struct {
 }
 
 var (
-	reCode6     = regexp.MustCompile(`(?i)\b(?:sh|sz)?(\d{6})\b`)
-	reCode5HK   = regexp.MustCompile(`(?i)\bhk(\d{5})\b`)
-	reCodeSym   = regexp.MustCompile(`(?i)\b(us[a-z]{1,6}|(?:BTC|ETH|SOL|BNB)USDT|XAUUSD|XAGUSD|EURUSD|GBPUSD|USDJPY|USDCNH)\b`)
-	reNumberVal = regexp.MustCompile(`(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?`)
-	reCNChars   = regexp.MustCompile(`[\p{Han}A-Za-z0-9]+`)
+	reCode6       = regexp.MustCompile(`(?i)\b(?:sh|sz)?(\d{6})\b`)
+	reCode5HK     = regexp.MustCompile(`(?i)\bhk(\d{5})\b`)
+	reCode5HKBare = regexp.MustCompile(`\b(0\d{4})\b`)
+	reCodeSym     = regexp.MustCompile(`(?i)\b(us[a-z]{1,6}|(?:BTC|ETH|SOL|BNB)USDT|XAUUSD|XAGUSD|EURUSD|GBPUSD|USDJPY|USDCNH)\b`)
+	reNumberVal   = regexp.MustCompile(`(\d+(?:,\d{3})*(?:\.\d+)?)\s*(万)?`)
+	reCNChars     = regexp.MustCompile(`[\p{Han}A-Za-z0-9]+`)
 )
 
 // Popular stock/ETF/asset aliases for instantaneous zero-latency offline & online recognition.
@@ -191,7 +192,7 @@ func (r *Registry) ParseHoldingsText(ctx context.Context, rawText string) ParseH
 }
 
 func isCashLine(line string) bool {
-	if reCode6.MatchString(line) || reCode5HK.MatchString(line) || reCodeSym.MatchString(line) {
+	if reCode6.MatchString(line) || reCode5HK.MatchString(line) || reCode5HKBare.MatchString(line) || reCodeSym.MatchString(line) {
 		return false
 	}
 	for _, kw := range []string{"可用资金", "可用余额", "可用金额", "现金", "资金余额", "账户余额", "余额"} {
@@ -235,6 +236,13 @@ func (r *Registry) extractSymbolFromLine(ctx context.Context, line string) (stri
 	}
 	// Priority 3: 6-digit A-share / ETF code (sh600519, 510300, 000001)
 	if loc := reCode6.FindStringIndex(line); loc != nil {
+		tok := line[loc[0]:loc[1]]
+		sym := NormalizeHoldingSymbol(tok)
+		stripped := line[:loc[0]] + " " + line[loc[1]:]
+		return sym, lookupAliasName(sym), stripped
+	}
+	// Priority 3b: Bare leading-zero 5-digit HK stock code (e.g. 00700, 09988, 03690)
+	if loc := reCode5HKBare.FindStringIndex(line); loc != nil {
 		tok := line[loc[0]:loc[1]]
 		sym := NormalizeHoldingSymbol(tok)
 		stripped := line[:loc[0]] + " " + line[loc[1]:]

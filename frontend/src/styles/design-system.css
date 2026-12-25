@@ -320,7 +320,9 @@ body,
 
 .qp-content {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 18px 20px 28px;
 }
 
@@ -349,6 +351,8 @@ body,
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
   padding: 16px 18px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .qp-card-header {
@@ -571,6 +575,8 @@ body,
 /* Clean Data Tables */
 .qp-table-wrap {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
 }
 

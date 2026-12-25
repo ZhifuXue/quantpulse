@@ -230,37 +230,41 @@ func (s *Server) StartBackground() {
 			pushedRealDirect := false
 
 			// Sync live direct broker interfaces (miniQMT / Native Win32 / Alpaca / MT5 / Binance / OKX) every 6s
-			if activeBroker != "paper" && tickCount%2 == 0 {
+			isDirectRealBroker := false
+			if activeBroker != "paper" {
 				if ad, aerr := s.Brokers.Get(activeBroker); aerr == nil {
 					prof := ad.Profile()
 					if prof.Connected && (prof.Mode == "bridge" || prof.Mode == "native_win32" || prof.Mode == "live" || prof.Mode == "testnet") {
-						bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
-						if liveAcct, lerr := ad.GetAccount(bctx); lerr == nil {
-							activeAcct = liveAcct
-							if livePos, perr := ad.GetPositions(bctx); perr == nil {
-								activePos = livePos
-							} else {
-								activePos = []types.Position{}
-							}
-							pushedRealDirect = true
-							lastRealSyms = lastRealSyms[:0]
-							for _, p := range activePos {
-								lastRealSyms = append(lastRealSyms, p.Symbol)
-							}
-						} else {
-							go func(bid string) {
-								rctx, rcancel := context.WithTimeout(context.Background(), 7*time.Second)
-								defer rcancel()
-								if s.Brokers.TryAutoReconnect(rctx, bid) {
-									s.Broadcast("brokers", s.Brokers.ListProfiles())
+						isDirectRealBroker = true
+						if tickCount%2 == 0 {
+							bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
+							if liveAcct, lerr := ad.GetAccount(bctx); lerr == nil {
+								activeAcct = liveAcct
+								if livePos, perr := ad.GetPositions(bctx); perr == nil {
+									activePos = livePos
+								} else {
+									activePos = []types.Position{}
 								}
-							}(activeBroker)
+								pushedRealDirect = true
+								lastRealSyms = lastRealSyms[:0]
+								for _, p := range activePos {
+									lastRealSyms = append(lastRealSyms, p.Symbol)
+								}
+							} else {
+								go func(bid string) {
+									rctx, rcancel := context.WithTimeout(context.Background(), 7*time.Second)
+									defer rcancel()
+									if s.Brokers.TryAutoReconnect(rctx, bid) {
+										s.Broadcast("brokers", s.Brokers.ListProfiles())
+									}
+								}(activeBroker)
+							}
+							bcancel()
 						}
-						bcancel()
 					}
 				}
 			}
-			if !pushedRealDirect {
+			if !isDirectRealBroker {
 				for bid := range snap.LiveSyncAccounts {
 					if mtmAcct, mtmPos, ok := s.Brokers.MarkLiveSyncToMarket(bid, priceMap); ok {
 						if bid == activeBroker {
@@ -271,7 +275,7 @@ func (s *Server) StartBackground() {
 				}
 			}
 			s.Broadcast("quotes", quotes)
-			if activeBroker == "paper" || pushedRealDirect || snap.LiveSyncAccounts[activeBroker].BrokerID != "" {
+			if activeBroker == "paper" || pushedRealDirect || (!isDirectRealBroker && snap.LiveSyncAccounts[activeBroker].BrokerID != "") {
 				s.Broadcast("account", activeAcct)
 				s.Broadcast("positions", activePos)
 			}
@@ -902,11 +906,13 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if aerr == nil {
-			s.Broadcast("account", acct)
+		if !req.DryRun {
+			if aerr == nil {
+				s.Broadcast("account", acct)
+			}
+			s.Broadcast("positions", positions)
+			s.Broadcast("orders", s.Store.Snapshot().Orders)
 		}
-		s.Broadcast("positions", positions)
-		s.Broadcast("orders", s.Store.Snapshot().Orders)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"order":     ord,
@@ -1037,6 +1043,13 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 		if closeQty < 100 && avail >= 100 {
 			closeQty = 100
 		}
+	case types.MarketHKStock:
+		if closeQty >= 1 {
+			closeQty = math.Floor(closeQty)
+		}
+		if closeQty < 1 && avail >= 1 {
+			closeQty = 1
+		}
 	case types.MarketUSStock:
 		if closeQty >= 1 {
 			closeQty = math.Floor(closeQty)
@@ -1123,8 +1136,11 @@ func (s *Server) handlePaperReset(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decodeBody(r, &payload)
 	acct := s.Brokers.Paper.Reset(payload.InitialEquity)
+	emptyPos := []types.Position{}
+	s.Broadcast("account", acct)
+	s.Broadcast("positions", emptyPos)
 	s.Store.AppendAudit("INFO", "SYSTEM", fmt.Sprintf("重置高仿真模拟盘初始资金为 %.2f", acct.InitialEquity), "")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": acct})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account": acct, "positions": emptyPos})
 }
 
 func (s *Server) handleBrokers(w http.ResponseWriter, _ *http.Request) {
@@ -1233,6 +1249,7 @@ func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if resp.Connected {
+		s.Broadcast("brokers", resp.Brokers)
 		if ad, aerr := s.Brokers.Get(resp.Broker.ID); aerr == nil {
 			if pos, perr := ad.GetPositions(ctx); perr == nil {
 				resp.Positions = pos
@@ -2307,6 +2324,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 65*time.Second)
 	defer cancel()
 
+	seenSyms := make(map[string]bool, len(req.Symbols))
 	for _, rawSym := range req.Symbols {
 		sym := strings.TrimSpace(rawSym)
 		if sym == "" {
@@ -2324,6 +2342,11 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 				sym = fallback
 			}
 		}
+		symKey := strings.ToLower(sym)
+		if seenSyms[symKey] {
+			continue
+		}
+		seenSyms[symKey] = true
 
 		barsMap, srcMap := s.fetchSymbolTimeframes(ctx, sym, mkt, 2400)
 		best, _, err := strategy.OptimizeForSymbol(barsMap, srcMap, sym, s.lookupDisplayName(sym), mkt, req.RiskProfile, scripts)
@@ -2337,6 +2360,13 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		botRiskLevel := best.RiskLevel
 		if strings.EqualFold(req.RiskProfile, "aggressive") && botRiskLevel < 92 {
 			botRiskLevel = 92
+		}
+
+		// Replace any existing bot on the same (brokerId, symbol) so repeated launches never spawn competing duplicates
+		for _, existing := range s.Daemon.ListBots() {
+			if strings.EqualFold(existing.BrokerID, req.BrokerID) && strings.EqualFold(existing.Symbol, sym) {
+				_ = s.Daemon.DeleteBot(existing.ID)
+			}
 		}
 
 		bot, berr := s.Daemon.CreateBot(autopilot.CreateBotRequest{

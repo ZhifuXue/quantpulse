@@ -351,9 +351,11 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		lastPrice = bars[len(bars)-1].Close
 	}
 
-	// Mark paper positions to live market price
-	if bot.BrokerID == "paper" || bot.BrokerID == "tencent" || bot.BrokerID == "ths" {
+	// Mark paper or live-sync positions to live market price
+	if bot.BrokerID == "paper" {
 		d.brokers.Paper.MarkToMarket(map[string]float64{bot.Symbol: lastPrice})
+	} else {
+		d.brokers.MarkLiveSyncToMarket(bot.BrokerID, map[string]float64{bot.Symbol: lastPrice})
 	}
 
 	ad, err := d.brokers.Get(bot.BrokerID)
@@ -432,6 +434,13 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					d.persistBots()
 					if d.onEvent != nil {
 						d.onEvent("bots", d.ListBots())
+						if freshAcct, aerr := ad.GetAccount(ctx); aerr == nil {
+							d.onEvent("account", freshAcct)
+						}
+						if freshPos, perr := ad.GetPositions(ctx); perr == nil {
+							d.onEvent("positions", freshPos)
+						}
+						d.onEvent("orders", d.store.Snapshot().Orders)
 					}
 					return bot, nil
 				}
@@ -469,6 +478,13 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				d.persistBots()
 				if d.onEvent != nil {
 					d.onEvent("bots", d.ListBots())
+					if freshAcct, aerr := ad.GetAccount(ctx); aerr == nil {
+						d.onEvent("account", freshAcct)
+					}
+					if freshPos, perr := ad.GetPositions(ctx); perr == nil {
+						d.onEvent("positions", freshPos)
+					}
+					d.onEvent("orders", d.store.Snapshot().Orders)
 				}
 				return bot, nil
 			}
@@ -582,11 +598,18 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		}
 		if deltaVal > budget*0.03 {
 			qty := deltaVal / lastPrice
-			if bot.Market == types.MarketCNStock {
+			switch bot.Market {
+			case types.MarketCNStock:
 				qty = math.Floor(qty/100.0) * 100.0
-			} else if bot.Market == types.MarketUSStock {
+			case types.MarketHKStock:
+				if qty >= 100 {
+					qty = math.Floor(qty/100.0) * 100.0
+				} else {
+					qty = math.Floor(qty)
+				}
+			case types.MarketUSStock:
 				qty = math.Floor(qty)
-			} else {
+			default:
 				qty = math.Round(qty*10000) / 10000
 			}
 			if qty > 0 {
@@ -639,8 +662,17 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				keepQty := (budget * sig.TargetWeight) / lastPrice
 				if keepQty < curQty {
 					sellQty = curQty - keepQty
-					if bot.Market == types.MarketCNStock {
+					switch bot.Market {
+					case types.MarketCNStock:
 						sellQty = math.Floor(sellQty/100.0) * 100.0
+					case types.MarketHKStock:
+						if sellQty >= 100 {
+							sellQty = math.Floor(sellQty/100.0) * 100.0
+						} else {
+							sellQty = math.Floor(sellQty)
+						}
+					case types.MarketUSStock:
+						sellQty = math.Floor(sellQty)
 					}
 				} else {
 					sellQty = 0
@@ -648,6 +680,9 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			}
 			if bot.Market == types.MarketCNStock && sellQty > availQty {
 				sellQty = math.Floor(availQty/100.0) * 100.0
+			}
+			if sellQty <= 1e-8 && bot.Market == types.MarketCNStock && curQty >= 100 && availQty < 100 {
+				sig.Reason = "触发卖出信号，受 A 股 T+1 规则限制（今日买入明日可卖），明日开盘自动执行"
 			}
 			if sellQty > 1e-8 {
 				_, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{

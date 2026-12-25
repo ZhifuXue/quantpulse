@@ -1422,6 +1422,11 @@ func parseWin32HoldingsTSV(brokerID, tsv string) []types.Position {
 		if mv <= 0 && price > 0 {
 			mv = qty * price
 		}
+		unreal := (price - cost) * qty
+		unrealPct := 0.0
+		if cost > 0 && price > 0 {
+			unrealPct = ((price - cost) / cost) * 100.0
+		}
 		out = append(out, types.Position{
 			BrokerID:      brokerID,
 			Symbol:        sym,
@@ -1431,7 +1436,8 @@ func parseWin32HoldingsTSV(brokerID, tsv string) []types.Position {
 			AvgCost:       cost,
 			CurrentPrice:  price,
 			MarketValue:   mv,
-			UnrealizedPnL: (price - cost) * qty,
+			UnrealizedPnL: unreal,
+			UnrealizedPct: unrealPct,
 		})
 	}
 	return out

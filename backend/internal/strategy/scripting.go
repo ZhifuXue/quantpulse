@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -27,40 +28,111 @@ type pooledJSVM struct {
 	last   types.Bar
 }
 
-// ValidateAndCompileJS checks a user-written JavaScript strategy for syntax errors and verifies
-// that an `onBar(ctx)` entrypoint function exists and runs safely within timeout.
-func ValidateAndCompileJS(code string) error {
+func compileJSOnly(code string) (*goja.Program, error) {
 	if strings.TrimSpace(code) == "" {
-		return errors.New("策略脚本不能为空")
+		return nil, errors.New("策略脚本不能为空")
 	}
 	vm := goja.New()
+	var timedOut atomic.Bool
 	timer := time.AfterFunc(250*time.Millisecond, func() {
+		timedOut.Store(true)
 		vm.Interrupt("script compile timeout (>250ms)")
 	})
-	defer timer.Stop()
-
-	if _, err := vm.RunString(code); err != nil {
-		return fmt.Errorf("JS 语法错误: %w", err)
+	_, err := vm.RunString(code)
+	timer.Stop()
+	if err != nil {
+		if timedOut.Load() {
+			return nil, errors.New("JS 脚本顶层存在死循环或编译超时（>250ms），已自动拦截")
+		}
+		return nil, fmt.Errorf("JS 语法错误: %w", err)
 	}
 	fn, ok := goja.AssertFunction(vm.Get("onBar"))
 	if !ok || fn == nil {
-		return errors.New("脚本必须导出 function onBar(ctx) { return { action, weight, reason }; }")
+		return nil, errors.New("脚本必须导出 function onBar(ctx) { return { action, weight, reason }; }")
+	}
+	prog, err := goja.Compile("user_strategy.js", code, false)
+	if err != nil {
+		return nil, fmt.Errorf("JS 编译错误: %w", err)
+	}
+	return prog, nil
+}
+
+func smokeBarsForValidation() []types.Bar {
+	bars := make([]types.Bar, 64)
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range bars {
+		px := 100.0 + float64(i)*0.25 + math.Sin(float64(i)/4.0)*2.0
+		bars[i] = types.Bar{
+			Timestamp: base.AddDate(0, 0, i).Unix(),
+			TimeStr:   base.AddDate(0, 0, i).Format("2006-01-02"),
+			Open:      px - 0.5,
+			High:      px + 1.2,
+			Low:       px - 1.2,
+			Close:     px,
+			Volume:    100000 + float64(i%7)*15000,
+		}
+	}
+	return bars
+}
+
+// ValidateAndCompileJS checks a user-written JavaScript strategy for syntax errors,
+// verifies that an `onBar(ctx)` entrypoint function exists, and runs a 1-bar sandbox smoke check
+// to catch infinite loops or runtime exceptions inside `onBar(ctx)` immediately.
+func ValidateAndCompileJS(code string) error {
+	prog, err := compileJSOnly(code)
+	if err != nil {
+		return err
+	}
+	evalStrict := buildJSEvaluatorStrict(prog, code)
+	if _, rerr := evalStrict(smokeBarsForValidation(), 70, 0); rerr != nil {
+		return rerr
 	}
 	return nil
 }
 
-// BuildJSEvaluator compiles a user JS strategy into a safe, sandboxed Evaluator with hard per-bar timeout,
-// pooled VM reuse (race-free; interrupted/errored VMs are discarded), and native Go TA helpers (`ctx.ta.*`).
-func BuildJSEvaluator(code string) (Evaluator, error) {
-	if err := ValidateAndCompileJS(code); err != nil {
-		return nil, err
+func safeLast(v []float64, fallback float64) float64 {
+	if len(v) == 0 {
+		return fallback
 	}
-	prog, err := goja.Compile("user_strategy.js", code, false)
+	out := v[len(v)-1]
+	if math.IsNaN(out) || math.IsInf(out, 0) {
+		return fallback
+	}
+	return out
+}
+
+func clampPeriod(p int) int {
+	if p < 1 {
+		return 1
+	}
+	if p > 500 {
+		return 500
+	}
+	return p
+}
+
+// BuildJSEvaluator compiles a user JS strategy into a safe, sandboxed Evaluator with hard per-bar timeout,
+// consecutive-timeout circuit breaker, pooled VM reuse (race-free; interrupted/errored VMs are discarded),
+// and native Go TA helpers (`ctx.ta.*`).
+func BuildJSEvaluator(code string) (Evaluator, error) {
+	prog, err := compileJSOnly(code)
 	if err != nil {
 		return nil, err
 	}
+	evalStrict := buildJSEvaluatorStrict(prog, code)
+	return func(bars []types.Bar, riskLevel int, currentPosWeight float64) types.Signal {
+		sig, rerr := evalStrict(bars, riskLevel, currentPosWeight)
+		if rerr != nil {
+			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: rerr.Error()}
+		}
+		return sig
+	}, nil
+}
+
+func buildJSEvaluatorStrict(prog *goja.Program, code string) func([]types.Bar, int, float64) (types.Signal, error) {
 	needsBars := strings.Contains(code, ".bars") || strings.Contains(code, `["bars"]`) || strings.Contains(code, `['bars']`)
 	needsCloses := strings.Contains(code, ".closes") || strings.Contains(code, `["closes"]`) || strings.Contains(code, `['closes']`)
+	var timeoutStreak atomic.Int32
 
 	pool := &sync.Pool{
 		New: func() any {
@@ -79,15 +151,25 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 			}
 			taObj := vm.NewObject()
 			_ = taObj.Set("sma", func(period int) float64 {
-				v := indicators.SMA(p.closes, period)
-				return v[len(v)-1]
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return safeLast(indicators.SMA(p.closes, clampPeriod(period)), p.last.Close)
 			})
 			_ = taObj.Set("ema", func(period int) float64 {
-				v := indicators.EMA(p.closes, period)
-				return v[len(v)-1]
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return safeLast(indicators.EMA(p.closes, clampPeriod(period)), p.last.Close)
 			})
 			_ = taObj.Set("emaAt", func(period, lag int) float64 {
-				v := indicators.EMA(p.closes, period)
+				if len(p.closes) == 0 {
+					return 0
+				}
+				v := indicators.EMA(p.closes, clampPeriod(period))
+				if len(v) == 0 {
+					return p.last.Close
+				}
 				if lag < 0 {
 					lag = 0
 				}
@@ -98,50 +180,98 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 				return v[idx]
 			})
 			_ = taObj.Set("rsi", func(period int) float64 {
-				v := indicators.RSI(p.closes, period)
-				return v[len(v)-1]
+				if len(p.closes) == 0 {
+					return 50
+				}
+				return safeLast(indicators.RSI(p.closes, clampPeriod(period)), 50)
 			})
 			_ = taObj.Set("atr", func(period int) float64 {
-				v := indicators.ATR(p.window, period)
-				return v[len(v)-1]
+				if len(p.window) == 0 {
+					return 0
+				}
+				return safeLast(indicators.ATR(p.window, clampPeriod(period)), 0)
 			})
 			_ = taObj.Set("vwap", func(period int) float64 {
-				v := indicators.RollingVWAP(p.window, period)
-				return v[len(v)-1]
+				if len(p.window) == 0 {
+					return 0
+				}
+				return safeLast(indicators.RollingVWAP(p.window, clampPeriod(period)), p.last.Close)
 			})
 			_ = taObj.Set("zscore", func(period int) float64 {
-				return indicators.ZScore(p.closes, period)
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return indicators.ZScore(p.closes, clampPeriod(period))
 			})
 			_ = taObj.Set("hurst", func(period int) float64 {
-				return indicators.HurstExponent(p.closes, period)
+				if len(p.closes) == 0 {
+					return 0.5
+				}
+				return indicators.HurstExponent(p.closes, clampPeriod(period))
 			})
 			_ = taObj.Set("er", func(period int) float64 {
-				return indicators.KaufmanER(p.closes, period)
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return indicators.KaufmanER(p.closes, clampPeriod(period))
 			})
 			_ = taObj.Set("adx", func(period int) float64 {
-				v, _, _ := indicators.ADX(p.window, period)
-				return v[len(v)-1]
+				if len(p.window) == 0 {
+					return 0
+				}
+				v, _, _ := indicators.ADX(p.window, clampPeriod(period))
+				return safeLast(v, 0)
 			})
 			_ = taObj.Set("supertrend", func(period int, mult float64) map[string]any {
-				line, dir := indicators.SuperTrend(p.window, period, mult)
-				return map[string]any{"line": line[len(line)-1], "dir": dir[len(dir)-1]}
+				if len(p.window) == 0 {
+					return map[string]any{"line": 0.0, "dir": 1}
+				}
+				if mult <= 0 {
+					mult = 2.0
+				}
+				line, dir := indicators.SuperTrend(p.window, clampPeriod(period), mult)
+				dirVal := 1
+				if len(dir) > 0 {
+					dirVal = dir[len(dir)-1]
+				}
+				return map[string]any{"line": safeLast(line, p.last.Close), "dir": dirVal}
 			})
 			_ = taObj.Set("bollinger", func(period int, mult float64) map[string]any {
-				u, m, l, bw := indicators.BollingerBands(p.closes, period, mult)
-				idx := len(u) - 1
-				return map[string]any{"upper": u[idx], "mid": m[idx], "lower": l[idx], "bandwidth": bw[idx]}
+				if len(p.closes) == 0 {
+					return map[string]any{"upper": 0.0, "mid": 0.0, "lower": 0.0, "bandwidth": 0.0}
+				}
+				if mult <= 0 {
+					mult = 2.0
+				}
+				u, m, l, bw := indicators.BollingerBands(p.closes, clampPeriod(period), mult)
+				return map[string]any{
+					"upper":     safeLast(u, p.last.Close),
+					"mid":       safeLast(m, p.last.Close),
+					"lower":     safeLast(l, p.last.Close),
+					"bandwidth": safeLast(bw, 0),
+				}
 			})
 			_ = taObj.Set("kalman", func() map[string]any {
+				if len(p.closes) == 0 {
+					return map[string]any{"estimate": 0.0, "zscore": 0.0}
+				}
 				est, z := indicators.KalmanFilter(p.closes, 0.012, 0.16)
-				idx := len(est) - 1
-				return map[string]any{"estimate": est[idx], "zscore": z[idx]}
+				return map[string]any{"estimate": safeLast(est, p.last.Close), "zscore": safeLast(z, 0)}
 			})
 			_ = taObj.Set("hma", func(period int) float64 {
-				v := indicators.HMA(p.closes, period)
-				return v[len(v)-1]
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return safeLast(indicators.HMA(p.closes, clampPeriod(period)), p.last.Close)
 			})
 			_ = taObj.Set("hmaAt", func(period, lag int) float64 {
-				v := indicators.HMA(p.closes, period)
+				if len(p.closes) == 0 {
+					return 0
+				}
+				v := indicators.HMA(p.closes, clampPeriod(period))
+				if len(v) == 0 {
+					return p.last.Close
+				}
 				if lag < 0 {
 					lag = 0
 				}
@@ -155,6 +285,7 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 				if len(p.window) < 2 {
 					return p.last.High
 				}
+				period = clampPeriod(period)
 				end := len(p.window) - 1
 				start := end - period
 				if start < 0 {
@@ -172,6 +303,7 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 				if len(p.window) < 2 {
 					return p.last.Low
 				}
+				period = clampPeriod(period)
 				end := len(p.window) - 1
 				start := end - period
 				if start < 0 {
@@ -186,6 +318,10 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 				return mn
 			})
 			_ = taObj.Set("peakHigh", func(period int) float64 {
+				if len(p.window) == 0 {
+					return 0
+				}
+				period = clampPeriod(period)
 				start := len(p.window) - period
 				if start < 0 {
 					start = 0
@@ -199,6 +335,10 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 				return mx
 			})
 			_ = taObj.Set("troughLow", func(period int) float64 {
+				if len(p.window) == 0 {
+					return 0
+				}
+				period = clampPeriod(period)
 				start := len(p.window) - period
 				if start < 0 {
 					start = 0
@@ -212,31 +352,53 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 				return mn
 			})
 			_ = taObj.Set("entropy", func(period int) float64 {
-				return indicators.ShannonEntropy(p.closes, period)
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return indicators.ShannonEntropy(p.closes, clampPeriod(period))
 			})
 			_ = taObj.Set("fractalDim", func(period int) float64 {
-				return indicators.SevcikFractalDim(p.closes, period)
+				if len(p.closes) == 0 {
+					return 1.5
+				}
+				return indicators.SevcikFractalDim(p.closes, clampPeriod(period))
 			})
 			_ = taObj.Set("whaleFlow", func(period int) float64 {
-				return indicators.StealthWhaleFlow(p.window, period)
+				if len(p.window) == 0 {
+					return 0
+				}
+				return indicators.StealthWhaleFlow(p.window, clampPeriod(period))
 			})
 			_ = taObj.Set("skew", func(period int) float64 {
-				return indicators.SemivarianceSkew(p.closes, period)
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return indicators.SemivarianceSkew(p.closes, clampPeriod(period))
 			})
 			_ = taObj.Set("downsideVol", func(period int) float64 {
-				return indicators.DownsideVol(p.closes, period, 252)
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return indicators.DownsideVol(p.closes, clampPeriod(period), 252)
 			})
 			_ = taObj.Set("upsideVol", func(period int) float64 {
-				return indicators.UpsideVol(p.closes, period, 252)
+				if len(p.closes) == 0 {
+					return 0
+				}
+				return indicators.UpsideVol(p.closes, clampPeriod(period), 252)
 			})
 			_ = taObj.Set("ofi", func(period int) float64 {
-				return indicators.OrderFlowPressure(p.window, period)
+				if len(p.window) == 0 {
+					return 0
+				}
+				return indicators.OrderFlowPressure(p.window, clampPeriod(period))
 			})
 			_ = taObj.Set("pocketPivot", func(period int) bool {
 				n := len(p.window)
 				if n < 3 {
 					return false
 				}
+				period = clampPeriod(period)
 				cur := p.last
 				rng := math.Max(cur.High-cur.Low, 1e-9)
 				clv := (cur.Close - cur.Low) / rng
@@ -257,14 +419,24 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 		},
 	}
 
-	return func(bars []types.Bar, riskLevel int, currentPosWeight float64) types.Signal {
+	return func(bars []types.Bar, riskLevel int, currentPosWeight float64) (sig types.Signal, retErr error) {
 		if len(bars) == 0 {
-			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "无可用K线"}
+			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "无可用K线"}, nil
 		}
+		if timeoutStreak.Load() >= 2 {
+			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "脚本连续超时已自动熔断（请检查是否存在死循环）"}, errors.New("脚本连续超时已自动熔断（请检查是否存在死循环）")
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				retErr = fmt.Errorf("脚本执行触发安全拦截: %v", r)
+				sig = types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: retErr.Error()}
+			}
+		}()
+
 		raw := pool.Get()
 		p, ok := raw.(*pooledJSVM)
 		if !ok || p == nil {
-			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "JS 沙箱初始化失败"}
+			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "JS 沙箱初始化失败"}, errors.New("JS 沙箱初始化失败")
 		}
 
 		// Limit exposed bar slice to last 220 bars so macro EMA120/140 filters warm up completely
@@ -299,7 +471,9 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 		_ = p.ctxObj.Set("riskLevel", riskLevel)
 		_ = p.ctxObj.Set("positionWeight", currentPosWeight)
 
+		var timedOut atomic.Bool
 		timer := time.AfterFunc(120*time.Millisecond, func() {
+			timedOut.Store(true)
 			p.vm.Interrupt("onBar execution exceeded 120ms safety budget")
 		})
 		resVal, err := p.fn(goja.Undefined(), p.ctxObj)
@@ -307,14 +481,14 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 
 		// Return VM to pool ONLY when execution succeeded cleanly and timer stopped before firing.
 		if err != nil || !stopped {
-			reason := "脚本运行超时或被熔断"
-			if err != nil {
-				reason = "脚本异常: " + err.Error()
+			if timedOut.Load() || !stopped {
+				timeoutStreak.Add(1)
+				return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "脚本运行超时（>120ms）已被安全熔断"}, errors.New("JS 脚本运行超时（>120ms，可能存在死循环），已被安全熔断")
 			}
-			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: reason}
+			return types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "脚本异常: " + err.Error()}, fmt.Errorf("JS 脚本运行异常: %w", err)
 		}
+		timeoutStreak.Store(0)
 
-		var sig types.Signal
 		if resVal == nil || goja.IsUndefined(resVal) || goja.IsNull(resVal) {
 			sig = types.Signal{Action: "HOLD", TargetWeight: currentPosWeight, Reason: "HOLD"}
 		} else {
@@ -324,7 +498,7 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 				action = "HOLD"
 			}
 			weight := getFloat(obj, "weight", 0.5)
-			if weight < 0 {
+			if math.IsNaN(weight) || math.IsInf(weight, 0) || weight < 0 {
 				weight = 0
 			}
 			if weight > 0.95 {
@@ -343,8 +517,8 @@ func BuildJSEvaluator(code string) (Evaluator, error) {
 		p.window = nil
 		p.closes = nil
 		pool.Put(p)
-		return sig
-	}, nil
+		return sig, nil
+	}
 }
 
 func getStr(o *goja.Object, key, def string) string {

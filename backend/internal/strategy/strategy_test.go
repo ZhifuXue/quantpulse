@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"testing"
+	"time"
 
 	"quantpulse/internal/market"
 	"quantpulse/internal/types"
@@ -630,4 +631,66 @@ func TestPerSymbolApexFusionAll23SpecsAndJSCodegen(t *testing.T) {
 	}
 	t.Logf("All 28 flagship + 4 dynamic symbols passed native & JS fusion codegen verification (32/32)!")
 }
+
+func TestJSSandboxInfiniteLoopAndTAEdgeCases(t *testing.T) {
+	// 1. Top-level infinite loop rejected rapidly
+	t0 := time.Now()
+	if err := ValidateAndCompileJS("while(true){} function onBar(ctx){ return {action:'HOLD'}; }"); err == nil {
+		t.Fatal("expected top-level infinite loop to fail validation")
+	}
+	if d := time.Since(t0); d > 1500*time.Millisecond {
+		t.Fatalf("top-level infinite loop took too long to interrupt: %v", d)
+	}
+
+	// 2. onBar-inside infinite loop rejected rapidly during ValidateAndCompileJS
+	t1 := time.Now()
+	if err := ValidateAndCompileJS("function onBar(ctx){ while(true){} }"); err == nil {
+		t.Fatal("expected onBar infinite loop to fail validation")
+	}
+	if d := time.Since(t1); d > 1500*time.Millisecond {
+		t.Fatalf("onBar infinite loop took too long to interrupt: %v", d)
+	}
+
+	// 3. Delayed infinite loop inside 260-bar backtest trips consecutive-timeout circuit breaker (< 1.5s, NOT 31s!)
+	ev, err := BuildJSEvaluator("function onBar(ctx){ if (ctx.barCount > 35) { while(true){} } return {action:'HOLD',weight:0}; }")
+	if err != nil {
+		t.Fatalf("BuildJSEvaluator failed on conditional loop: %v", err)
+	}
+	t2 := time.Now()
+	bars := makeTrendingBullBars(260)
+	_, btErr := RunBacktest(bars, BacktestRequest{
+		Symbol: "sh600519", Market: types.MarketCNStock, Interval: "1d",
+		StrategyID: "custom:loop_test", RiskLevel: 50, InitialCapital: 1000000,
+	}, ev, "loop_test", "test")
+	if btErr != nil {
+		t.Fatalf("backtest should finish cleanly after circuit breaker trips, got: %v", btErr)
+	}
+	if d := time.Since(t2); d > 2*time.Second {
+		t.Fatalf("backtest circuit breaker failed to short-circuit 260-bar timeout storm: took %v", d)
+	}
+
+	// 4. Zero / negative periods on every ctx.ta.* helper never panic
+	edgeCode := `function onBar(ctx) {
+		ctx.ta.sma(0); ctx.ta.ema(-3); ctx.ta.emaAt(0, -1); ctx.ta.rsi(0);
+		ctx.ta.atr(0); ctx.ta.vwap(-1); ctx.ta.zscore(0); ctx.ta.hurst(0);
+		ctx.ta.er(0); ctx.ta.adx(0); ctx.ta.supertrend(0, 0); ctx.ta.bollinger(0, 0);
+		ctx.ta.kalman(); ctx.ta.hma(0); ctx.ta.hmaAt(0, -2);
+		ctx.ta.highest(0); ctx.ta.lowest(0); ctx.ta.peakHigh(0); ctx.ta.troughLow(-5);
+		ctx.ta.entropy(0); ctx.ta.fractalDim(0); ctx.ta.whaleFlow(0); ctx.ta.skew(0);
+		ctx.ta.downsideVol(0); ctx.ta.upsideVol(0); ctx.ta.ofi(0); ctx.ta.pocketPivot(0);
+		return { action: 'HOLD', weight: 0, reason: 'edge_ok' };
+	}`
+	if err := ValidateAndCompileJS(edgeCode); err != nil {
+		t.Fatalf("edge TA period test failed validation: %v", err)
+	}
+	edgeEv, err := BuildJSEvaluator(edgeCode)
+	if err != nil {
+		t.Fatalf("edge TA BuildJSEvaluator failed: %v", err)
+	}
+	sig := edgeEv(bars[:10], 50, 0)
+	if sig.Action != "HOLD" || sig.Reason != "edge_ok" {
+		t.Fatalf("unexpected signal from edge TA test: %+v", sig)
+	}
+}
+
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import {
   formatBotSignal,
@@ -227,6 +227,7 @@ export const CommandCenter: React.FC<Props> = ({
   const [newsName, setNewsName] = useState<string>('');
   const [newsItems, setNewsItems] = useState<NewsItem[]>([]);
   const [newsLoading, setNewsLoading] = useState(false);
+  const newsReqIdRef = useRef<number>(0);
   const [hideAmounts, setHideAmounts] = useState<boolean>(() => {
     try {
       return localStorage.getItem(PRIVACY_KEY) === '1';
@@ -294,9 +295,19 @@ export const CommandCenter: React.FC<Props> = ({
     [bots]
   );
 
-  const liveTotalMV = enrichedPositions.reduce((sum, p) => sum + p.liveMarketValue, 0);
-  const liveTotalUnreal = enrichedPositions.reduce((sum, p) => sum + p.livePnl, 0);
-  const displayEquity = account.cash + liveTotalMV;
+  const hasLeveragedCFD = enrichedPositions.some((p) => p.market === 'FOREX');
+  const computedLiveMV = enrichedPositions.reduce((sum, p) => sum + p.liveMarketValue, 0);
+  const liveTotalMV = enrichedPositions.length > 0 ? computedLiveMV : account.marketValue || 0;
+  const liveTotalUnreal =
+    enrichedPositions.length > 0
+      ? enrichedPositions.reduce((sum, p) => sum + p.livePnl, 0)
+      : account.unrealizedPnl || 0;
+  const displayEquity =
+    hasLeveragedCFD || (enrichedPositions.length === 0 && account.equity > 0)
+      ? account.equity > 0
+        ? account.equity
+        : account.cash + liveTotalUnreal
+      : account.cash + liveTotalMV;
   const totalPnl = liveTotalUnreal + (account.realizedPnl || 0);
   const baseCost =
     account.cash + enrichedPositions.reduce((sum, p) => sum + p.quantity * (p.avgCost || p.livePrice), 0);
@@ -307,7 +318,7 @@ export const CommandCenter: React.FC<Props> = ({
   const todayBase = displayEquity - todayPnl;
   const todayPnlPct = hasLiveDay ? (todayBase > 0 ? (todayPnl / todayBase) * 100 : 0) : account.todayPnlPct || 0;
 
-  const positionRatio = displayEquity > 0 ? (liveTotalMV / displayEquity) * 100 : 0;
+  const positionRatio = displayEquity > 0 ? Math.min(100, (liveTotalMV / displayEquity) * 100) : 0;
   const runningBots = bots.filter((b) => b.status === 'running').length;
 
   const byValue = [...enrichedPositions].sort((a, b) => b.liveMarketValue - a.liveMarketValue);
@@ -392,19 +403,26 @@ export const CommandCenter: React.FC<Props> = ({
 
   const openHoldingNews = async (sym: string, displayName: string) => {
     if (newsSymbol === sym) {
+      newsReqIdRef.current += 1;
       setNewsSymbol('');
+      setNewsLoading(false);
       return;
     }
+    const reqId = ++newsReqIdRef.current;
     setNewsSymbol(sym);
     setNewsName(displayName);
     setNewsLoading(true);
     try {
       const res = await api.getStockNews(sym, 8, displayName);
+      if (newsReqIdRef.current !== reqId) return;
       setNewsItems(res.items || []);
     } catch {
+      if (newsReqIdRef.current !== reqId) return;
       setNewsItems([]);
     } finally {
-      setNewsLoading(false);
+      if (newsReqIdRef.current === reqId) {
+        setNewsLoading(false);
+      }
     }
   };
 

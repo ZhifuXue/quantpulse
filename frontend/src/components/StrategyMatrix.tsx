@@ -384,7 +384,7 @@ export const StrategyMatrix: React.FC<Props> = ({
                                 ))}
                               </div>
                             )}
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, marginBottom: 10 }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, marginBottom: 10 }}>
                               {stress.map((sr) => (
                                 <div key={sr.regimeId} style={{ padding: '7px 9px', borderRadius: 8, border: `1px solid ${sr.survived ? 'var(--border-hairline)' : 'var(--danger)'}`, background: 'var(--bg-surface)' }}>
                                   <div style={{ fontSize: 11, fontWeight: 650, display: 'flex', justifyContent: 'space-between' }}>
@@ -399,7 +399,7 @@ export const StrategyMatrix: React.FC<Props> = ({
                                 </div>
                               ))}
                             </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 6 }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 6 }}>
                               {r.batches.map((bm) => (
                                 <div key={bm.batchIndex} style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border-hairline)', background: 'var(--bg-surface)', fontSize: 11 }}>
                                   <div style={{ color: 'var(--text-muted)' }}>{bm.label}</div>
@@ -438,6 +438,7 @@ export const StrategyMatrix: React.FC<Props> = ({
               <option value="paper">高仿真托管模拟盘</option>
               <option value="tencent">腾讯自选股 (免翻墙)</option>
               <option value="ths">同花顺 / QMT</option>
+              <option value="alpaca">美股 Alpaca</option>
               <option value="mt5">MetaTrader 5</option>
               <option value="mt4">MetaTrader 4</option>
               <option value="binance">币安 Binance</option>

@@ -105,6 +105,12 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const promptedBuildRef = useRef<string>('');
   const paperSnapshotRef = useRef<{ account: AccountSnapshot; positions: Position[] } | null>(null);
+  const activeBrokerRef = useRef<string>('paper');
+  const lastWsAccountBrokerRef = useRef<string>('paper');
+
+  useEffect(() => {
+    activeBrokerRef.current = activeBrokerId;
+  }, [activeBrokerId]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -200,33 +206,34 @@ export default function App() {
   useEffect(() => {
     const stop = connectLiveSocket((topic, payload) => {
       setWsLive(true);
+      const curActiveBroker = activeBrokerRef.current;
       if (topic === 'quotes' && Array.isArray(payload)) {
         setQuotes(payload as Quote[]);
       } else if (topic === 'account' && payload) {
         const incoming = payload as AccountSnapshot;
+        if (incoming.brokerId) {
+          lastWsAccountBrokerRef.current = incoming.brokerId;
+        }
         if (incoming.brokerId === 'paper' && paperSnapshotRef.current) {
           paperSnapshotRef.current = { ...paperSnapshotRef.current, account: incoming };
         }
         setData((prev) => {
           if (!prev) return prev;
-          if (incoming.brokerId && incoming.brokerId !== activeBrokerId && prev.account.brokerId === activeBrokerId) {
+          if (incoming.brokerId && incoming.brokerId !== curActiveBroker && prev.account.brokerId === curActiveBroker) {
             return prev;
           }
           return { ...prev, account: incoming };
         });
       } else if (topic === 'positions' && Array.isArray(payload)) {
         const incomingPos = payload as Position[];
-        const posBroker = incomingPos[0]?.brokerId;
+        const posBroker = incomingPos[0]?.brokerId || lastWsAccountBrokerRef.current;
         if (posBroker === 'paper' && paperSnapshotRef.current) {
           paperSnapshotRef.current = { ...paperSnapshotRef.current, positions: incomingPos };
         }
         setData((prev) => {
           if (!prev) return prev;
-          if (posBroker && posBroker !== activeBrokerId) {
+          if (posBroker && posBroker !== curActiveBroker) {
             return prev;
-          }
-          if (!posBroker && activeBrokerId === 'paper' && paperSnapshotRef.current) {
-            paperSnapshotRef.current = { ...paperSnapshotRef.current, positions: incomingPos };
           }
           return { ...prev, positions: incomingPos };
         });
@@ -247,14 +254,16 @@ export default function App() {
         setData((prev) => {
           if (!prev) return prev;
           if (lw?.phase === 'connected' && lw.account) {
-            setActiveBrokerId(lw.brokerId || 'ths');
+            const nextBid = lw.brokerId || 'ths';
+            activeBrokerRef.current = nextBid;
+            setActiveBrokerId(nextBid);
             notify(lw.message || '已自动接管券商实盘接口！');
             return {
               ...prev,
               loginWatch: lw,
               account: lw.account,
-              positions: lw.positions ?? prev.positions,
-              preferences: { ...prev.preferences, defaultBroker: lw.brokerId || 'ths' },
+              positions: lw.positions ?? [],
+              preferences: { ...prev.preferences, defaultBroker: nextBid },
             };
           }
           return { ...prev, loginWatch: lw };
@@ -262,7 +271,7 @@ export default function App() {
       }
     });
     return stop;
-  }, [activeBrokerId, maybeAutoPopupUpdate, notify]);
+  }, [maybeAutoPopupUpdate, notify]);
 
   const handleSwitchAccount = async (brokerId: string) => {
     // 0ms instant switch from cached snapshot first, then refresh live in background
@@ -355,10 +364,14 @@ export default function App() {
 
   const handleToggleKillSwitch = async () => {
     if (!data) return;
-    const next = !data.risk.killSwitchActive;
-    const res = await api.setKillSwitch(next);
-    setData({ ...data, risk: res.risk, bots: res.bots });
-    notify(next ? '已全部暂停！所有自动策略均已停止下单' : '已解除暂停保护，可以正常交易');
+    try {
+      const next = !data.risk.killSwitchActive;
+      const res = await api.setKillSwitch(next);
+      setData((prev) => (prev ? { ...prev, risk: res.risk, bots: res.bots } : prev));
+      notify(next ? '已全部暂停！所有自动策略均已停止下单' : '已解除暂停保护，可以正常交易');
+    } catch (e: unknown) {
+      notify(`操作失败：${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   const handleDeployBot = async (payload: Record<string, unknown>) => {
@@ -500,6 +513,7 @@ export default function App() {
                     top: 38,
                     right: 0,
                     width: 230,
+                    maxWidth: 'calc(100vw - 24px)',
                     padding: 12,
                     zIndex: 60,
                     boxShadow: '0 12px 32px rgba(15, 23, 42, 0.16)',
@@ -579,23 +593,35 @@ export default function App() {
                 setTab('terminal');
               }}
               onBotAction={async (id, action) => {
-                const res = await api.botAction(id, action);
-                setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
-                if (action === 'run_once') {
-                  notify(`已刷新策略状态：${formatBotSignal(res.bot.lastSignal)}`);
-                } else {
-                  notify(action === 'pause' ? '已暂停该条量化策略' : '已继续运行该条量化策略');
+                try {
+                  const res = await api.botAction(id, action);
+                  setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
+                  if (action === 'run_once') {
+                    notify(`已刷新策略状态：${formatBotSignal(res.bot.lastSignal)}`);
+                  } else {
+                    notify(action === 'pause' ? '已暂停该条量化策略' : '已继续运行该条量化策略');
+                  }
+                } catch (e: unknown) {
+                  notify(`操作失败：${e instanceof Error ? e.message : String(e)}`);
                 }
               }}
               onDeleteBot={async (id) => {
-                const res = await api.deleteBot(id);
-                setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
-                notify('已结束并移除该条量化策略');
+                try {
+                  const res = await api.deleteBot(id);
+                  setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
+                  notify('已结束并移除该条量化策略');
+                } catch (e: unknown) {
+                  notify(`移除失败：${e instanceof Error ? e.message : String(e)}`);
+                }
               }}
               onStopAllBots={async (deleteAll = false) => {
-                const res = await api.stopAllBots(deleteAll);
-                setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
-                notify(deleteAll ? '已结束并清空全部量化策略' : '已暂停全部量化策略（仍可随时手动买卖）');
+                try {
+                  const res = await api.stopAllBots(deleteAll);
+                  setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
+                  notify(deleteAll ? '已结束并清空全部量化策略' : '已暂停全部量化策略（仍可随时手动买卖）');
+                } catch (e: unknown) {
+                  notify(`操作失败：${e instanceof Error ? e.message : String(e)}`);
+                }
               }}
               onClosePosition={async (payload) => {
                 try {
@@ -657,15 +683,26 @@ export default function App() {
               activeBrokerId={activeBrokerId}
               killSwitchActive={data.risk.killSwitchActive}
               onLaunched={(bots, risk, account, msg, positions, orders) => {
+                const targetBid = account?.brokerId || activeBrokerRef.current;
+                if (targetBid && targetBid !== activeBrokerRef.current) {
+                  activeBrokerRef.current = targetBid;
+                  setActiveBrokerId(targetBid);
+                }
+                if (targetBid === 'paper' && account && positions) {
+                  paperSnapshotRef.current = { account, positions };
+                }
                 setData((prev) =>
                   prev
                     ? {
                         ...prev,
                         bots,
                         risk,
-                        account,
+                        account: account || prev.account,
                         positions: positions ?? prev.positions,
                         orders: orders ?? prev.orders,
+                        preferences: targetBid
+                          ? { ...prev.preferences, defaultBroker: targetBid }
+                          : prev.preferences,
                       }
                     : prev
                 );
@@ -704,17 +741,28 @@ export default function App() {
               }}
               onWatchlistChanged={(watchlist) => setData({ ...data, watchlist })}
               onOrderSuccess={async (acct, positions) => {
-                const pf = await api.getPortfolio(activeBrokerId);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        account: acct || pf.account,
-                        positions: positions || pf.positions,
-                        orders: pf.orders,
-                      }
-                    : prev
-                );
+                try {
+                  const curBid = activeBrokerRef.current;
+                  const pf = await api.getPortfolio(curBid);
+                  if (acct?.brokerId === 'paper' && positions) {
+                    paperSnapshotRef.current = { account: acct, positions };
+                  } else if (curBid === 'paper' && pf.account && pf.positions) {
+                    paperSnapshotRef.current = { account: pf.account, positions: pf.positions };
+                  }
+                  const sameBroker = !acct?.brokerId || acct.brokerId === curBid;
+                  setData((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          account: sameBroker ? acct || pf.account : pf.account,
+                          positions: sameBroker ? positions || pf.positions : pf.positions,
+                          orders: pf.orders,
+                        }
+                      : prev
+                  );
+                } catch (e: unknown) {
+                  notify(`刷新持仓提示：${e instanceof Error ? e.message : String(e)}`);
+                }
               }}
               onNotify={notify}
             />
@@ -762,13 +810,14 @@ export default function App() {
               onAccountConnected={(account, positions, watchlist) => {
                 const bid = account.brokerId || 'ths';
                 const nextPos = positions ?? [];
+                activeBrokerRef.current = bid;
                 setActiveBrokerId(bid);
                 setData((prev) =>
                   prev
                     ? {
                         ...prev,
                         account,
-                        positions: positions ?? prev.positions,
+                        positions: nextPos,
                         watchlist: watchlist ?? prev.watchlist,
                         liveSyncPortfolios:
                           bid !== 'paper'
@@ -799,10 +848,26 @@ export default function App() {
               onUpdaterChanged={(updater) => setData({ ...data, updater })}
               onOpenUpdateModal={() => setUpdateModalOpen(true)}
               onPaperReset={async () => {
-                const res = await api.resetPaper(1000000);
-                setActiveBrokerId('paper');
-                setData((prev) => (prev ? { ...prev, account: res.account, positions: [] } : prev));
-                notify('免费模拟盘已重置为 ¥1,000,000');
+                try {
+                  const res = await api.resetPaper(1000000);
+                  activeBrokerRef.current = 'paper';
+                  setActiveBrokerId('paper');
+                  paperSnapshotRef.current = { account: res.account, positions: [] };
+                  setData((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          account: res.account,
+                          positions: [],
+                          preferences: { ...prev.preferences, defaultBroker: 'paper' },
+                        }
+                      : prev
+                  );
+                  api.savePreferences({ defaultBroker: 'paper' }).catch(() => {});
+                  notify('免费模拟盘已重置为 ¥1,000,000');
+                } catch (e: unknown) {
+                  notify(`重置模拟盘失败：${e instanceof Error ? e.message : String(e)}`);
+                }
               }}
               onNotify={notify}
             />

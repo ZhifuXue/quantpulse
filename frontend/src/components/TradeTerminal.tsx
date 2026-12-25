@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import {
   formatBrokerShortName,
@@ -76,6 +76,7 @@ export const TradeTerminal: React.FC<Props> = ({
   const [newsSource, setNewsSource] = useState('');
   const [newsLoading, setNewsLoading] = useState(false);
   const [newsCategory, setNewsCategory] = useState<string>('全部');
+  const newsReqIdRef = useRef<number>(0);
 
   const [searchText, setSearchText] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
@@ -123,17 +124,24 @@ export const TradeTerminal: React.FC<Props> = ({
   const activeName = formatSymbolName(activeSymbol, watchlist, currentQuote?.displayName);
 
   const loadStockNews = (sym: string, nameHint: string) => {
+    const reqId = ++newsReqIdRef.current;
     setNewsLoading(true);
     api
       .getStockNews(sym, 18, nameHint)
       .then((res) => {
+        if (newsReqIdRef.current !== reqId) return;
         setNewsItems(res.items || []);
         setNewsSource(res.source || '实时财经资讯');
       })
       .catch(() => {
+        if (newsReqIdRef.current !== reqId) return;
         setNewsItems([]);
       })
-      .finally(() => setNewsLoading(false));
+      .finally(() => {
+        if (newsReqIdRef.current === reqId) {
+          setNewsLoading(false);
+        }
+      });
   };
 
   useEffect(() => {
@@ -201,7 +209,7 @@ export const TradeTerminal: React.FC<Props> = ({
   };
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '230px 1fr 278px', gap: 14, alignItems: 'start' }}>
+    <div style={{ display: 'grid', gridTemplateColumns: '230px minmax(0, 1fr) 278px', gap: 14, alignItems: 'start' }}>
       {/* Left: Search + Watchlist */}
       <div className="qp-card" style={{ padding: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -277,14 +285,18 @@ export const TradeTerminal: React.FC<Props> = ({
                     onSelectSymbol(r.symbol);
                     setSearchText('');
                     setSearchResults([]);
-                    const wl = await api.addWatchlist({
-                      symbol: r.symbol,
-                      name: r.name,
-                      market: r.market,
-                      source: r.source,
-                      directChina: r.directChina,
-                    });
-                    onWatchlistChanged(wl.watchlist);
+                    try {
+                      const wl = await api.addWatchlist({
+                        symbol: r.symbol,
+                        name: r.name,
+                        market: r.market,
+                        source: r.source,
+                        directChina: r.directChina,
+                      });
+                      onWatchlistChanged(wl.watchlist);
+                    } catch (e: unknown) {
+                      onNotify(`加入自选失败：${e instanceof Error ? e.message : String(e)}`);
+                    }
                   }}
                   style={{
                     padding: '8px 10px',
@@ -368,7 +380,7 @@ export const TradeTerminal: React.FC<Props> = ({
               )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <div className="qp-seg">
                 {INTERVALS.map((iv) => (
                   <button

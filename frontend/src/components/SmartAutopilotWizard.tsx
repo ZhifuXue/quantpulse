@@ -124,6 +124,9 @@ const FIREPOWER_TIERS: {
 const isRealDirectBroker = (b: BrokerProfile) =>
   b.id !== 'paper' && b.connected && (b.mode === 'bridge' || b.mode === 'native_win32' || b.mode === 'live' || b.mode === 'testnet');
 
+const isConnectedRealBroker = (b: BrokerProfile) =>
+  b.id !== 'paper' && b.connected && (isRealDirectBroker(b) || b.mode === 'live_sync');
+
 export const SmartAutopilotWizard: React.FC<Props> = ({
   watchlist,
   brokers = [],
@@ -142,12 +145,13 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
   const [customCapital, setCustomCapital] = useState<number>(0);
   const [brokerId, setBrokerId] = useState<string>(() => {
     if (activeBrokerId && activeBrokerId !== 'paper') {
-      const cur = brokers.find((b) => b.id === activeBrokerId && isRealDirectBroker(b));
+      const cur = brokers.find((b) => b.id === activeBrokerId && isConnectedRealBroker(b));
       if (cur) return cur.id;
     }
     const connectedReal =
       brokers.find((b) => (b.id === 'ths' || b.id === 'tencent') && isRealDirectBroker(b)) ||
-      brokers.find(isRealDirectBroker);
+      brokers.find(isRealDirectBroker) ||
+      brokers.find(isConnectedRealBroker);
     return connectedReal ? connectedReal.id : 'paper';
   });
   const [manualBrokerChosen, setManualBrokerChosen] = useState(false);
@@ -158,24 +162,34 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
 
   useEffect(() => {
     if (manualBrokerChosen) return;
+    if (activeBrokerId && activeBrokerId !== 'paper') {
+      const cur = brokers.find((b) => b.id === activeBrokerId && isConnectedRealBroker(b));
+      if (cur) {
+        setBrokerId(cur.id);
+        return;
+      }
+    }
     const bundle = MARKET_BUNDLES.find((b) => b.id === bundleId);
     const prefs = bundle?.preferredBrokers || ['ths', 'tencent'];
-    const match = prefs.map((pid) => brokers.find((b) => b.id === pid && isRealDirectBroker(b))).find(Boolean);
+    const match =
+      prefs.map((pid) => brokers.find((b) => b.id === pid && isRealDirectBroker(b))).find(Boolean) ||
+      prefs.map((pid) => brokers.find((b) => b.id === pid && isConnectedRealBroker(b))).find(Boolean);
     if (match) {
       setBrokerId(match.id);
     } else {
-      const anyReal = brokers.find(isRealDirectBroker);
+      const anyReal = brokers.find(isRealDirectBroker) || brokers.find(isConnectedRealBroker);
       if (anyReal && brokerId === 'paper') {
         setBrokerId(anyReal.id);
       }
     }
-  }, [bundleId, brokers, manualBrokerChosen]);
+  }, [bundleId, brokers, activeBrokerId, manualBrokerChosen]);
 
   const selectedTier = FIREPOWER_TIERS.find((t) => t.id === riskProfile) || FIREPOWER_TIERS[0];
   const baseEquity = account && account.equity > 0 ? account.equity : 1000000;
   const effectiveCapital = customCapital > 0 ? customCapital : Math.round(baseEquity * (selectedTier.pct / 100));
   const selectedBrokerObj = brokers.find((b) => b.id === brokerId);
   const selectedIsRealDirect = Boolean(selectedBrokerObj && isRealDirectBroker(selectedBrokerObj));
+  const selectedIsConnectedReal = Boolean(selectedBrokerObj && isConnectedRealBroker(selectedBrokerObj));
   const accountLabel = brokerId === 'paper' ? '免费模拟盘' : formatBrokerShortName(brokerId, brokers);
 
   const activeSymbols = singleMode
@@ -215,7 +229,9 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
       setLaunchNotes(res.notes || []);
       const plainSummary = selectedIsRealDirect
         ? `🚀 已开启 ${res.createdBots.length} 个实盘全自动策略（直连 ${formatBrokerShortName(brokerId, brokers)}），正在首页实时盯盘买卖！`
-        : `🚀 已开启 ${res.createdBots.length} 个全自动策略！可在首页实时看运行、持仓和随时手动结束。`;
+        : selectedIsConnectedReal
+          ? `🚀 已开启 ${res.createdBots.length} 个实盘账本量化策略（${formatBrokerShortName(brokerId, brokers)}），正在首页实时跟踪操盘！`
+          : `🚀 已开启 ${res.createdBots.length} 个全自动策略！可在首页实时看运行、持仓和随时手动结束。`;
       setStatusText(plainSummary);
       onLaunched(res.bots, res.risk, res.account, plainSummary, res.positions, res.orders);
     } catch (e: unknown) {
@@ -323,10 +339,12 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
           }}
         >
           <div style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span className={`qp-tag ${selectedIsRealDirect ? 'green' : 'blue'}`}>
+            <span className={`qp-tag ${selectedIsConnectedReal ? 'green' : 'blue'}`}>
               {selectedIsRealDirect && selectedBrokerObj
                 ? `实盘直连 · ${accountLabel}（${formatBrokerMode(selectedBrokerObj.mode)}）`
-                : `当前账户：${accountLabel}`}
+                : selectedIsConnectedReal
+                  ? `实盘账本 · ${accountLabel}`
+                  : `当前账户：${accountLabel}`}
             </span>
             <span>
               拟投入资金：<strong className="num">{formatMoney(effectiveCapital, account?.currency || 'CNY')}</strong>
@@ -338,7 +356,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             {!selectedIsRealDirect && onOpenConnectWizard && (
               <button type="button" className="qp-btn" style={{ height: 42 }} onClick={onOpenConnectWizard}>
-                ⚡ 连我的实盘券商
+                {selectedIsConnectedReal ? '⚡ 升级为实盘自动下单' : '⚡ 连我的实盘券商'}
               </button>
             )}
             <button
@@ -353,7 +371,9 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                 ? '正在启动全自动炒股...'
                 : selectedIsRealDirect
                   ? '🚀 启动实盘全自动炒股'
-                  : '🚀 开始全自动炒股（模拟试跑）'}
+                  : selectedIsConnectedReal
+                    ? '🚀 启动实盘账本量化策略'
+                    : '🚀 开始全自动炒股（模拟试跑）'}
             </button>
           </div>
         </div>

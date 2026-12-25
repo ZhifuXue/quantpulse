@@ -160,24 +160,50 @@ export const ScriptStudio: React.FC<Props> = ({
   };
 
   const handleDeployCustom = async () => {
-    let sid = selectedId;
-    if (!sid) {
-      const res = await api.saveScript({ name, language, description, riskTier: 3, code });
-      onScriptsChanged(res.scripts);
-      sid = res.script.id;
-      setSelectedId(sid);
+    try {
+      let sid = selectedId;
+      if (!sid) {
+        const res = await api.saveScript({ name, language, description, riskTier: 3, code });
+        onScriptsChanged(res.scripts);
+        sid = res.script.id;
+        setSelectedId(sid);
+      }
+      await onDeployBot({
+        name: `${testSymbol} · ${name}`,
+        brokerId: 'paper',
+        symbol: testSymbol,
+        interval: testInterval,
+        strategyId: `custom:${sid}`,
+        riskLevel,
+        allocatedCash: 200000,
+        autoStart: true,
+      });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setValidationMsg(`部署失败：${msg}`);
+      onNotify(`部署失败：${msg}`);
     }
-    await onDeployBot({
-      name: `${testSymbol} · ${name}`,
-      brokerId: 'paper',
-      symbol: testSymbol,
-      interval: testInterval,
-      strategyId: `custom:${sid}`,
-      riskLevel,
-      allocatedCash: 200000,
-      autoStart: true,
-    });
   };
+
+  const handleDeleteScript = async (sc: CustomScript, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const res = await api.deleteScript(sc.id);
+      onScriptsChanged(res.scripts);
+      if (selectedId === sc.id) {
+        if (res.scripts.length > 0) {
+          loadScript(res.scripts[0]);
+        } else {
+          setSelectedId('');
+        }
+      }
+      onNotify(`已删除脚本「${sc.name}」`);
+    } catch (err: unknown) {
+      onNotify(`删除失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const hasTestSymbolInWatchlist = watchlist.some((w) => w.symbol.toLowerCase() === testSymbol.toLowerCase());
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -258,7 +284,7 @@ export const ScriptStudio: React.FC<Props> = ({
           <span className="qp-tag blue">5 大市场专属脚本内置</span>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 10 }}>
           {marketPresets.map((p) => {
             const active = selectedId === p.tailoredScriptId;
             return (
@@ -294,7 +320,7 @@ export const ScriptStudio: React.FC<Props> = ({
       </div>
 
       {/* Main IDE Workspace */}
-      <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', gap: 14, alignItems: 'start' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '250px minmax(0, 1fr)', gap: 14, alignItems: 'start' }}>
         {/* Saved Scripts List */}
         <div className="qp-card" style={{ padding: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
@@ -327,7 +353,27 @@ export const ScriptStudio: React.FC<Props> = ({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'center' }}>
                   <span style={{ fontWeight: 600, fontSize: 12.2 }}>{sc.name}</span>
-                  <span className="qp-tag mono" style={{ fontSize: 10 }}>{sc.language.toUpperCase()}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span className="qp-tag mono" style={{ fontSize: 10 }}>{sc.language.toUpperCase()}</span>
+                    {!sc.id.startsWith('tpl_') && (
+                      <button
+                        type="button"
+                        title="删除自定义脚本"
+                        onClick={(e) => handleDeleteScript(sc, e)}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--text-muted)',
+                          cursor: 'pointer',
+                          fontSize: 12,
+                          lineHeight: 1,
+                          padding: '1px 3px',
+                        }}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.4 }}>
                   {sc.description}
@@ -353,15 +399,18 @@ export const ScriptStudio: React.FC<Props> = ({
         </div>
 
         {/* Code Editor & Instant 10-Batch + 5-Extreme-Regime Backtest Output */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
           <div className="qp-card">
-            <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 105px 145px 86px 108px', gap: 8, marginBottom: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8, marginBottom: 10 }}>
               <input className="qp-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="策略名称" />
               <select className="qp-select" value={language} onChange={(e) => setLanguage(e.target.value as 'js' | 'python')}>
                 <option value="js">JS 沙箱</option>
                 <option value="python">Python 3</option>
               </select>
               <select className="qp-select" value={testSymbol} onChange={(e) => setTestSymbol(e.target.value)}>
+                {!hasTestSymbolInWatchlist && testSymbol && (
+                  <option value={testSymbol}>{testSymbol}（自定义）</option>
+                )}
                 {watchlist.map((w) => (
                   <option key={w.symbol} value={w.symbol}>{w.name} ({w.symbol})</option>
                 ))}
@@ -389,10 +438,10 @@ export const ScriptStudio: React.FC<Props> = ({
             />
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ fontSize: 12, color: validationMsg.includes('错误') ? 'var(--danger)' : 'var(--emerald)', fontWeight: 550 }}>
+              <div style={{ fontSize: 12, color: /错误|失败|error|超时|熔断|异常|拦截|无法|必须/i.test(validationMsg) ? 'var(--danger)' : 'var(--emerald)', fontWeight: 550 }}>
                 {validationMsg || '提示：内置池化高速 Go JS 沙箱（260根滑窗，120ms 防卡死熔断），默认拉取最高 2,400 根真数据执行 10 批次 + 5 大极端行情全量验证。'}
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="qp-btn" onClick={handleValidate}>语法校验</button>
                 <button className="qp-btn" disabled={running} onClick={handleBacktest}>
                   {running ? '10批次+极端验证中...' : '10批次+极端行情全量验证'}
@@ -420,7 +469,7 @@ export const ScriptStudio: React.FC<Props> = ({
               {(mbReport.stressRegimes || []).length > 0 && (
                 <div style={{ marginBottom: 12 }}>
                   <div style={{ fontSize: 12, fontWeight: 650, marginBottom: 6 }}>5 大真实历史极端行情窗口抗压测试</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
                     {(mbReport.stressRegimes || []).map((sr) => (
                       <div key={sr.regimeId} style={{ padding: '8px 10px', borderRadius: 9, border: `1px solid ${sr.survived ? 'var(--border-hairline)' : 'var(--danger)'}`, background: 'var(--bg-canvas)' }}>
                         <div style={{ fontSize: 11.5, fontWeight: 650, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -443,7 +492,7 @@ export const ScriptStudio: React.FC<Props> = ({
               <div style={{ fontSize: 12, fontWeight: 650, marginBottom: 6 }}>
                 10 批次零重叠历史分段盲测（盈利 {mbReport.positiveBatches}/{mbReport.batches.length} · 不亏 {mbReport.nonNegativeBatches}/{mbReport.batches.length} · 全周期 {mbReport.full.totalReturnPct >= 0 ? '+' : ''}{mbReport.full.totalReturnPct.toFixed(2)}% · 回撤 -{mbReport.full.maxDrawdownPct.toFixed(2)}%）
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 7, marginBottom: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 7, marginBottom: 12 }}>
                 {mbReport.batches.map((bm) => (
                   <div key={bm.batchIndex} style={{ padding: '7px 9px', borderRadius: 8, border: '1px solid var(--border-hairline)', background: 'var(--bg-canvas)' }}>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{bm.label} ({bm.barsCount}根)</div>
