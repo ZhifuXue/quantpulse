@@ -27,7 +27,7 @@ import (
 // Compile-time injected build identity:
 // -ldflags "-X quantpulse/internal/updater.Version=1.1.0 -X quantpulse/internal/updater.BuildTimestampStr=... -X quantpulse/internal/updater.BuildCommit=..."
 var (
-	Version           = "1.1.0"
+	Version           = "1.2.0"
 	BuildTimestampStr = "0"
 	BuildCommit       = "dev"
 	DefaultPortalURL  = "https://zhifuxue.github.io/quantpulse/"
@@ -1356,8 +1356,20 @@ func minInt(a, b int) int {
 	return b
 }
 
-// ApplyInPlace atomically swaps the installed app in-place, relaunches cleanly, and deletes ALL temporary
-// packages & old bundles so disk consumption stays constant across infinite updates.
+// resolveMacTargetApp returns a writable, persistent .app destination (escaping read-only AppTranslocation / DMG mounts).
+func resolveMacTargetApp(exePath string) string {
+	targetApp := "/Applications/QuantPulse.app"
+	if idx := strings.Index(exePath, ".app/"); idx > 0 {
+		cand := exePath[:idx+4]
+		if !strings.Contains(cand, "/AppTranslocation/") && !strings.HasPrefix(cand, "/Volumes/") {
+			targetApp = cand
+		}
+	}
+	return targetApp
+}
+
+// ApplyInPlace atomically swaps the installed app in-place with rollback protection, relaunches cleanly,
+// and deletes temporary packages only AFTER verifying the new binary exists so the user NEVER sees "应用程序不存在".
 func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 	m.mu.RLock()
 	pkgPath := m.status.DownloadedPath
@@ -1367,11 +1379,16 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 	if state != "ready" || pkgPath == "" {
 		return ApplyResult{}, errors.New("请先下载新版安装包后再执行更新")
 	}
-	if _, err := os.Stat(pkgPath); err != nil {
-		return ApplyResult{}, fmt.Errorf("安装包不存在: %w", err)
+	pkgInfo, err := os.Stat(pkgPath)
+	if err != nil || pkgInfo.Size() == 0 {
+		return ApplyResult{}, fmt.Errorf("安装包不存在或不完整: %v", err)
 	}
+	expectedSize := pkgInfo.Size()
 
 	exePath, _ := os.Executable()
+	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
+		exePath = resolved
+	}
 	res := ApplyResult{
 		OK:               true,
 		DryRun:           dryRun,
@@ -1383,10 +1400,7 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 
 	switch runtime.GOOS {
 	case "darwin":
-		targetApp := "/Applications/QuantPulse.app"
-		if idx := strings.Index(exePath, ".app/"); idx > 0 {
-			targetApp = exePath[:idx+4]
-		}
+		targetApp := resolveMacTargetApp(exePath)
 		scriptPath := filepath.Join(m.updatesDir, "apply_macos_inplace.sh")
 		script := buildMacApplyScript(pkgPath, targetApp, os.Getpid())
 		res.Strategy = "macos_atomic_bundle_swap"
@@ -1399,12 +1413,13 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 			return res, err
 		}
 		cmd := exec.Command("/bin/bash", scriptPath)
+		configureDetachedUpdateCmd(cmd)
 		if err := cmd.Start(); err != nil {
 			return res, err
 		}
 		res.Relaunching = true
 		go func() {
-			time.Sleep(400 * time.Millisecond)
+			time.Sleep(700 * time.Millisecond)
 			if m.onExitApp != nil {
 				m.onExitApp()
 			}
@@ -1413,9 +1428,9 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 		return res, nil
 
 	case "windows":
-		scriptPath := filepath.Join(m.updatesDir, "apply_win_inplace.cmd")
 		isSetup := strings.Contains(strings.ToLower(filepath.Base(pkgPath)), "setup")
-		script := buildWindowsApplyScript(pkgPath, exePath, isSetup)
+		scriptPath := filepath.Join(m.updatesDir, "apply_win_inplace.ps1")
+		psScript := buildWindowsApplyScriptPS1(pkgPath, exePath, isSetup, os.Getpid(), expectedSize)
 		if isSetup {
 			res.Strategy = "windows_nsis_silent_inplace"
 			res.Message = "正在静默覆盖安装新版本并自动重新打开，您的持仓和设置已 100% 保留！"
@@ -1427,17 +1442,30 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 		if dryRun {
 			return res, nil
 		}
-		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		// Write UTF-8 with BOM so Windows PowerShell 5.1 reads Chinese usernames & folder paths with 100% accuracy!
+		utf8BOM := append([]byte{0xEF, 0xBB, 0xBF}, []byte(psScript)...)
+		if err := os.WriteFile(scriptPath, utf8BOM, 0o755); err != nil {
 			return res, err
 		}
-		cmd := exec.Command("cmd", "/C", scriptPath)
-		configureSilentCmd(cmd)
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+		configureDetachedUpdateCmd(cmd)
 		if err := cmd.Start(); err != nil {
-			return res, err
+			// Rare fallback if PowerShell is disabled by corporate GPO: UTF-8 chcp 65001 batch with rollback guard
+			cmdPath := filepath.Join(m.updatesDir, "apply_win_inplace.cmd")
+			cmdScript := buildWindowsApplyScript(pkgPath, exePath, isSetup)
+			if werr := os.WriteFile(cmdPath, []byte(cmdScript), 0o755); werr != nil {
+				return res, err
+			}
+			res.ScriptPath = cmdPath
+			fb := exec.Command("cmd.exe", "/C", cmdPath)
+			configureDetachedUpdateCmd(fb)
+			if ferr := fb.Start(); ferr != nil {
+				return res, ferr
+			}
 		}
 		res.Relaunching = true
 		go func() {
-			time.Sleep(400 * time.Millisecond)
+			time.Sleep(700 * time.Millisecond)
 			if m.onExitApp != nil {
 				m.onExitApp()
 			}
@@ -1456,21 +1484,205 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 			if err := extractLinuxTarGzBinary(pkgPath, tmpTarget); err != nil {
 				return res, err
 			}
-			_ = os.Remove(pkgPath)
-		} else if data, err := os.ReadFile(pkgPath); err == nil {
-			_ = os.WriteFile(tmpTarget, data, 0o755)
-			_ = os.Remove(pkgPath)
+		} else {
+			data, rerr := os.ReadFile(pkgPath)
+			if rerr != nil {
+				return res, rerr
+			}
+			if werr := os.WriteFile(tmpTarget, data, 0o755); werr != nil {
+				return res, werr
+			}
 		}
+		stNew, serr := os.Stat(tmpTarget)
+		if serr != nil || stNew.Size() == 0 {
+			_ = os.Remove(tmpTarget)
+			return res, errors.New("解压后的新版本文件不完整，已自动中止更新并保留旧版本")
+		}
+		oldPath := exePath + ".old"
+		_ = os.Remove(oldPath)
+		if err := os.Rename(exePath, oldPath); err != nil {
+			_ = os.Remove(tmpTarget)
+			return res, fmt.Errorf("无法备份旧程序: %w", err)
+		}
+		if err := os.Rename(tmpTarget, exePath); err != nil {
+			_ = os.Rename(oldPath, exePath)
+			_ = os.Remove(tmpTarget)
+			return res, fmt.Errorf("替换新程序失败（已自动回滚旧版本）: %w", err)
+		}
+		_ = os.Remove(oldPath)
+		_ = os.Remove(pkgPath)
 		return res, nil
 	}
 }
 
-// buildWindowsApplyScript uses ping -n instead of timeout /t because timeout /t exits immediately
-// with "Input redirection is not supported" when launched hidden from a GUI process without a console!
+func psQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// buildWindowsApplyScriptPS1 generates a UTF-8 BOM PowerShell updater with:
+//   - Full Chinese/Unicode path support (zero GBK/CP936 mojibake!)
+//   - Exact PID wait (never kills itself with taskkill /T!)
+//   - Same-directory atomic staging + byte-size verification + automatic rollback on ANY failure
+//   - Guaranteed relaunch verification so users NEVER hit "应用程序不存在"!
+func buildWindowsApplyScriptPS1(pkgPath, exePath string, isSetup bool, oldPID int, expectedSize int64) string {
+	if isSetup {
+		return fmt.Sprintf(`$ErrorActionPreference = 'Continue'
+$LogFile = Join-Path $env:TEMP 'quantpulse-update.log'
+function Log($m) { Add-Content -Path $LogFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] " + $m) -Encoding UTF8 -ErrorAction SilentlyContinue }
+
+$PkgPath = %s
+$ExePath = %s
+$OldPid = %d
+$InstallDir = Split-Path -Parent $ExePath
+Log "Starting Setup update: pkg=$PkgPath exe=$ExePath oldPid=$OldPid"
+
+# 1. Wait cleanly for previous QuantPulse.exe PID to exit (never kill installer tree!)
+for ($i = 0; $i -lt 30; $i++) {
+  $p = Get-Process -Id $OldPid -ErrorAction SilentlyContinue
+  if (-not $p) { break }
+  if ($i -eq 14) { Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 500
+}
+Start-Sleep -Milliseconds 500
+
+if (-not (Test-Path -LiteralPath $PkgPath)) {
+  Log "ERROR: Setup package missing at $PkgPath"
+  if (Test-Path -LiteralPath $ExePath) { Start-Process -FilePath $ExePath -WorkingDirectory $InstallDir }
+  exit 1
+}
+
+# 2. Persist exact current InstallDir to registry so NSIS installs into the exact same folder (even with Chinese/spaces!)
+if ($InstallDir) {
+  New-Item -Path 'HKCU:\Software\QuantPulse' -Force -ErrorAction SilentlyContinue | Out-Null
+  Set-ItemProperty -Path 'HKCU:\Software\QuantPulse' -Name 'InstallDir' -Value $InstallDir -ErrorAction SilentlyContinue
+}
+
+# 3. Run NSIS silent in-place installer and wait for completion
+Log "Launching NSIS installer /S..."
+$proc = Start-Process -FilePath $PkgPath -ArgumentList '/S' -PassThru -Wait
+Log "NSIS exited with code $($proc.ExitCode)"
+Start-Sleep -Milliseconds 1500
+
+# 4. Verify installed executable exists and relaunch if NSIS did not already launch it
+$LaunchExe = $ExePath
+if (-not (Test-Path -LiteralPath $LaunchExe)) {
+  $DefaultExe = Join-Path $env:LOCALAPPDATA 'Programs\QuantPulse\QuantPulse.exe'
+  if (Test-Path -LiteralPath $DefaultExe) { $LaunchExe = $DefaultExe }
+}
+$running = Get-Process -Name 'QuantPulse' -ErrorAction SilentlyContinue
+if (-not $running -and (Test-Path -LiteralPath $LaunchExe)) {
+  Log "Relaunching $LaunchExe"
+  Start-Process -FilePath $LaunchExe -WorkingDirectory (Split-Path -Parent $LaunchExe)
+} elseif ($running) {
+  Log "QuantPulse already relaunched by installer"
+} else {
+  Log "ERROR: QuantPulse.exe not found after setup at $LaunchExe"
+}
+
+Remove-Item -LiteralPath $PkgPath -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+`, psQuote(pkgPath), psQuote(exePath), oldPID)
+	}
+
+	return fmt.Sprintf(`$ErrorActionPreference = 'Continue'
+$LogFile = Join-Path $env:TEMP 'quantpulse-update.log'
+function Log($m) { Add-Content -Path $LogFile -Value ("[" + (Get-Date -Format 'HH:mm:ss') + "] " + $m) -Encoding UTF8 -ErrorAction SilentlyContinue }
+
+$PkgPath = %s
+$ExePath = %s
+$OldPid = %d
+$ExpectedSize = %d
+$ExeDir = Split-Path -Parent $ExePath
+$NewPath = $ExePath + '.new'
+$OldPath = $ExePath + '.old'
+Log "Starting Portable update: pkg=$PkgPath exe=$ExePath oldPid=$OldPid expectedSize=$ExpectedSize"
+
+# 1. Wait cleanly for old process PID to release the exe lock
+for ($i = 0; $i -lt 30; $i++) {
+  $p = Get-Process -Id $OldPid -ErrorAction SilentlyContinue
+  if (-not $p) { break }
+  if ($i -eq 14) { Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 500
+}
+Start-Sleep -Milliseconds 300
+
+# 2. Pre-flight check: verify downloaded package exists and matches size BEFORE touching user's app!
+if (-not (Test-Path -LiteralPath $PkgPath)) {
+  Log "ABORT: Package missing, keeping original exe"
+  if (Test-Path -LiteralPath $ExePath) { Start-Process -FilePath $ExePath -WorkingDirectory $ExeDir }
+  exit 1
+}
+$pkgLen = (Get-Item -LiteralPath $PkgPath).Length
+if ($ExpectedSize -gt 0 -and $pkgLen -lt $ExpectedSize) {
+  Log "ABORT: Package truncated ($pkgLen < $ExpectedSize), keeping original exe"
+  if (Test-Path -LiteralPath $ExePath) { Start-Process -FilePath $ExePath -WorkingDirectory $ExeDir }
+  exit 1
+}
+
+# 3. Same-directory staging copy (guarantees same-volume atomic rename even across C: -> D: drives!)
+Remove-Item -LiteralPath $NewPath -Force -ErrorAction SilentlyContinue
+Copy-Item -LiteralPath $PkgPath -Destination $NewPath -Force -ErrorAction SilentlyContinue
+if (-not (Test-Path -LiteralPath $NewPath) -or ((Get-Item -LiteralPath $NewPath).Length -ne $pkgLen)) {
+  Log "ABORT: Staging copy failed, keeping original exe"
+  Remove-Item -LiteralPath $NewPath -Force -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $ExePath) { Start-Process -FilePath $ExePath -WorkingDirectory $ExeDir }
+  exit 1
+}
+
+# 4. Atomic swap with retry & automatic rollback (NEVER delete .old until new exe is verified in place!)
+Remove-Item -LiteralPath $OldPath -Force -ErrorAction SilentlyContinue
+$movedOld = $false
+for ($i = 0; $i -lt 25; $i++) {
+  try {
+    if (Test-Path -LiteralPath $ExePath) {
+      Move-Item -LiteralPath $ExePath -Destination $OldPath -Force -ErrorAction Stop
+    }
+    $movedOld = $true
+    break
+  } catch {
+    Start-Sleep -Milliseconds 500
+  }
+}
+
+$swapped = $false
+if ($movedOld) {
+  try {
+    Move-Item -LiteralPath $NewPath -Destination $ExePath -Force -ErrorAction Stop
+    if ((Test-Path -LiteralPath $ExePath) -and ((Get-Item -LiteralPath $ExePath).Length -eq $pkgLen)) {
+      $swapped = $true
+    }
+  } catch {
+    Log "ERROR moving staged exe into place: $_"
+  }
+}
+
+if (-not $swapped) {
+  Log "ROLLBACK: Restoring original exe from $OldPath"
+  if ((Test-Path -LiteralPath $OldPath) -and -not (Test-Path -LiteralPath $ExePath)) {
+    Move-Item -LiteralPath $OldPath -Destination $ExePath -Force -ErrorAction SilentlyContinue
+  }
+  Remove-Item -LiteralPath $NewPath -Force -ErrorAction SilentlyContinue
+} else {
+  Log "SUCCESS: Verified new exe ($pkgLen B) in place"
+  Remove-Item -LiteralPath $OldPath -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $PkgPath -Force -ErrorAction SilentlyContinue
+}
+
+# 5. Relaunch verified executable
+if (Test-Path -LiteralPath $ExePath) {
+  Log "Relaunching $ExePath"
+  Start-Process -FilePath $ExePath -WorkingDirectory $ExeDir
+}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+`, psQuote(pkgPath), psQuote(exePath), oldPID, expectedSize)
+}
+
+// buildWindowsApplyScript is the UTF-8 (chcp 65001) cmd.exe fallback with rollback protection and ping -n delay.
 func buildWindowsApplyScript(pkgPath, exePath string, isSetup bool) string {
 	if isSetup {
 		return fmt.Sprintf(
 			"@echo off\r\n"+
+				"chcp 65001 >nul\r\n"+
 				"ping -n 3 127.0.0.1 >nul\r\n"+
 				"\"%s\" /S\r\n"+
 				"del /f /q \"%s\" 2>nul\r\n"+
@@ -1480,43 +1692,118 @@ func buildWindowsApplyScript(pkgPath, exePath string, isSetup bool) string {
 	}
 	return fmt.Sprintf(
 		"@echo off\r\n"+
+			"chcp 65001 >nul\r\n"+
+			"if not exist \"%s\" goto :relaunch\r\n"+
+			"copy /Y \"%s\" \"%s.new\" >nul 2>nul\r\n"+
+			"if not exist \"%s.new\" goto :relaunch\r\n"+
 			"for /L %%%%i in (1,1,25) do (\r\n"+
 			"  ping -n 2 127.0.0.1 >nul\r\n"+
 			"  move /Y \"%s\" \"%s.old\" >nul 2>nul && goto :swapped\r\n"+
 			")\r\n"+
 			":swapped\r\n"+
-			"move /Y \"%s\" \"%s\" >nul 2>nul || copy /Y \"%s\" \"%s\" >nul 2>nul\r\n"+
+			"move /Y \"%s.new\" \"%s\" >nul 2>nul\r\n"+
+			"if not exist \"%s\" (\r\n"+
+			"  if exist \"%s.old\" move /Y \"%s.old\" \"%s\" >nul 2>nul\r\n"+
+			"  goto :relaunch\r\n"+
+			")\r\n"+
 			"del /f /q \"%s\" 2>nul\r\n"+
 			"del /f /q \"%s.old\" 2>nul\r\n"+
-			"start \"\" \"%s\"\r\n"+
+			":relaunch\r\n"+
+			"if exist \"%s\" start \"\" \"%s\"\r\n"+
 			"del /f /q \"%%~f0\" 2>nul\r\n",
-		exePath, exePath, pkgPath, exePath, pkgPath, exePath, pkgPath, exePath, exePath,
+		pkgPath, pkgPath, exePath, exePath,
+		exePath, exePath,
+		exePath, exePath,
+		exePath, exePath, exePath, exePath,
+		pkgPath, exePath,
+		exePath, exePath,
 	)
 }
 
 func buildMacApplyScript(pkgPath, targetApp string, oldPID int) string {
 	return fmt.Sprintf(`#!/bin/bash
-set -euo pipefail
+set -uo pipefail
+LOG="/tmp/quantpulse-update.log"
+exec >>"$LOG" 2>&1
+echo "[$(date '+%%H:%%M:%%S')] Starting macOS atomic update"
+
 PKG=%q
 TARGET=%q
 OLD_PID=%d
 STAGE="$(mktemp -d /tmp/quantpulse-stage.XXXXXX)"
-trap 'rm -rf "$STAGE" "$PKG" "$0"' EXIT
-for _ in $(seq 1 20); do
+cleanup() { rm -rf "$STAGE" "$0"; }
+trap cleanup EXIT
+
+# 1. Wait cleanly for previous QuantPulse PID to exit
+for _ in $(seq 1 30); do
   if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi
   sleep 0.25
 done
+
+# 2. Ensure target parent directory is writable (fallback to ~/Applications if /Applications is root-locked)
+PARENT_DIR="$(dirname "$TARGET")"
+if [ ! -w "$PARENT_DIR" ]; then
+  mkdir -p "$HOME/Applications"
+  TARGET="$HOME/Applications/QuantPulse.app"
+fi
+
+# 3. Extract and validate new app bundle BEFORE touching existing $TARGET
+if [ ! -f "$PKG" ]; then
+  echo "ERROR: package missing: $PKG"
+  [ -d "$TARGET" ] && open -a "$TARGET" || true
+  exit 1
+fi
 ditto -x -k "$PKG" "$STAGE"
 NEW_APP="$(find "$STAGE" -maxdepth 2 -name 'QuantPulse.app' -type d | head -n 1)"
-if [ -z "$NEW_APP" ]; then exit 1; fi
+if [ -z "$NEW_APP" ] || [ ! -f "$NEW_APP/Contents/MacOS/QuantPulse" ]; then
+  echo "ERROR: extracted QuantPulse.app invalid"
+  [ -d "$TARGET" ] && open -a "$TARGET" || true
+  exit 1
+fi
+
 rm -rf "${TARGET}.new" "${TARGET}.old"
-ditto "$NEW_APP" "${TARGET}.new"
+if ! ditto "$NEW_APP" "${TARGET}.new"; then
+  echo "ERROR: ditto to ${TARGET}.new failed"
+  rm -rf "${TARGET}.new"
+  [ -d "$TARGET" ] && open -a "$TARGET" || true
+  exit 1
+fi
+chmod +x "${TARGET}.new/Contents/MacOS/QuantPulse" || true
 xattr -cr "${TARGET}.new" 2>/dev/null || true
+xattr -rd com.apple.quarantine "${TARGET}.new" 2>/dev/null || true
 codesign --force --deep --sign - "${TARGET}.new" >/dev/null 2>&1 || true
-if [ -d "$TARGET" ]; then mv "$TARGET" "${TARGET}.old"; fi
-mv "${TARGET}.new" "$TARGET"
-rm -rf "${TARGET}.old"
-open -n "$TARGET"
+
+if [ ! -x "${TARGET}.new/Contents/MacOS/QuantPulse" ]; then
+  echo "ERROR: staged binary not executable"
+  rm -rf "${TARGET}.new"
+  [ -d "$TARGET" ] && open -a "$TARGET" || true
+  exit 1
+fi
+
+# 4. Atomic swap with guaranteed rollback (NEVER leave $TARGET missing!)
+if [ -d "$TARGET" ]; then
+  if ! mv "$TARGET" "${TARGET}.old"; then
+    echo "ERROR: failed to move old bundle"
+    rm -rf "${TARGET}.new"
+    open -a "$TARGET" || true
+    exit 1
+  fi
+fi
+
+if ! mv "${TARGET}.new" "$TARGET" || [ ! -x "$TARGET/Contents/MacOS/QuantPulse" ]; then
+  echo "ERROR: swap failed, rolling back ${TARGET}.old -> $TARGET"
+  rm -rf "$TARGET" "${TARGET}.new"
+  [ -d "${TARGET}.old" ] && mv "${TARGET}.old" "$TARGET" || true
+  [ -d "$TARGET" ] && open -a "$TARGET" || true
+  exit 1
+fi
+
+# 5. Verified in place -> remove old backup & zip, re-register LaunchServices, and relaunch!
+rm -rf "${TARGET}.old" "$PKG"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET" >/dev/null 2>&1 || true
+sleep 0.3
+echo "[$(date '+%%H:%%M:%%S')] Relaunching $TARGET"
+open -a "$TARGET" || open -n "$TARGET"
 `, pkgPath, targetApp, oldPID)
 }
 

@@ -156,8 +156,11 @@ export default function App() {
     document.documentElement.setAttribute('data-color-scheme', boot.preferences.colorScheme || 'cn_red_up');
     maybeAutoPopupUpdate(boot.updater);
 
+    const quoteSyms = Array.from(
+      new Set([...boot.watchlist.map((w) => w.symbol), ...initialPos.map((p) => p.symbol)].filter(Boolean))
+    );
     api
-      .getQuotes(boot.watchlist.map((w) => w.symbol))
+      .getQuotes(quoteSyms)
       .then((qRes) => setQuotes(qRes.quotes || []))
       .catch(() => {});
   }, [maybeAutoPopupUpdate]);
@@ -201,6 +204,9 @@ export default function App() {
         setQuotes(payload as Quote[]);
       } else if (topic === 'account' && payload) {
         const incoming = payload as AccountSnapshot;
+        if (incoming.brokerId === 'paper' && paperSnapshotRef.current) {
+          paperSnapshotRef.current = { ...paperSnapshotRef.current, account: incoming };
+        }
         setData((prev) => {
           if (!prev) return prev;
           if (incoming.brokerId && incoming.brokerId !== activeBrokerId && prev.account.brokerId === activeBrokerId) {
@@ -209,7 +215,21 @@ export default function App() {
           return { ...prev, account: incoming };
         });
       } else if (topic === 'positions' && Array.isArray(payload)) {
-        setData((prev) => (prev ? { ...prev, positions: payload as Position[] } : prev));
+        const incomingPos = payload as Position[];
+        const posBroker = incomingPos[0]?.brokerId;
+        if (posBroker === 'paper' && paperSnapshotRef.current) {
+          paperSnapshotRef.current = { ...paperSnapshotRef.current, positions: incomingPos };
+        }
+        setData((prev) => {
+          if (!prev) return prev;
+          if (posBroker && posBroker !== activeBrokerId) {
+            return prev;
+          }
+          if (!posBroker && activeBrokerId === 'paper' && paperSnapshotRef.current) {
+            paperSnapshotRef.current = { ...paperSnapshotRef.current, positions: incomingPos };
+          }
+          return { ...prev, positions: incomingPos };
+        });
       } else if (topic === 'bots' && Array.isArray(payload)) {
         setData((prev) => (prev ? { ...prev, bots: payload as BootstrapData['bots'] } : prev));
       } else if (topic === 'updater' && payload) {

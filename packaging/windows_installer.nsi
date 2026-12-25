@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.0"
+  !define APP_VERSION "1.2.0"
 !endif
 
 Name "QuantPulse 脉动量化 ${APP_VERSION}"
@@ -30,17 +30,34 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 
 Section "QuantPulse" SecMain
-  ; Gracefully close running QuantPulse so positions/bots/vault flush cleanly before atomic binary replacement
+  ; Gracefully close ONLY QuantPulse.exe (NEVER pass /T, which would kill a child installer during OTA!)
   nsExec::ExecToLog 'taskkill /IM QuantPulse.exe'
-  Sleep 700
-  nsExec::ExecToLog 'taskkill /F /IM QuantPulse.exe /T'
-  Sleep 250
+  Sleep 800
+  nsExec::ExecToLog 'taskkill /F /IM QuantPulse.exe'
+  Sleep 400
 
-  ; Zero-bloat in-place overwrite: replace ONLY program binary in $INSTDIR; NEVER touch %USERPROFILE%\.quantpulse
+  ; Zero-bloat rollback-safe atomic overwrite: NEVER touch %USERPROFILE%\.quantpulse
   SetOverwrite on
   SetOutPath "$INSTDIR"
   Delete "$INSTDIR\QuantPulse.exe.old"
+  Delete "$INSTDIR\QuantPulse.exe.bak"
+  ClearErrors
+  IfFileExists "$INSTDIR\QuantPulse.exe" 0 +2
+    Rename "$INSTDIR\QuantPulse.exe" "$INSTDIR\QuantPulse.exe.bak"
+  ClearErrors
   File "/oname=QuantPulse.exe" "${BIN_FILE}"
+  IfFileExists "$INSTDIR\QuantPulse.exe" extract_ok extract_fail
+
+extract_fail:
+  ; Roll back previous executable so user NEVER sees "应用程序不存在"!
+  IfFileExists "$INSTDIR\QuantPulse.exe.bak" 0 +2
+    Rename "$INSTDIR\QuantPulse.exe.bak" "$INSTDIR\QuantPulse.exe"
+  Goto post_extract
+
+extract_ok:
+  Delete "$INSTDIR\QuantPulse.exe.bak"
+
+post_extract:
   File "/oname=README.md" "${README_FILE}"
 
   WriteRegStr HKCU "Software\QuantPulse" "InstallDir" "$INSTDIR"
@@ -60,8 +77,10 @@ SectionEnd
 
 Function .onInstSuccess
   ; Seamless silent /S in-place upgrade automatically relaunches QuantPulse with 100% preserved state
-  IfSilent 0 +2
+  IfSilent 0 done
+  IfFileExists "$INSTDIR\QuantPulse.exe" 0 done
     Exec '"$INSTDIR\QuantPulse.exe"'
+  done:
 FunctionEnd
 
 Section "Uninstall"

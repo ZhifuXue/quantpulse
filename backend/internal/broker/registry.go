@@ -254,9 +254,13 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 		}, riskRes, nil
 	}
 
+	sideCN := "买入"
+	if req.Side == types.SideSell {
+		sideCN = "卖出"
+	}
 	ord, err := adapter.PlaceOrder(ctx, req, lastPrice)
 	if err != nil {
-		r.store.AppendAudit("ERROR", "ORDER", fmt.Sprintf("委托失败 %s %s: %v", req.Side, req.Symbol, err), req.Reason)
+		r.store.AppendAudit("ERROR", "ORDER", fmt.Sprintf("委托失败 %s %s：%v", sideCN, req.Symbol, err), req.Reason)
 		return ord, riskRes, err
 	}
 
@@ -269,8 +273,25 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 			}
 		})
 	}
+	brokerCN := adapter.Profile().Name
+	if req.BrokerID == "paper" {
+		brokerCN = "模拟盘"
+	} else if brokerCN == "" {
+		brokerCN = strings.ToUpper(req.BrokerID)
+	}
+	statusCN := "委托中"
+	switch ord.Status {
+	case types.OrderFilled:
+		statusCN = "已成交"
+	case types.OrderPartial:
+		statusCN = "部分成交"
+	case types.OrderCanceled:
+		statusCN = "已撤单"
+	case types.OrderRejected:
+		statusCN = "已拒绝"
+	}
 	r.store.AppendAudit("TRADE", "ORDER",
-		fmt.Sprintf("[%s] %s %s 数量 %.4f @ %.4f (%s)", strings.ToUpper(req.BrokerID), req.Side, req.Symbol, ord.Quantity, ord.AvgFillPrice, ord.Status),
+		fmt.Sprintf("[%s] %s %s 数量 %.4f @ %.4f（%s）", brokerCN, sideCN, req.Symbol, ord.Quantity, ord.AvgFillPrice, statusCN),
 		req.Reason)
 	return ord, riskRes, nil
 }

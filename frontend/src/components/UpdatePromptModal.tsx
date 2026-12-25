@@ -127,7 +127,26 @@ export const UpdatePromptModal: React.FC<Props> = ({
           setErrMsg(e instanceof Error ? e.message : String(e));
         });
     }
-  }, [updater.downloadState, updater.downloadError, stage, onNotify]);
+  }, [updater.downloadState, updater.downloadError, stage, onNotify, open]);
+
+  // If user is viewing in a browser tab during restart, auto-reload cleanly once the new version boots up
+  useEffect(() => {
+    if (stage !== 'restarting') return;
+    let sawDown = false;
+    const startedAt = Date.now();
+    const timer = window.setInterval(async () => {
+      try {
+        const r = await fetch('/api/health', { cache: 'no-store' });
+        if (r.ok && (sawDown || Date.now() - startedAt > 4500)) {
+          window.clearInterval(timer);
+          window.location.reload();
+        }
+      } catch {
+        sawDown = true;
+      }
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [stage]);
 
   if (!open) return null;
 
@@ -326,7 +345,7 @@ export const UpdatePromptModal: React.FC<Props> = ({
             <div style={{ color: 'var(--emerald)', fontWeight: 600 }}>
               {checking
                 ? '正在并发连接多条线路检查新版本...'
-                : `✅ 您当前已经是最新版本（v${latestVer}${latestDate ? ` · ${latestDate}` : ''}）。每次启动及后台每 30 分钟都会自动检测，有新版会直接弹窗提醒。`}
+                : `✅ 您当前已经是最新版本（v${updater.localVersion}${localDate ? ` · ${localDate}` : ''}）。每次启动及后台每 30 分钟都会自动检测，有新版会直接弹窗提醒。`}
             </div>
           )}
         </div>

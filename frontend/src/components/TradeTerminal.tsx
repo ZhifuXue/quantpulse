@@ -71,6 +71,8 @@ export const TradeTerminal: React.FC<Props> = ({
 
   const [searchText, setSearchText] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('600519\n000858\n300750\n601318');
 
   // Order ticket state (defaults cleanly to currently active account!)
   const [brokerId, setBrokerId] = useState(account.brokerId || 'paper');
@@ -158,12 +160,13 @@ export const TradeTerminal: React.FC<Props> = ({
     }
   };
 
-  const handleImportTHS = async () => {
-    const sample = window.prompt('粘贴你想批量添加的股票代码（每行一个）：', '600519\n000858\n300750\n601318');
+  const handleSubmitImportTHS = async () => {
+    const sample = importText.trim();
     if (!sample) return;
     try {
       const res = await api.importTHSBlock(sample);
       onWatchlistChanged(res.watchlist);
+      setImportOpen(false);
       onNotify(`已成功添加 ${res.imported} 只自选股`);
     } catch (e: unknown) {
       onNotify(String(e));
@@ -176,8 +179,47 @@ export const TradeTerminal: React.FC<Props> = ({
       <div className="qp-card" style={{ padding: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
           <span style={{ fontWeight: 700, fontSize: 13.5 }}>我的自选股</span>
-          <button type="button" className="qp-btn qp-btn-sm" onClick={handleImportTHS}>批量导入</button>
+          <button
+            type="button"
+            id="btn-open-batch-import"
+            className="qp-btn qp-btn-sm"
+            onClick={() => setImportOpen((v) => !v)}
+          >
+            {importOpen ? '收起' : '批量导入'}
+          </button>
         </div>
+        {importOpen && (
+          <div
+            id="panel-batch-import"
+            style={{
+              marginBottom: 10,
+              padding: 8,
+              borderRadius: 8,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-hairline)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>粘贴股票代码（每行一个）：</div>
+            <textarea
+              className="qp-input mono"
+              rows={4}
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              style={{ fontSize: 12, resize: 'vertical' }}
+            />
+            <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+              <button type="button" className="qp-btn qp-btn-sm" onClick={() => setImportOpen(false)}>
+                取消
+              </button>
+              <button type="button" id="btn-confirm-batch-import" className="qp-btn qp-btn-sm qp-btn-primary" onClick={handleSubmitImportTHS}>
+                确认导入
+              </button>
+            </div>
+          </div>
+        )}
         <div style={{ position: 'relative', marginBottom: 10 }}>
           <input
             className="qp-input"

@@ -3,7 +3,9 @@ package autopilot
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -65,7 +67,14 @@ func (d *Daemon) Start() {
 		for {
 			select {
 			case <-ticker.C:
-				d.runAllActive()
+				func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							log.Printf("[daemon] recovered panic in tick: %v\n%s", rec, string(debug.Stack()))
+						}
+					}()
+					d.runAllActive()
+				}()
 			case <-d.stopCh:
 				return
 			}
@@ -164,6 +173,11 @@ func (d *Daemon) CreateBot(req CreateBotRequest) (types.BotInstance, error) {
 
 	if req.AutoStart {
 		go func(id string) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("[daemon] recovered panic in initial RunBotOnce(%s): %v\n%s", id, rec, string(debug.Stack()))
+				}
+			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			_, _ = d.RunBotOnce(ctx, id)

@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -296,20 +299,75 @@ func TestParallelMirrorRacingProgressAndCancel(t *testing.T) {
 		t.Fatalf("expected intermediate download progress events before 100%%")
 	}
 
-	// Verify Windows apply scripts never use timeout /t (which breaks under HideWindow) and always use ping -n
-	winSetup := buildWindowsApplyScript(`C:\tmp\Setup.exe`, `C:\app\QuantPulse.exe`, true)
-	winPort := buildWindowsApplyScript(`C:\tmp\Portable.exe`, `D:\QuantPulse.exe`, false)
+	// Verify Windows apply scripts (both PowerShell UTF-8 & cmd fallback) handle Chinese paths, never use timeout /t or taskkill /T, and include atomic rollback!
+	winSetupPS := buildWindowsApplyScriptPS1(`C:\Users\王小明\.quantpulse\updates\QuantPulse-Setup-1.2.0-Windows-x64.exe`, `C:\Users\王小明\AppData\Local\Programs\QuantPulse\QuantPulse.exe`, true, 12345, 5594475)
+	winPortPS := buildWindowsApplyScriptPS1(`C:\Users\王小明\.quantpulse\updates\QuantPulse-Portable-1.2.0-Windows-x64.exe`, `D:\我的量化\QuantPulse-Portable-1.0.0-Windows-x64.exe`, false, 12345, 19188224)
+	for name, sc := range map[string]string{"ps1-setup": winSetupPS, "ps1-portable": winPortPS} {
+		if !strings.Contains(sc, `王小明`) {
+			t.Fatalf("%s script must preserve Chinese paths intact", name)
+		}
+		if strings.Contains(strings.ToLower(sc), "taskkill") && strings.Contains(strings.ToLower(sc), "/t") {
+			t.Fatalf("%s script must never use taskkill /T", name)
+		}
+		if !strings.Contains(sc, "Start-Process") {
+			t.Fatalf("%s script must explicitly verify/relaunch app via Start-Process", name)
+		}
+	}
+	if !strings.Contains(winPortPS, "ROLLBACK") || !strings.Contains(winPortPS, "$NewPath") {
+		t.Fatalf("portable PowerShell updater must stage in same directory and roll back on failure")
+	}
+
+	winSetup := buildWindowsApplyScript(`C:\Users\王小明\Setup.exe`, `C:\app\QuantPulse.exe`, true)
+	winPort := buildWindowsApplyScript(`C:\Users\王小明\Portable.exe`, `D:\QuantPulse.exe`, false)
 	for name, sc := range map[string]string{"setup": winSetup, "portable": winPort} {
 		if strings.Contains(strings.ToLower(sc), "timeout /t") {
 			t.Fatalf("%s script must not use timeout /t: %s", name, sc)
+		}
+		if !strings.Contains(strings.ToLower(sc), "chcp 65001") {
+			t.Fatalf("%s cmd script must set chcp 65001 for Chinese paths", name)
 		}
 		if !strings.Contains(strings.ToLower(sc), "ping -n") {
 			t.Fatalf("%s script must use ping -n delay: %s", name, sc)
 		}
 	}
 
+	// Verify macOS AppTranslocation escape + rollback + lsregister + valid bash syntax
+	if got := resolveMacTargetApp("/private/var/folders/xx/T/AppTranslocation/ABC/d/QuantPulse.app/Contents/MacOS/QuantPulse"); got != "/Applications/QuantPulse.app" {
+		t.Fatalf("AppTranslocation must redirect to /Applications/QuantPulse.app, got %q", got)
+	}
+	if got := resolveMacTargetApp("/Volumes/QuantPulse/QuantPulse.app/Contents/MacOS/QuantPulse"); got != "/Applications/QuantPulse.app" {
+		t.Fatalf("DMG mount must redirect to /Applications/QuantPulse.app, got %q", got)
+	}
+	if got := resolveMacTargetApp("/Users/alice/Applications/QuantPulse.app/Contents/MacOS/QuantPulse"); got != "/Users/alice/Applications/QuantPulse.app" {
+		t.Fatalf("user Applications install must stay in place, got %q", got)
+	}
+	macScript := buildMacApplyScript("/Users/alice/.quantpulse/updates/QuantPulse-Mac-1.2.0.zip", "/Applications/QuantPulse.app", 99999)
+	for _, must := range []string{"chmod +x", "lsregister -f", "rolling back", "open -a"} {
+		if !strings.Contains(macScript, must) {
+			t.Fatalf("macOS apply script missing %q", must)
+		}
+	}
+	macFile := filepath.Join(t.TempDir(), "test_mac.sh")
+	if err := os.WriteFile(macFile, []byte(macScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("bash", "-n", macFile).CombinedOutput(); err != nil {
+		t.Fatalf("generated macOS apply script has bash syntax error: %v (%s)", err, string(out))
+	}
+
+	// Verify NSIS installer never passes /T to taskkill (which self-kills the installer during OTA!)
+	if nsiRaw, err := os.ReadFile("../../../packaging/windows_installer.nsi"); err == nil {
+		nsi := string(nsiRaw)
+		if strings.Contains(nsi, "taskkill /F /IM QuantPulse.exe /T") {
+			t.Fatalf("windows_installer.nsi must NOT use taskkill /T (kills child installer mid-OTA!)")
+		}
+		if !strings.Contains(nsi, "QuantPulse.exe.bak") {
+			t.Fatalf("windows_installer.nsi must back up and roll back QuantPulse.exe on extract failure")
+		}
+	}
+
 	// Verify commit "main" does not cause infinite update loop when version & timestamp match
-	if has, reason := CompareBuildsDetailed("1.1.0", 1798106938, "8c435e3", "1.1.0", 1798106938, "main"); has {
+	if has, reason := CompareBuildsDetailed("1.2.0", 1798106938, "8c435e3", "1.2.0", 1798106938, "main"); has {
 		t.Fatalf("placeholder commit 'main' must not trigger false update loop, got reason=%s", reason)
 	}
 }

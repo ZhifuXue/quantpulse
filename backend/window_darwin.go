@@ -36,6 +36,28 @@ var gTargetURL = '';
 var gMainWindow = null;
 
 ObjC.registerSubclass({
+  name: 'QuantPulseWebUIDelegate',
+  superclass: 'NSObject',
+  protocols: ['WKUIDelegate'],
+  methods: {
+    'webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:': {
+      types: ['id', ['id', 'id', 'id', 'id']],
+      implementation: function(webView, cfg, navAction, features) {
+        try {
+          var req = navAction.request;
+          if (req && req.URL) {
+            $.NSWorkspace.sharedWorkspace.openURL(req.URL);
+          }
+        } catch (e) {}
+        return null;
+      }
+    }
+  }
+});
+
+var gUIDelegate = null;
+
+ObjC.registerSubclass({
   name: 'QuantPulseAppDelegate',
   superclass: 'NSObject',
   methods: {
@@ -83,6 +105,8 @@ ObjC.registerSubclass({
 
         var cfg = $.WKWebViewConfiguration.alloc.init;
         var webview = $.WKWebView.alloc.initWithFrameConfiguration(rect, cfg);
+        gUIDelegate = $.QuantPulseWebUIDelegate.alloc.init;
+        webview.UIDelegate = gUIDelegate;
         webview.autoresizingMask = $.NSViewWidthSizable | $.NSViewHeightSizable;
         webview.loadRequest($.NSURLRequest.requestWithURL($.NSURL.URLWithString($(gTargetURL))));
 

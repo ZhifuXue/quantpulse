@@ -8,8 +8,22 @@ import (
 	"syscall"
 )
 
+const (
+	winCreateNoWindow        = 0x08000000
+	winCreateNewProcessGroup = 0x00000200
+)
+
 func configureSilentCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+}
+
+// configureDetachedUpdateCmd launches the Windows update helper in a separate hidden process group
+// so exiting QuantPulse.exe or stopping its process never kills the installer/swapper mid-flight.
+func configureDetachedUpdateCmd(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: winCreateNewProcessGroup | winCreateNoWindow,
+	}
 }
 
 // detectSystemHTTPProxy reads the Windows user system proxy (Clash/v2rayN/System Proxy mode) silently.
