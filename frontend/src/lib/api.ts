@@ -66,6 +66,19 @@ export const api = {
   searchSymbols: (q: string) =>
     request<{ ok: boolean; results: SearchResult[] }>(`/api/market/search?q=${encodeURIComponent(q)}`),
 
+  getStockNews: (symbol: string, limit = 18, name = '') =>
+    request<{
+      ok: boolean;
+      symbol: string;
+      displayName: string;
+      source: string;
+      items: import('../types/quant').NewsItem[];
+    }>(
+      `/api/market/news?symbol=${encodeURIComponent(symbol)}&limit=${limit}${
+        name ? `&name=${encodeURIComponent(name)}` : ''
+      }`
+    ),
+
   addWatchlist: (item: WatchlistItem) =>
     request<{ ok: boolean; watchlist: WatchlistItem[] }>('/api/watchlist', {
       method: 'POST',

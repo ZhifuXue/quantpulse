@@ -33,7 +33,9 @@ func New(dataDir string) (*Vault, error) {
 		secrets:  make(map[string]string),
 	}
 	if err := v.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		bak := v.filePath + ".corrupt"
+		_ = os.Rename(v.filePath, bak)
+		v.secrets = make(map[string]string)
 	}
 	return v, nil
 }
@@ -160,5 +162,11 @@ func (v *Vault) saveLocked() error {
 	if err := os.WriteFile(tmp, sealed, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, v.filePath)
+	for i := 0; i < 5; i++ {
+		if err := os.Rename(tmp, v.filePath); err == nil {
+			return nil
+		}
+	}
+	_ = os.Remove(tmp)
+	return os.WriteFile(v.filePath, sealed, 0o600)
 }

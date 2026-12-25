@@ -703,17 +703,24 @@ func TestWindowsWin32CrashSafetyInvariantsAndGuotouPicker(t *testing.T) {
 		t.Fatalf("cn_win32_windows.go must use bounded buffers + SendMessageTimeoutW, never blocking SendMessageW or unbounded wmGetTextLength")
 	}
 
-	// 2. pickBrokerLoginExecutable must NEVER auto-launch incompatible TDX Tc.exe/TdxW.exe for Guotou
+	// 2. pickBrokerLoginExecutable launches matched Tc.exe (independent trade client) over TdxW.exe when only TDX/broker clients exist
 	preset := ResolveCNBroker("国投证券")
 	tdxOnlyScan := &LocalEnvScanResult{
 		OS:       "windows",
 		TDXPaths: []string{`D:\国投证券安睿版\TdxW.exe`, `D:\安信证券\Tc.exe`},
 	}
-	if picked := pickBrokerLoginExecutable(tdxOnlyScan, preset); picked != "" {
-		t.Fatalf("expected pickBrokerLoginExecutable to skip incompatible TDX exe, got %q", picked)
+	if picked := pickBrokerLoginExecutable(tdxOnlyScan, preset); picked != `D:\安信证券\Tc.exe` {
+		t.Fatalf("expected pickBrokerLoginExecutable to prefer matched Tc.exe over TdxW.exe, got %q", picked)
+	}
+	tdxwOnlyScan := &LocalEnvScanResult{
+		OS:       "windows",
+		TDXPaths: []string{`D:\国投证券安睿版\TdxW.exe`},
+	}
+	if picked := pickBrokerLoginExecutable(tdxwOnlyScan, preset); picked != `D:\国投证券安睿版\TdxW.exe` {
+		t.Fatalf("expected pickBrokerLoginExecutable to launch installed TdxW.exe, got %q", picked)
 	}
 
-	// 3. Universal 同花顺 xiadan.exe should be preferred when no QMT is installed
+	// 3. Universal 同花顺 xiadan.exe should still be preferred over TDX when no QMT is installed
 	thsScan := &LocalEnvScanResult{
 		OS:          "windows",
 		XiadanPaths: []string{`C:\同花顺软件\同花顺\xiadan.exe`},

@@ -33,6 +33,7 @@ type Router struct {
 	mu         sync.RWMutex
 	quoteCache map[string]cachedQuote
 	barCache   map[string]cachedBars
+	newsCache  map[string]cachedNews
 }
 
 func NewRouter(proxyURL string) *Router {
@@ -42,6 +43,7 @@ func NewRouter(proxyURL string) *Router {
 		CryptoFX:   NewCryptoFXClient(proxyURL),
 		quoteCache: make(map[string]cachedQuote),
 		barCache:   make(map[string]cachedBars),
+		newsCache:  make(map[string]cachedNews),
 	}
 }
 

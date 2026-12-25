@@ -3,8 +3,10 @@
 package main
 
 import (
+	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -14,6 +16,14 @@ var (
 	darwinMu  sync.Mutex
 	darwinCmd *exec.Cmd
 )
+
+func showFatalPlatformError(title, msg string) {
+	log.Printf("FATAL [%s]: %s", title, msg)
+}
+
+func tryFocusExistingWindow() bool {
+	return false
+}
 
 func closePlatformNativeWindow() {
 	darwinMu.Lock()
@@ -28,12 +38,22 @@ func closePlatformNativeWindow() {
 }
 
 // Native macOS Cocoa NSWindow + WKWebView via built-in JXA Objective-C Bridge (zero Xcode/CGO required).
+// Handles BOTH target="_blank" (WKUIDelegate) and direct external links (WKNavigationDelegate) cleanly in Safari/Chrome.
 const macCocoaWebKitScript = `
 ObjC.import('Cocoa');
 ObjC.import('WebKit');
 
 var gTargetURL = '';
 var gMainWindow = null;
+
+function isLocalURL(urlStr) {
+  if (!urlStr) return true;
+  return urlStr.indexOf('http://127.0.0.1') === 0 ||
+         urlStr.indexOf('http://localhost') === 0 ||
+         urlStr.indexOf('about:') === 0 ||
+         urlStr.indexOf('blob:') === 0 ||
+         urlStr.indexOf('data:') === 0;
+}
 
 ObjC.registerSubclass({
   name: 'QuantPulseWebUIDelegate',
@@ -55,7 +75,33 @@ ObjC.registerSubclass({
   }
 });
 
+ObjC.registerSubclass({
+  name: 'QuantPulseWebNavDelegate',
+  superclass: 'NSObject',
+  protocols: ['WKNavigationDelegate'],
+  methods: {
+    'webView:decidePolicyForNavigationAction:decisionHandler:': {
+      types: ['void', ['id', 'id', 'id']],
+      implementation: function(webView, navAction, decisionHandler) {
+        try {
+          var req = navAction.request;
+          if (req && req.URL) {
+            var u = ObjC.unwrap(req.URL.absoluteString);
+            if (u && !isLocalURL(u)) {
+              $.NSWorkspace.sharedWorkspace.openURL(req.URL);
+              decisionHandler(0); // WKNavigationActionPolicyCancel
+              return;
+            }
+          }
+        } catch (e) {}
+        decisionHandler(1); // WKNavigationActionPolicyAllow
+      }
+    }
+  }
+});
+
 var gUIDelegate = null;
+var gNavDelegate = null;
 
 ObjC.registerSubclass({
   name: 'QuantPulseAppDelegate',
@@ -95,18 +141,23 @@ ObjC.registerSubclass({
           $.NSWindowStyleMaskClosable |
           $.NSWindowStyleMaskMiniaturizable |
           $.NSWindowStyleMaskResizable;
-        var rect = $.NSMakeRect(0, 0, 1440, 900);
+        var screenFrame = $.NSScreen.mainScreen ? $.NSScreen.mainScreen.visibleFrame : $.NSMakeRect(0, 0, 1440, 900);
+        var winW = Math.min(1400, Math.max(960, Math.floor(screenFrame.size.width * 0.92)));
+        var winH = Math.min(880, Math.max(660, Math.floor(screenFrame.size.height * 0.90)));
+        var rect = $.NSMakeRect(0, 0, winW, winH);
         var win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
           rect, styleMask, $.NSBackingStoreBuffered, false
         );
         win.center;
         win.title = $('QuantPulse 脉动量化 — 全市场本地量化交易终端');
-        win.minSize = $.NSMakeSize(1024, 680);
+        win.minSize = $.NSMakeSize(960, 640);
 
         var cfg = $.WKWebViewConfiguration.alloc.init;
         var webview = $.WKWebView.alloc.initWithFrameConfiguration(rect, cfg);
         gUIDelegate = $.QuantPulseWebUIDelegate.alloc.init;
+        gNavDelegate = $.QuantPulseWebNavDelegate.alloc.init;
         webview.UIDelegate = gUIDelegate;
+        webview.navigationDelegate = gNavDelegate;
         webview.autoresizingMask = $.NSViewWidthSizable | $.NSViewHeightSizable;
         webview.loadRequest($.NSURLRequest.requestWithURL($.NSURL.URLWithString($(gTargetURL))));
 
@@ -131,7 +182,7 @@ function run(argv) {
 }
 `
 
-func runPlatformNativeWindow(localURL string) {
+func runPlatformNativeWindow(localURL, dataDir string) {
 	cmd := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", macCocoaWebKitScript, localURL)
 	if err := cmd.Start(); err == nil {
 		darwinMu.Lock()
@@ -146,6 +197,12 @@ func runPlatformNativeWindow(localURL string) {
 		}
 	}
 
+	profileDir := filepath.Join(dataDir, "browser-profile")
+	if dataDir == "" {
+		profileDir = filepath.Join(os.TempDir(), "quantpulse-browser-profile")
+	}
+	_ = os.MkdirAll(profileDir, 0o755)
+
 	macBrowsers := []string{
 		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -153,7 +210,15 @@ func runPlatformNativeWindow(localURL string) {
 	}
 	for _, bin := range macBrowsers {
 		if _, statErr := os.Stat(bin); statErr == nil {
-			bCmd := exec.Command(bin, "--app="+localURL, "--window-size=1440,900")
+			started := time.Now()
+			bCmd := exec.Command(
+				bin,
+				"--app="+localURL,
+				"--user-data-dir="+profileDir,
+				"--window-size=1280,820",
+				"--no-first-run",
+				"--no-default-browser-check",
+			)
 			if err := bCmd.Start(); err == nil {
 				darwinMu.Lock()
 				darwinCmd = bCmd
@@ -162,6 +227,9 @@ func runPlatformNativeWindow(localURL string) {
 				darwinMu.Lock()
 				darwinCmd = nil
 				darwinMu.Unlock()
+				if time.Since(started) < 3*time.Second {
+					select {}
+				}
 				return
 			}
 		}

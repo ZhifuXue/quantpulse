@@ -266,13 +266,27 @@ st, blocked = req("/api/orders", "POST", {"brokerId": "paper", "symbol": "BTCUSD
 assert st == 422 and blocked["risk"]["rejectCode"] == "RISK_KILL_SWITCH", f"Kill-switch failed to block order: {blocked}"
 print("  [PASS] Crypto 4h/5s market-calibrated bot + Emergency Kill-Switch verified!")
 
+# Verify Live Multi-Market Per-Stock News API (/api/market/news)
+for nsym in ("sh600519", "usAAPL", "XAUUSD"):
+    st, nw = req(f"/api/market/news?symbol={nsym}&limit=8")
+    assert st == 200 and nw["ok"] and len(nw.get("items") or []) > 0, f"market news failed for {nsym}: {nw}"
+    assert nw["items"][0].get("title") and nw["items"][0].get("url"), f"incomplete news item for {nsym}: {nw['items'][0]}"
+print("  [PASS] Live multi-market stock news & announcements (/api/market/news) verified for CN/US/Gold!")
+
 # Verify SPA HTML served cleanly
 html = urllib.request.urlopen(base + "/").read().decode()
 assert "QuantPulse" in html and "<div id=\"root\">" in html
 print("  [PASS] Embedded SPA frontend served cleanly!")
 PY
 
-echo "==> [4/5] Cross-platform Go compile check (Windows x64/arm64 + macOS arm64/x64)..."
+echo "==> [4/5] Cross-platform Go compile check (Windows x64/arm64 + macOS arm64/x64) & Windows SxS XML 1.0 check..."
+python3 - "$ROOT/packaging/quantpulse.manifest" <<'PY'
+import sys, xml.etree.ElementTree as ET
+raw = open(sys.argv[1], "r", encoding="utf-8").read()
+assert raw.splitlines()[0].strip().startswith('<?xml version="1.0"'), "quantpulse.manifest must start with XML 1.0 declaration!"
+ET.fromstring(raw)
+print("  [PASS] packaging/quantpulse.manifest strict XML 1.0 verified!")
+PY
 (cd "$ROOT/backend" && \
   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/qp-check-win64.exe . && \
   CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -o /tmp/qp-check-winarm.exe . && \

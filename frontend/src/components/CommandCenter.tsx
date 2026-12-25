@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { api } from '../lib/api';
 import {
   formatBotSignal,
   formatBotStatus,
@@ -17,6 +18,7 @@ import type {
   BrokerProfile,
   EquityPoint,
   MarketClass,
+  NewsItem,
   Order,
   Position,
   Quote,
@@ -221,6 +223,10 @@ export const CommandCenter: React.FC<Props> = ({
   const [confirmOrderId, setConfirmOrderId] = useState<string>('');
   const [confirmStopAll, setConfirmStopAll] = useState(false);
   const [busyKey, setBusyKey] = useState<string>('');
+  const [newsSymbol, setNewsSymbol] = useState<string>('');
+  const [newsName, setNewsName] = useState<string>('');
+  const [newsItems, setNewsItems] = useState<NewsItem[]>([]);
+  const [newsLoading, setNewsLoading] = useState(false);
   const [hideAmounts, setHideAmounts] = useState<boolean>(() => {
     try {
       return localStorage.getItem(PRIVACY_KEY) === '1';
@@ -384,6 +390,24 @@ export const CommandCenter: React.FC<Props> = ({
     }
   };
 
+  const openHoldingNews = async (sym: string, displayName: string) => {
+    if (newsSymbol === sym) {
+      setNewsSymbol('');
+      return;
+    }
+    setNewsSymbol(sym);
+    setNewsName(displayName);
+    setNewsLoading(true);
+    try {
+      const res = await api.getStockNews(sym, 8, displayName);
+      setNewsItems(res.items || []);
+    } catch {
+      setNewsItems([]);
+    } finally {
+      setNewsLoading(false);
+    }
+  };
+
   return (
     <div className="pf-page">
       {/* ───────── 1. CLEAN TOTAL ASSETS HERO ───────── */}
@@ -429,7 +453,7 @@ export const CommandCenter: React.FC<Props> = ({
             >
               {hideAmounts ? '👁 显示' : '🙈 隐藏'}
             </button>
-            {isRealMode ? (
+            {isRealMode && (
               <button
                 type="button"
                 id="btn-refresh-direct-portfolio"
@@ -439,16 +463,15 @@ export const CommandCenter: React.FC<Props> = ({
               >
                 {refreshingLive ? '同步中...' : '🔄 刷新'}
               </button>
-            ) : (
-              <button
-                type="button"
-                id="btn-go-connect-broker"
-                className="pf-ghost-btn"
-                onClick={() => onJumpTab('brokers')}
-              >
-                ⚡ 连券商
-              </button>
             )}
+            <button
+              type="button"
+              id="btn-go-connect-broker"
+              className="pf-ghost-btn"
+              onClick={() => onJumpTab('brokers')}
+            >
+              + 登录券商
+            </button>
             <button type="button" className="pf-solid-btn" onClick={() => onJumpTab('autopilot')}>
               去自动炒股 →
             </button>
@@ -839,6 +862,14 @@ export const CommandCenter: React.FC<Props> = ({
                     </div>
 
                     <div className="pf-inline-confirm" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className={`qp-btn qp-btn-sm ${newsSymbol === p.symbol ? 'qp-btn-primary' : ''}`}
+                        data-news-symbol={p.symbol}
+                        onClick={() => openHoldingNews(p.symbol, p.displayName)}
+                      >
+                        📰 资讯
+                      </button>
                       {t1Locked ? (
                         <span className="qp-tag amber" style={{ fontSize: 11 }}>
                           明日可卖 (T+1)
@@ -890,6 +921,96 @@ export const CommandCenter: React.FC<Props> = ({
                 );
               })}
             </div>
+
+            {newsSymbol && (
+              <div
+                id="panel-holding-news"
+                style={{
+                  marginTop: 14,
+                  padding: 14,
+                  borderRadius: 12,
+                  background: 'var(--bg-canvas)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <strong style={{ fontSize: 14 }}>📰 {newsName}（{newsSymbol}）最新新闻与公告</strong>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="qp-btn qp-btn-sm qp-btn-primary"
+                      onClick={() => onOpenSymbol(newsSymbol)}
+                    >
+                      看 K 线与更多资讯 →
+                    </button>
+                    <button type="button" className="qp-btn qp-btn-sm" onClick={() => setNewsSymbol('')}>
+                      收起
+                    </button>
+                  </div>
+                </div>
+                {newsLoading ? (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '10px 0' }}>
+                    正在拉取 {newsName} 最新资讯与公告...
+                  </div>
+                ) : newsItems.length === 0 ? (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '10px 0' }}>
+                    暂未获取到该标的的新闻，点击「看 K 线与更多资讯」可手动刷新
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {newsItems.slice(0, 6).map((item) => (
+                      <a
+                        key={item.id}
+                        href={item.url || '#'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => {
+                          if (!item.url) e.preventDefault();
+                        }}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'flex-start',
+                          gap: 10,
+                          padding: '6px 8px',
+                          borderRadius: 8,
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-hairline)',
+                          textDecoration: 'none',
+                          color: 'inherit',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                            <span className={`qp-tag ${item.category === '公告' ? 'amber' : item.category === '研报' ? 'blue' : ''}`} style={{ fontSize: 10.5, padding: '1px 5px' }}>
+                              {item.category || '资讯'}
+                            </span>
+                            {item.sentiment === 'positive' && (
+                              <span className="qp-tag green" style={{ fontSize: 10.5, padding: '1px 5px' }}>
+                                偏利好
+                              </span>
+                            )}
+                            {item.sentiment === 'negative' && (
+                              <span className="qp-tag red" style={{ fontSize: 10.5, padding: '1px 5px' }}>
+                                偏利空
+                              </span>
+                            )}
+                            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              {item.source} · {item.timeStr}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.4 }}>
+                            {item.title}
+                          </div>
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
       </section>

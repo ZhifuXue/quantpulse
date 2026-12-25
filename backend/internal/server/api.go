@@ -321,10 +321,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/preferences", s.handlePreferences)
 	mux.HandleFunc("/api/ws", s.handleWS)
 
-	// Market Data (Zero-VPN China Tencent/THS + Global Crypto/FX)
+	// Market Data (Zero-VPN China Tencent/THS + Global Crypto/FX + Live Stock News)
 	mux.HandleFunc("/api/market/quotes", s.handleBatchQuotes)
 	mux.HandleFunc("/api/market/klines", s.handleKlines)
 	mux.HandleFunc("/api/market/search", s.handleSearch)
+	mux.HandleFunc("/api/market/news", s.handleMarketNews)
 	mux.HandleFunc("/api/watchlist", s.handleWatchlist)
 	mux.HandleFunc("/api/watchlist/import-ths", s.handleImportTHS)
 
@@ -628,6 +629,40 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	results := s.Router.Search(ctx, q)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results})
+}
+
+func (s *Server) handleMarketNews(w http.ResponseWriter, r *http.Request) {
+	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	if sym == "" {
+		sym = "sh600519"
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 40 {
+		limit = 18
+	}
+	displayName := strings.TrimSpace(r.URL.Query().Get("name"))
+	if displayName == "" {
+		for _, item := range s.Store.Snapshot().Watchlist {
+			if strings.EqualFold(item.Symbol, sym) {
+				displayName = item.Name
+				break
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	items, src, err := s.Router.GetNews(ctx, sym, displayName, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"symbol":      sym,
+		"displayName": displayName,
+		"source":      src,
+		"items":       items,
+	})
 }
 
 func (s *Server) handleWatchlist(w http.ResponseWriter, r *http.Request) {

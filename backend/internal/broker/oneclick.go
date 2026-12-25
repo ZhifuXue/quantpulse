@@ -287,14 +287,66 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 			}
 		}
 
-		// Secondary live process scan (<1.5s): catches background/minimized QMT/同花顺/各大券商 processes regardless of install drive!
-		pctx, pcancel := context.WithTimeout(ctx, 1800*time.Millisecond)
-		psCmd := exec.CommandContext(pctx, "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
-			`Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'XtMiniQmt|XtItClient|XtQuant|PTrade|xiadan|Tc\.exe|TdxW|hexin|mainfree|EastMoney|EmTrade|Essence|SDIC|AnXin|axzq|gtzq|HTZQ|ZLCFT|CITICS|GTJA|CMSChina|GFZQ|YHZQ|HTSEC|PAZQ|SWHY|XYZQ' } | Select-Object -ExpandProperty ExecutablePath`)
+		// Secondary live process + Desktop/Start Menu shortcut scan (<2.2s): catches ALL installed/running broker clients
+		// regardless of install drive (including 国投证券安睿版, 东财, 华泰, 中信, 招商, 银河, 国君, 广发, 同花顺, QMT)!
+		recordCandidateExe := func(exePath string) {
+			exePath = strings.TrimSpace(exePath)
+			if exePath == "" {
+				return
+			}
+			recordRunningExe(exePath)
+			// Also check sibling xiadan.exe / Tc.exe / TdxW.exe / userdata_mini in the same broker folder!
+			dir := filepath.Dir(exePath)
+			for _, sib := range []string{
+				filepath.Join(dir, "xiadan.exe"),
+				filepath.Join(dir, "Tc.exe"),
+				filepath.Join(dir, "TdxW.exe"),
+				filepath.Join(filepath.Dir(dir), "xiadan.exe"),
+				filepath.Join(filepath.Dir(dir), "Tc.exe"),
+			} {
+				if st, serr := os.Stat(sib); serr == nil && !st.IsDir() {
+					recordRunningExe(sib)
+				}
+			}
+			for _, qcand := range []string{
+				filepath.Join(dir, "userdata_mini"),
+				filepath.Join(filepath.Dir(dir), "userdata_mini"),
+			} {
+				if st, serr := os.Stat(qcand); serr == nil && st.IsDir() && !seenQMT[qcand] {
+					seenQMT[qcand] = true
+					res.QMTDirs = append(res.QMTDirs, qcand)
+				}
+			}
+		}
+
+		pctx, pcancel := context.WithTimeout(ctx, 2400*time.Millisecond)
+		psScript := `
+$pat = 'XtMiniQmt|XtItClient|XtQuant|PTrade|xiadan|Tc\.exe|TdxW|hexin|mainfree|EastMoney|EmTrade|Essence|SDIC|AnXin|axzq|gtzq|HTZQ|ZLCFT|CITICS|GTJA|CMSChina|GFZQ|YHZQ|HTSEC|PAZQ|SWHY|XYZQ|国投|安信|同花顺|通达信|东财|东方财富|华泰|涨乐|中信|国泰君安|君弘|招商|智远|广发|银河|海通|平安|申万|兴业|中金|QMT|迅投'
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pat -or $_.ExecutablePath -match $pat } | Select-Object -ExpandProperty ExecutablePath
+try {
+  $sh = New-Object -ComObject WScript.Shell
+  $roots = @("$env:USERPROFILE\Desktop", "$env:PUBLIC\Desktop", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")
+  foreach ($r in $roots) {
+    if (Test-Path $r) {
+      Get-ChildItem -Path $r -Filter '*.lnk' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pat } | ForEach-Object {
+        try {
+          $t = $sh.CreateShortcut($_.FullName).TargetPath
+          if ($t -and (Test-Path $t)) { Write-Output $t }
+        } catch {}
+      }
+    }
+  }
+} catch {}
+`
+		psCmd := exec.CommandContext(pctx, "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript)
 		configureBackgroundCmd(psCmd)
 		if rawOut, perr := psCmd.Output(); perr == nil {
 			for _, ln := range strings.Split(string(rawOut), "\n") {
-				recordRunningExe(ln)
+				ln = strings.TrimSpace(ln)
+				if ln == "" {
+					continue
+				}
+				recordCandidateExe(ln)
 				if res.DetectedBrokerName == "" {
 					if detected, ok := DetectCNBrokerFromHint(ln); ok {
 						res.DetectedBrokerName = detected.Name
@@ -374,7 +426,7 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 					}
 				}
 			}
-			tdxKeywords := append([]string{"国投", "安信", "智远"}, preset.TDXKeywords...)
+			tdxKeywords := append([]string{"国投", "安信", "智远", "东财", "东方财富", "华泰", "中信", "招商", "广发", "银河", "国泰", "平安", "海通", "申万", "兴业"}, preset.TDXKeywords...)
 			for _, kw := range tdxKeywords {
 				kw = strings.TrimSpace(kw)
 				if kw == "" {
@@ -384,6 +436,7 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 					for _, pat := range []string{
 						filepath.Join(root, "*"+kw+"*", exe),
 						filepath.Join(root, "*", "*"+kw+"*", exe),
+						filepath.Join(root, "Program Files*", "*"+kw+"*", exe),
 					} {
 						if hits, err := filepath.Glob(pat); err == nil {
 							for _, h := range hits {

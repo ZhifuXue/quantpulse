@@ -206,10 +206,6 @@ export function formatPrice(price: number): string {
 }
 
 export function formatStrategyName(strategyId: string, botName = ''): string {
-  if (botName && botName.includes('·')) {
-    const part = botName.split('·').slice(1).join('·').trim();
-    if (part) return part;
-  }
   const s = (strategyId || '').toLowerCase();
   if (s.startsWith('fusion:') || s === 'symbol_apex_fusion') return '单票基因融合引擎';
   if (s.startsWith('custom:')) return '自定义量化脚本';
@@ -228,7 +224,10 @@ export function formatStrategyName(strategyId: string, botName = ''): string {
       return '自适应波段收割';
     case 'evo_bandit_alpha_predator':
       return '进化多因子择时';
-    default:
-      return '智能趋势策略';
   }
+  if (botName && botName.includes('·')) {
+    const part = botName.split('·').slice(1).join('·').trim();
+    if (part && !part.includes('_')) return part;
+  }
+  return '智能趋势策略';
 }

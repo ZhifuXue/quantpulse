@@ -164,13 +164,18 @@ func (r *Registry) startLoginWatchWithScan(
 	// Check if a broker window is already open so we NEVER spawn a duplicate copy!
 	winInfo := DetectNativeWin32Broker()
 	launchedExe := ""
-	if runtime.GOOS == "windows" && !winInfo.Found {
-		if exe := pickBrokerLoginExecutable(scan, preset); exe != "" {
-			cmd := exec.Command(exe)
-			cmd.Dir = filepath.Dir(exe)
-			if serr := cmd.Start(); serr == nil {
-				launchedExe = exe
-				go func(c *exec.Cmd) { _ = c.Wait() }(cmd)
+	triggeredTradePanel := false
+	if runtime.GOOS == "windows" {
+		if winInfo.Found && winInfo.ClientKind == "unsupported_tdx" {
+			triggeredTradePanel = TriggerNativeBrokerTradePanel()
+		} else if !winInfo.Found {
+			if exe := pickBrokerLoginExecutable(scan, preset); exe != "" {
+				cmd := exec.Command(exe)
+				cmd.Dir = filepath.Dir(exe)
+				if serr := cmd.Start(); serr == nil {
+					launchedExe = exe
+					go func(c *exec.Cmd) { _ = c.Wait() }(cmd)
+				}
 			}
 		}
 	}
@@ -179,16 +184,23 @@ func (r *Registry) startLoginWatchWithScan(
 	expires := now.Add(10 * time.Minute)
 	phase := "awaiting_install"
 	msg := ""
-	if launchedExe != "" {
+	if triggeredTradePanel {
 		phase = "launched"
-		msg = fmt.Sprintf("已为你打开【%s】官方安全登录窗口（%s）。请在弹出的窗口输入密码登录，登完后 3 秒内软件自动接管全自动交易，不用回来再点！", preset.ShortName, filepath.Base(launchedExe))
+		label := winInfo.WindowTitle
+		if label == "" {
+			label = preset.ShortName
+		}
+		msg = fmt.Sprintf("已检测到运行中的【%s】，正在自动唤起交易面板（如未弹出请按一下 F12 或点顶部「交易」登录资金账号），登完 2 秒自动接管！", label)
+	} else if launchedExe != "" {
+		phase = "launched"
+		msg = fmt.Sprintf("已为你打开【%s】官方安全登录窗口（%s）。请在弹出的窗口输入密码登录，登完后 2 秒内软件自动接管全自动交易，不用回来再点！", preset.ShortName, filepath.Base(launchedExe))
 	} else if winInfo.Found && strings.TrimSpace(prevDiag) != "" {
 		phase = "launched"
 		msg = prevDiag
 	} else if runtime.GOOS == "windows" {
-		msg = fmt.Sprintf("本机暂未检测到已登录的【%s】全自动交易客户端。点下方获取「免费同花顺电脑版」（1 个软件支持国投等 100+ 券商）→ 顶部点「委托」选「%s」登录，后台正在自动守望，登完 3 秒自动接管！", preset.ShortName, preset.ShortName)
+		msg = fmt.Sprintf("本机暂未检测到运行中的【%s】客户端。你可以直接点下方「3 秒免客户端实盘登录」立刻用，或下载安装免费同花顺/券商客户端后登录，后台正在自动守望，登完 2 秒自动接管！", preset.ShortName)
 	} else {
-		msg = fmt.Sprintf("当前为 %s 系统（国内 A 股券商官方端仅支持 Windows）。你可以展开下方「手动指定连接方式」填 Windows/云主机网关地址远程全自动买卖 A 股，或切到「美股 / 炒币」免装软件直接全自动交易！", runtime.GOOS)
+		msg = fmt.Sprintf("当前为 %s 系统（国内 A 股券商官方桌面端仅支持 Windows）。你可以直接点下方「3 秒免客户端实盘登录」立刻实盘跟踪，或登录美股 / 外汇黄金 / 炒币全自动交易！", runtime.GOOS)
 	}
 
 	watchCtx, watchCancel := context.WithCancel(context.Background())
@@ -450,6 +462,30 @@ func pickBrokerLoginExecutable(scan *LocalEnvScanResult, preset CNBrokerPreset) 
 	if len(scan.XiadanPaths) > 0 {
 		return scan.XiadanPaths[0]
 	}
-	// Never auto-launch incompatible encrypted TDX shells (Tc.exe / TdxW.exe) since autopilot cannot trade through them.
+	// 3. Launch installed broker independent trade client (Tc.exe) or TDX shell (TdxW.exe / mainfree.exe)
+	if len(scan.TDXPaths) > 0 {
+		var tcPaths, otherPaths []string
+		for _, p := range scan.TDXPaths {
+			lp := strings.ToLower(filepath.Base(strings.ReplaceAll(p, `\`, "/")))
+			if lp == "tc.exe" {
+				tcPaths = append(tcPaths, p)
+			} else {
+				otherPaths = append(otherPaths, p)
+			}
+		}
+		kws := append([]string{preset.ShortName, preset.Name}, preset.TDXKeywords...)
+		if len(tcPaths) > 0 {
+			if best := pickMatchedPath(tcPaths, kws); best != "" {
+				return best
+			}
+			return tcPaths[0]
+		}
+		if len(otherPaths) > 0 {
+			if best := pickMatchedPath(otherPaths, kws); best != "" {
+				return best
+			}
+			return otherPaths[0]
+		}
+	}
 	return ""
 }

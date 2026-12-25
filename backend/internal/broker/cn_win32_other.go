@@ -38,3 +38,7 @@ func NativeWin32PlaceOrder(_ context.Context, _ string, _ types.OrderRequest, _ 
 func NativeWin32CancelOrder(_ context.Context, _, _, _ string) error {
 	return fmt.Errorf("本机原生 Windows 撤单仅支持 Windows 系统；macOS 请通过远程券商网关或原生接口撤单")
 }
+
+func TriggerNativeBrokerTradePanel() bool {
+	return false
+}

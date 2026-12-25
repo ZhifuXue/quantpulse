@@ -48,7 +48,24 @@ sed -E \
   -e "s/\"FileVersion\",[[:space:]]+\"[^\"]+\"/\"FileVersion\",      \"${VERSION}\"/" \
   -e "s/\"ProductVersion\",[[:space:]]+\"[^\"]+\"/\"ProductVersion\",   \"${VERSION}\"/" \
   "$ROOT/packaging/quantpulse.rc" > "$ICON_DIR/quantpulse.rc"
-sed -E "s/version=\"[0-9.]+\"/version=\"${VER_DOT4}\"/" "$ROOT/packaging/quantpulse.manifest" > "$ICON_DIR/quantpulse.manifest"
+python3 - "$ROOT/packaging/quantpulse.manifest" "$ICON_DIR/quantpulse.manifest" "$VER_DOT4" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+src_path, dst_path, ver4 = sys.argv[1], sys.argv[2], sys.argv[3]
+raw = open(src_path, "r", encoding="utf-8").read()
+# CRITICAL: ONLY update <assemblyIdentity version="..."> — NEVER touch <?xml version="1.0"?>!
+updated, count = re.subn(
+    r'(<assemblyIdentity\b[^>]*\bversion=")([0-9.]+)(")',
+    rf'\g<1>{ver4}\g<3>',
+    raw,
+    count=1,
+)
+assert count == 1, "Failed to update assemblyIdentity version in quantpulse.manifest"
+first_line = updated.splitlines()[0].strip()
+assert first_line.startswith('<?xml version="1.0"'), f"Invalid XML declaration: {first_line}"
+ET.fromstring(updated)
+open(dst_path, "w", encoding="utf-8", newline="\r\n").write(updated)
+print(f"  -> Validated Windows SxS manifest XML 1.0 (assemblyIdentity={ver4})")
+PY
 (
   cd "$ICON_DIR"
   x86_64-w64-mingw32-windres -i quantpulse.rc -O coff -o "$ROOT/backend/rsrc_windows_amd64.syso"
@@ -80,6 +97,24 @@ WIN_ARM64="$DIST_DIR/QuantPulse-Portable-${VERSION}-Windows-arm64.exe"
 build_go windows amd64 "-H=windowsgui" "$WIN_X64"
 rm -f "$ROOT/backend/rsrc_windows_amd64.syso"
 build_go windows arm64 "-H=windowsgui" "$WIN_ARM64"
+
+echo "  -> Verifying Windows PE headers and embedded SxS XML 1.0 manifest..."
+python3 - "$WIN_X64" "$WIN_ARM64" "$VER_DOT4" <<'PY'
+import sys, xml.etree.ElementTree as ET
+win64, winarm, ver4 = sys.argv[1], sys.argv[2], sys.argv[3]
+for p in (win64, winarm):
+    data = open(p, "rb").read()
+    assert data[:2] == b"MZ" and len(data) > 5_000_000, f"Invalid Windows PE binary: {p} ({len(data)} B)"
+data64 = open(win64, "rb").read()
+start = data64.find(b'<?xml version="1.0"')
+assert start >= 0, "Missing valid <?xml version=\"1.0\" manifest in Windows x64 PE!"
+end = data64.find(b"</assembly>", start)
+assert end > start, "Malformed embedded manifest in Windows x64 PE!"
+manifest_xml = data64[start : end + len(b"</assembly>")].decode("utf-8")
+assert f'version="{ver4}"' in manifest_xml, "assemblyIdentity version mismatch in Windows x64 PE!"
+ET.fromstring(manifest_xml)
+print(f"  -> Verified Windows x64 PE embedded SxS manifest OK ({len(manifest_xml)} B, XML 1.0, assembly={ver4})")
+PY
 
 echo "  -> Packaging Windows NSIS LZMA Setup Wizard (supports /S silent in-place upgrade)..."
 makensis -V2 \

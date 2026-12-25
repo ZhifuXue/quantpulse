@@ -79,7 +79,10 @@ func New(dataDir string) (*Store, error) {
 		state:     defaultState(),
 	}
 	if err := s.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		bak := fmt.Sprintf("%s.corrupt.%d", s.statePath, time.Now().Unix())
+		_ = os.Rename(s.statePath, bak)
+		s.state = defaultState()
+		_ = s.saveLocked()
 	}
 	return s, nil
 }
@@ -254,5 +257,13 @@ func (s *Store) saveLocked() error {
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.statePath)
+	var renameErr error
+	for i := 0; i < 5; i++ {
+		if renameErr = os.Rename(tmp, s.statePath); renameErr == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(25*(i+1)) * time.Millisecond)
+	}
+	_ = os.Remove(tmp)
+	return os.WriteFile(s.statePath, raw, 0o644)
 }

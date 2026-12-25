@@ -12,6 +12,7 @@ import type {
   AccountSnapshot,
   Bar,
   BrokerProfile,
+  NewsItem,
   Order,
   Position,
   Quote,
@@ -69,6 +70,13 @@ export const TradeTerminal: React.FC<Props> = ({
   const [showEMA, setShowEMA] = useState(true);
   const [showVWAP, setShowVWAP] = useState(false);
 
+  // Live per-stock news & announcements state
+  const [bottomTab, setBottomTab] = useState<'news' | 'orders'>('news');
+  const [newsItems, setNewsItems] = useState<NewsItem[]>([]);
+  const [newsSource, setNewsSource] = useState('');
+  const [newsLoading, setNewsLoading] = useState(false);
+  const [newsCategory, setNewsCategory] = useState<string>('全部');
+
   const [searchText, setSearchText] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [importOpen, setImportOpen] = useState(false);
@@ -110,6 +118,29 @@ export const TradeTerminal: React.FC<Props> = ({
     };
   }, [activeSymbol, activeInterval]);
 
+  const quoteMap = new Map(quotes.map((q) => [q.symbol.toLowerCase(), q]));
+  const currentQuote = quoteMap.get(activeSymbol.toLowerCase()) || liveQuote;
+  const activeName = formatSymbolName(activeSymbol, watchlist, currentQuote?.displayName);
+
+  const loadStockNews = (sym: string, nameHint: string) => {
+    setNewsLoading(true);
+    api
+      .getStockNews(sym, 18, nameHint)
+      .then((res) => {
+        setNewsItems(res.items || []);
+        setNewsSource(res.source || '实时财经资讯');
+      })
+      .catch(() => {
+        setNewsItems([]);
+      })
+      .finally(() => setNewsLoading(false));
+  };
+
+  useEffect(() => {
+    setNewsCategory('全部');
+    loadStockNews(activeSymbol, formatSymbolName(activeSymbol, watchlist));
+  }, [activeSymbol]);
+
   useEffect(() => {
     const q = searchText.trim();
     if (!q) {
@@ -124,10 +155,6 @@ export const TradeTerminal: React.FC<Props> = ({
     }, 200);
     return () => window.clearTimeout(t);
   }, [searchText]);
-
-  const quoteMap = new Map(quotes.map((q) => [q.symbol.toLowerCase(), q]));
-  const currentQuote = quoteMap.get(activeSymbol.toLowerCase()) || liveQuote;
-  const activeName = formatSymbolName(activeSymbol, watchlist, currentQuote?.displayName);
 
   const submitOrder = async (dryRun: boolean) => {
     setSubmitting(true);
@@ -377,58 +404,196 @@ export const TradeTerminal: React.FC<Props> = ({
           />
         </div>
 
-        {/* Clean Plain-Chinese Recent Orders Table (NO FILLED / NO BUY / NO SELL!) */}
-        <div className="qp-card">
-          <div className="qp-card-header">
-            <h3 className="qp-card-title">最近的买卖记录 ({orders.length})</h3>
-            <span className="qp-card-sub">当前账户持仓 {positions.length} 只</span>
-          </div>
+        {/* Live Per-Stock News, Announcements & Research Reports + Recent Orders */}
+        <div className="qp-card" id="card-stock-news">
+          <div className="qp-card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div className="qp-seg">
+              <button
+                type="button"
+                id="tab-terminal-news"
+                className={`qp-seg-btn ${bottomTab === 'news' ? 'active' : ''}`}
+                onClick={() => setBottomTab('news')}
+              >
+                📰 {activeName}最新资讯 ({newsItems.length})
+              </button>
+              <button
+                type="button"
+                id="tab-terminal-orders"
+                className={`qp-seg-btn ${bottomTab === 'orders' ? 'active' : ''}`}
+                onClick={() => setBottomTab('orders')}
+              >
+                📋 最近买卖 ({orders.length})
+              </button>
+            </div>
 
-          <div className="qp-table-wrap">
-            <table className="qp-table">
-              <thead>
-                <tr>
-                  <th>股票 / 时间</th>
-                  <th>买卖</th>
-                  <th className="qp-right">数量</th>
-                  <th className="qp-right">成交价</th>
-                  <th className="qp-right">状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orders.slice(0, 8).map((o) => {
-                  const st = formatOrderStatus(o.status);
-                  const sideCN = formatOrderSide(o.side);
-                  const stockName = formatSymbolName(o.symbol, watchlist);
+            {bottomTab === 'news' ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {(['全部', '资讯', '公告', '研报', '快讯'] as const).map((cat) => {
+                  const count = cat === '全部' ? newsItems.length : newsItems.filter((n) => n.category === cat).length;
+                  if (cat !== '全部' && count === 0) return null;
                   return (
-                    <tr key={o.id}>
-                      <td>
-                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>{stockName}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {formatBrokerShortName(o.brokerId, brokers)} · {new Date(o.createdAt * 1000).toLocaleTimeString()}
-                        </div>
-                      </td>
-                      <td>
-                        <span className={`qp-tag ${o.side === 'BUY' ? 'blue' : 'amber'}`}>{sideCN}</span>
-                      </td>
-                      <td className="qp-right mono">{o.quantity}</td>
-                      <td className="qp-right mono">{formatPrice(o.avgFillPrice)}</td>
-                      <td className="qp-right">
-                        <span className={`qp-tag ${st.tone}`}>{st.label}</span>
-                      </td>
-                    </tr>
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`qp-btn qp-btn-sm ${newsCategory === cat ? 'qp-btn-primary' : ''}`}
+                      onClick={() => setNewsCategory(cat)}
+                    >
+                      {cat}
+                      {cat !== '全部' ? ` ${count}` : ''}
+                    </button>
                   );
                 })}
-                {orders.length === 0 && (
-                  <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
-                      还没有买卖记录，可以在右侧直接买入或卖出
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                <button
+                  type="button"
+                  id="btn-refresh-stock-news"
+                  className="qp-btn qp-btn-sm"
+                  disabled={newsLoading}
+                  onClick={() => loadStockNews(activeSymbol, activeName)}
+                >
+                  {newsLoading ? '加载中...' : '🔄 刷新'}
+                </button>
+              </div>
+            ) : (
+              <span className="qp-card-sub">当前账户持仓 {positions.length} 只</span>
+            )}
           </div>
+
+          {bottomTab === 'news' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {newsSource && (
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <span>实时直连来源：{newsSource}</span>
+                  <span>点击任意标题即可查看原文</span>
+                </div>
+              )}
+              {newsLoading && newsItems.length === 0 ? (
+                <div style={{ padding: '22px 10px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                  正在拉取 {activeName} 最新新闻、官方公告与机构研报...
+                </div>
+              ) : (
+                (() => {
+                  const visibleNews =
+                    newsCategory === '全部'
+                      ? newsItems
+                      : newsItems.filter((n) => n.category === newsCategory);
+                  if (visibleNews.length === 0) {
+                    return (
+                      <div style={{ padding: '22px 10px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                        暂时没有更多「{newsCategory}」内容，点击右上角「🔄 刷新」或切换分类查看
+                      </div>
+                    );
+                  }
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 360, overflowY: 'auto' }}>
+                      {visibleNews.map((item) => {
+                        const catTone =
+                          item.category === '公告'
+                            ? 'amber'
+                            : item.category === '研报'
+                              ? 'blue'
+                              : item.category === '快讯'
+                                ? 'green'
+                                : '';
+                        return (
+                          <a
+                            key={item.id}
+                            href={item.url || '#'}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              if (!item.url) e.preventDefault();
+                            }}
+                            style={{
+                              display: 'block',
+                              padding: '10px 8px',
+                              borderBottom: '1px solid var(--border-hairline)',
+                              textDecoration: 'none',
+                              color: 'inherit',
+                              borderRadius: 6,
+                              transition: 'background 0.15s ease',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+                              <span className={`qp-tag ${catTone}`} style={{ fontSize: 10.5, padding: '1px 6px' }}>
+                                {item.category || '资讯'}
+                              </span>
+                              {item.sentiment === 'positive' && (
+                                <span className="qp-tag green" style={{ fontSize: 10.5, padding: '1px 6px' }}>
+                                  偏利好
+                                </span>
+                              )}
+                              {item.sentiment === 'negative' && (
+                                <span className="qp-tag red" style={{ fontSize: 10.5, padding: '1px 6px' }}>
+                                  偏利空
+                                </span>
+                              )}
+                              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                {item.source} · {item.timeStr}
+                              </span>
+                            </div>
+                            <div style={{ fontWeight: 650, fontSize: 13.5, lineHeight: 1.45, color: 'var(--text-primary)' }}>
+                              {item.title}
+                            </div>
+                            {item.summary && (
+                              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3, lineHeight: 1.45 }}>
+                                {item.summary}
+                              </div>
+                            )}
+                          </a>
+                        );
+                      })}
+                    </div>
+                  );
+                })()
+              )}
+            </div>
+          ) : (
+            <div className="qp-table-wrap">
+              <table className="qp-table">
+                <thead>
+                  <tr>
+                    <th>股票 / 时间</th>
+                    <th>买卖</th>
+                    <th className="qp-right">数量</th>
+                    <th className="qp-right">成交价</th>
+                    <th className="qp-right">状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orders.slice(0, 8).map((o) => {
+                    const st = formatOrderStatus(o.status);
+                    const sideCN = formatOrderSide(o.side);
+                    const stockName = formatSymbolName(o.symbol, watchlist);
+                    return (
+                      <tr key={o.id}>
+                        <td>
+                          <div style={{ fontWeight: 600, fontSize: 12.5 }}>{stockName}</div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {formatBrokerShortName(o.brokerId, brokers)} · {new Date(o.createdAt * 1000).toLocaleTimeString()}
+                          </div>
+                        </td>
+                        <td>
+                          <span className={`qp-tag ${o.side === 'BUY' ? 'blue' : 'amber'}`}>{sideCN}</span>
+                        </td>
+                        <td className="qp-right mono">{o.quantity}</td>
+                        <td className="qp-right mono">{formatPrice(o.avgFillPrice)}</td>
+                        <td className="qp-right">
+                          <span className={`qp-tag ${st.tone}`}>{st.label}</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {orders.length === 0 && (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
+                        还没有买卖记录，可以在右侧直接买入或卖出
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
 

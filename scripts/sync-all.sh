@@ -235,10 +235,15 @@ PY
   rm -rf "$TMP_OTA"
   trap - EXIT
 
-  # Update release-manifest.json in-place on Drive with final CDN + Drive URLs
+  # Update release-manifest.json in-place on Drive with final CDN + Drive URLs (with transient rate-limit retry)
   MANIFEST_FID="$(python3 -c "import json; d=json.load(open('$DRIVE_MAP')); print(d.get('release-manifest.json',''))")"
   if [ -n "$MANIFEST_FID" ]; then
-    gdrive mutate update "$MANIFEST_FID" "$ROOT/dist/release/release-manifest.json"
+    for w in 0 6 15 30 45; do
+      [ "$w" -gt 0 ] && echo "    [retry] Drive manifest update waiting ${w}s..." && sleep "$w"
+      if gdrive mutate update "$MANIFEST_FID" "$ROOT/dist/release/release-manifest.json"; then
+        break
+      fi
+    done
   fi
 fi
 
@@ -310,12 +315,11 @@ body = "\n".join([
     f"- **Google 云盘同步镜像**：{mf.get('driveFolderUrl', '')}",
     "",
     "#### 核心亮点",
-    "- **🖥️ 全新清爽首页 + 可视化量化实盘看板**：左侧精简为小白一眼看懂的 4 大页签（`首页` / `自动炒股` / `手动买卖` / `连券商`）；首页直接展示每条运行中量化策略的呼吸脉冲状态、实时现价、仓位进度条、移动止损保护线、实时委托与成交动态",
-    "- **🎛️ 100% 手动控制权（随时结束量化 / 撤单 / 单独平仓）**：支持一键「结束全部量化」、单条策略「暂停 / 结束」、每只持仓直接「卖一半 / 全卖」（自动暂停该股托管防反复买回）、每笔挂单直接「撤单」、每笔已成交买单单独「平掉这笔」",
-    "- **🔥 积极猛攻仓位火力 + 账户余额自适应**：「自动炒股」直观三档火力（默认积极猛攻 85% 资金 / 均衡 65% / 稳健 45%），自动贴合真实账户资金与可用购买力最大化下单，同时保留移动止损与回撤保护",
-    "- **⚡ 主流 A 股券商极简秒连**：支持一键「自动识别本机券商」（国投/安信、东财、华泰、中信、招商、银河、国泰君安、同花顺通用及 100+ 券商），已打开客户端秒速接管，新增 Win32 原生撤单与自定义皮肤余额识别",
-    "- **🔄 原子防损坏在线更新 + 全平台防崩溃**：Windows 采用 UTF-8 PowerShell 独立进程 + 同目录校验与失败自动回滚（彻底杜绝「应用程序不存在」）；国内多路高速更新实时显示百分比与网速",
-    "- **免翻墙国内直连 + 8 大原创策略（12 专核基因融合） + 可选 12 大 AI 助手**：腾讯/同花顺国内直连 (`Proxy: nil`)，支持 DeepSeek / 通义千问 / OpenAI 等 12 家模型",
+    "- **🛡️ 彻底根治 Windows 启动无法打开 + 全平台兼容性加固**：修复打包脚本误改 `<?xml version=\"1.0\"` 导致 Windows 并行配置拒启的致命 Bug 并增加 PE 内嵌清单自动校验；修复 1366×768/150% DPI 笔记本窗口坐标无符号溢出；改为 `WebView2Loader.dll` 落盘安全加载（零内存反射加载防 360/火绒/Defender 误杀）；Win/Mac/Linux 浏览器回退均启用独立 `--user-data-dir` 杜绝秒退；macOS 外链走 `WKNavigationDelegate` 系统浏览器安全打开",
+    "- **⚡ Windows 桌面 A 股券商通用直连（国投安睿版 / 通达信 / 东财 / 华泰 / 中信 / 同花顺 / miniQMT）**：新增通用 `tdx_win32` 标签配对读写与下单引擎、桌面/开始菜单 `.lnk` 快捷方式自动解析、行情窗口自动发送 `F12` 唤起交易面板并后台守望 2 秒接管",
+    "- **🔐 MT4 / MT5 风格统一实盘登录中心**：告别繁琐标签页！一框搜索或点选全国 23+ A 股券商、MT5/MT4、美股 Alpaca、币安、欧易，提供「直连本机客户端」与「3 秒免客户端实盘登录」无缝切换，下方新增「我的已登录账户」一键切换卡片",
+    "- **📰 全市场个股实时新闻、交易所官方公告与机构研报**：覆盖 A 股、港股、美股、黄金外汇、数字货币，免翻墙直连腾讯财经、东方财富公告与 7×24 快讯，「手动买卖」K 线下方默认展示、「首页」每只持仓一键 `📰 资讯` 展开查看",
+    "- **🖥️ 清爽首页可视化量化看板 + 100% 手动控制权**：实时查看每条策略现价、仓位进度条、止损线与实时委托，随时可单独结束任意策略、撤单或一键卖一半/全卖平仓",
     "",
     "#### 全部经校验安装包直链",
     *rows,

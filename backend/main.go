@@ -119,6 +119,8 @@ func main() {
 
 	srv, err = server.New(dataDir, webSub, loadEmbeddedBridges(), onExit)
 	if err != nil {
+		msg := fmt.Sprintf("QuantPulse 核心引擎初始化失败：%v\n\n日志位置：%s", err, filepath.Join(dataDir, "quantpulse.log"))
+		showFatalPlatformError("QuantPulse 启动失败", msg)
 		log.Fatalf("QuantPulse core init failed: %v", err)
 	}
 
@@ -135,9 +137,19 @@ func main() {
 		return
 	}
 
+	// Single-instance friendly check: if QuantPulse is already running on default port 18890 and its window exists, focus it cleanly.
+	if *portFlag == 0 && !*serveOnly && isQuantPulseAlreadyHealthy("http://127.0.0.1:18890/api/health") {
+		if tryFocusExistingWindow() {
+			log.Printf("QuantPulse is already running at http://127.0.0.1:18890; focused existing window")
+			return
+		}
+	}
+
 	// Listen strictly on 127.0.0.1 so local credentials and trading APIs are NEVER exposed to the LAN/WAN.
 	ln, err := listenLoopback(*portFlag)
 	if err != nil {
+		msg := fmt.Sprintf("无法绑定本地安全端口：%v\n请检查防火墙或安全软件是否拦截了 127.0.0.1 本地通信。", err)
+		showFatalPlatformError("QuantPulse 启动失败", msg)
 		log.Fatalf("failed to bind local loopback port: %v", err)
 	}
 	localURL := fmt.Sprintf("http://%s", ln.Addr().String())
@@ -170,8 +182,41 @@ func main() {
 	}
 
 	// Open native Win32/WebView2 or macOS Cocoa/WKWebView window (blocks until window closes)
-	runPlatformNativeWindow(localURL)
+	runPlatformNativeWindow(localURL, dataDir)
 	onExit()
+}
+
+func isQuantPulseAlreadyHealthy(healthURL string) bool {
+	client := &http.Client{Timeout: 350 * time.Millisecond}
+	resp, err := client.Get(healthURL)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return len(b) > 0 && string(b) != "" && (filepath.Base(string(b)) != "") && containsBytes(b, []byte("QuantPulse"))
+}
+
+func containsBytes(haystack, needle []byte) bool {
+	if len(needle) == 0 || len(haystack) < len(needle) {
+		return false
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		match := true
+		for j := 0; j < len(needle); j++ {
+			if haystack[i+j] != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 func listenLoopback(preferredPort int) (net.Listener, error) {

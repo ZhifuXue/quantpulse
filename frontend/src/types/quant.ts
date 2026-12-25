@@ -54,6 +54,19 @@ export interface WatchlistItem {
   directChina: boolean;
 }
 
+export interface NewsItem {
+  id: string;
+  symbol: string;
+  title: string;
+  summary?: string;
+  source: string;
+  category: '资讯' | '公告' | '研报' | '快讯' | string;
+  url: string;
+  publishedAt: number;
+  timeStr: string;
+  sentiment: 'positive' | 'negative' | 'neutral';
+}
+
 export interface UserPreferences {
   theme: 'light' | 'dark';
   colorScheme: 'cn_red_up' | 'intl_green_up';
