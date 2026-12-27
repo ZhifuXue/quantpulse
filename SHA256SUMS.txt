@@ -1,0 +1,10 @@
+1b5033e71c9e70fc9f797b2aa43c2cd5c75d3f8284b714147ebca7da8bfb1b6b  QuantPulse-1.5.2-Linux-x86_64.tar.gz
+27dbb807d93ce93798d14e0ffe9842d55a0df3a191b762a9c588736cec9c580f  QuantPulse-Bridges-MT4-MT5-THS-1.5.2.zip
+12daf1854217f42880145e06151d42d3a18b86a46b10441b158b7c92bf08e1f3  QuantPulse-Installer-1.5.2-macOS-Universal.dmg
+43a30507e0e7de4429ce3bb3b0a16d7b1917a0a378ae9dfb2cf9747e1779a3fb  QuantPulse-Mac-1.5.2-AppleSilicon-arm64.zip
+48e24689495f9f58e3aa2ae643c8a426da7c2667cbace04b465fd01fb27457ad  QuantPulse-Mac-1.5.2-Intel-x64.zip
+57e73d43a6ee549a0219af709b245486782a975b63aeb32b1e7cf55134db8a0b  QuantPulse-Mac-1.5.2-Universal.zip
+7538cee6edf63d474211c9d93c7af3beceead5c13e1e1cdf8ffdd161112fd503  QuantPulse-Portable-1.5.2-Windows-arm64.exe
+d016415ce179aeb5429c921ae30276c0d5d5a72fcf532b04df4e6a4bdbb68de9  QuantPulse-Portable-1.5.2-Windows-x64.exe
+f3c6f43283f5bead838be51163d458d78ea2dad2c84456ad0dd885f3a33f007b  QuantPulse-Setup-1.5.2-Windows-x64.exe
+d9f5503302825389ad2b84fc2205cb73f97305daa7fde55eb85f3502d75191c6  Install-macOS.command
