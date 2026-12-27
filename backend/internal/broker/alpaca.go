@@ -235,6 +235,27 @@ func (a *AlpacaAdapter) GetPositions(ctx context.Context) ([]types.Position, err
 
 func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ float64) (types.Order, error) {
 	sym := strings.ToUpper(strings.TrimPrefix(strings.TrimPrefix(req.Symbol, "us"), "US"))
+	now := time.Now().UTC().Unix()
+	if req.DryRun {
+		return types.Order{
+			ID:            fmt.Sprintf("AL-DRY-%d", now),
+			ClientOrderID: req.ClientOrderID,
+			BrokerID:      "alpaca",
+			Symbol:        req.Symbol,
+			Market:        types.MarketUSStock,
+			Side:          req.Side,
+			Type:          req.Type,
+			Quantity:      req.Quantity,
+			Price:         req.Price,
+			StopLoss:      req.StopLoss,
+			TakeProfit:    req.TakeProfit,
+			Status:        types.OrderSubmitted,
+			Reason:        "Alpaca 美股 Dry-Run 风控预检通过",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}, nil
+	}
+
 	ordType := "market"
 	payload := map[string]any{
 		"symbol":        sym,
@@ -243,9 +264,26 @@ func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, 
 		"type":          ordType,
 		"time_in_force": "day",
 	}
+	if req.ClientOrderID != "" {
+		payload["client_order_id"] = req.ClientOrderID
+	}
 	if req.Type == types.OrderLimit && req.Price > 0 {
 		payload["type"] = "limit"
 		payload["limit_price"] = strconv.FormatFloat(req.Price, 'f', 2, 64)
+	}
+	// Alpaca supports native bracket/OTO SL/TP on whole-share orders
+	isWholeShares := req.Quantity >= 1 && (req.Quantity-float64(int64(req.Quantity))) < 1e-6
+	if isWholeShares && req.StopLoss > 0 && req.TakeProfit > 0 {
+		payload["order_class"] = "bracket"
+		payload["take_profit"] = map[string]string{"limit_price": strconv.FormatFloat(req.TakeProfit, 'f', 2, 64)}
+		payload["stop_loss"] = map[string]string{"stop_price": strconv.FormatFloat(req.StopLoss, 'f', 2, 64)}
+	} else if isWholeShares && (req.StopLoss > 0 || req.TakeProfit > 0) {
+		payload["order_class"] = "oto"
+		if req.TakeProfit > 0 {
+			payload["take_profit"] = map[string]string{"limit_price": strconv.FormatFloat(req.TakeProfit, 'f', 2, 64)}
+		} else {
+			payload["stop_loss"] = map[string]string{"stop_price": strconv.FormatFloat(req.StopLoss, 'f', 2, 64)}
+		}
 	}
 	raw, err := a.doReq(ctx, http.MethodPost, "/v2/orders", payload)
 	if err != nil {
@@ -264,10 +302,16 @@ func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, 
 	fq, _ := strconv.ParseFloat(resp.FilledQty, 64)
 	fp, _ := strconv.ParseFloat(resp.FilledAvgPrice, 64)
 	st := types.OrderSubmitted
-	if resp.Status == "filled" {
+	switch resp.Status {
+	case "filled":
 		st = types.OrderFilled
+	case "partially_filled":
+		st = types.OrderPartial
+	case "canceled", "expired":
+		st = types.OrderCanceled
+	case "rejected":
+		st = types.OrderRejected
 	}
-	now := time.Now().UTC().Unix()
 	return types.Order{
 		ID:            resp.ID,
 		ClientOrderID: resp.ClientOrderID,
@@ -280,6 +324,8 @@ func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, 
 		FilledQty:     fq,
 		Price:         req.Price,
 		AvgFillPrice:  fp,
+		StopLoss:      req.StopLoss,
+		TakeProfit:    req.TakeProfit,
 		Status:        st,
 		StrategyID:    req.StrategyID,
 		BotID:         req.BotID,

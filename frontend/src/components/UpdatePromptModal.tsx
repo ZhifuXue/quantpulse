@@ -398,12 +398,12 @@ export const UpdatePromptModal: React.FC<Props> = ({
         {(errMsg || updater.checkError) && !busy && (
           <div
             style={{
-              background: 'rgba(220, 38, 38, 0.08)',
-              border: '1px solid rgba(220, 38, 38, 0.25)',
+              background: 'var(--danger-soft)',
+              border: '1px solid var(--danger-border)',
               borderRadius: 9,
               padding: '10px 12px',
               fontSize: 12.5,
-              color: '#dc2626',
+              color: 'var(--danger)',
               marginBottom: 14,
               lineHeight: 1.5,
             }}

@@ -421,21 +421,62 @@ class CNBridgeBackend:
                     })
             return out
 
+    def trades(self):
+        with self.lock:
+            out = []
+            if self.mode == "qmt":
+                self._ensure_qmt_alive()
+                for t in (self.trader.query_stock_trades(self.acc) or []):
+                    code = t.stock_code.split(".")[0]
+                    prefix = "sh" if t.stock_code.endswith(".SH") else "sz"
+                    out.append({
+                        "tradeId": str(getattr(t, "traded_id", "")),
+                        "orderId": str(getattr(t, "order_id", "")),
+                        "symbol": prefix + code,
+                        "quantity": float(getattr(t, "traded_volume", 0) or 0),
+                        "price": float(getattr(t, "traded_price", 0) or 0),
+                        "amount": float(getattr(t, "traded_amount", 0) or 0),
+                        "tradedTime": int(getattr(t, "traded_time", 0) or 0),
+                    })
+            elif hasattr(self.trader, "today_trades"):
+                for t in (self.trader.today_trades or []):
+                    code = str(t.get("证券代码", ""))
+                    if not code:
+                        continue
+                    prefix = "sh" if code.startswith(("6", "5")) else "sz"
+                    out.append({
+                        "tradeId": str(t.get("成交编号", "")),
+                        "orderId": str(t.get("合同编号", "")),
+                        "symbol": prefix + code,
+                        "quantity": float(t.get("成交数量", 0) or 0),
+                        "price": float(t.get("成交均价", 0) or 0),
+                        "amount": float(t.get("成交金额", 0) or 0),
+                    })
+            return out
+
     def place_order(self, payload):
         with self.lock:
             sym = payload["symbol"].lower()
             code6 = sym[-6:]
             side = payload["side"].upper()
             order_type = str(payload.get("type") or "MARKET").upper()
-            qty = int(float(payload["quantity"]) // 100 * 100)
-            if qty < 100:
-                raise RuntimeError("A股委托数量必须至少为 100 股（1 手）")
+            raw_qty = int(round(float(payload["quantity"])))
+            if side == "BUY":
+                qty = (raw_qty // 100) * 100
+                if qty < 100:
+                    raise RuntimeError("A股买入委托数量必须至少为 100 股（1 手）")
+            else:
+                # A-share odd-lot sell rule: allow selling < 100 or exact odd-lot quantity (e.g. 150 shares)
+                qty = raw_qty
+                if qty <= 0:
+                    raise RuntimeError("A股卖出数量必须大于 0")
             price = float(payload.get("price") or 0.0)
             if self.mode == "qmt":
                 self._ensure_qmt_alive()
                 from xtquant import xtconstant
                 is_sh = sym.startswith("sh") or code6.startswith(("6", "5"))
-                xt_code = f"{code6}.SH" if is_sh else f"{code6}.SZ"
+                is_bj = sym.startswith("bj") or code6.startswith(("43", "83", "87", "88", "92"))
+                xt_code = f"{code6}.BJ" if is_bj else (f"{code6}.SH" if is_sh else f"{code6}.SZ")
                 direction = xtconstant.STOCK_BUY if side == "BUY" else xtconstant.STOCK_SELL
                 if order_type == "LIMIT" and price > 0:
                     px_type = xtconstant.FIX_PRICE
@@ -461,7 +502,8 @@ class CNBridgeBackend:
             # Desktop universal/ths unattended order with aggressive 0.5% marketable limit on MARKET orders
             exec_px = price
             if order_type == "MARKET" and exec_px > 0:
-                exec_px = round(exec_px * (1.005 if side == "BUY" else 0.995), 2)
+                px_digits = 3 if code6.startswith(("15", "16", "18", "50", "51", "52", "56", "58")) else 2
+                exec_px = round(exec_px * (1.005 if side == "BUY" else 0.995), px_digits)
             if side == "BUY":
                 res = self.trader.buy(code6, price=exec_px, amount=qty)
             else:
@@ -486,6 +528,24 @@ class CNBridgeBackend:
                 self.trader.cancel_entrust(order_id)
                 return {"ok": True, "orderId": order_id}
             return {"ok": False, "error": "当前客户端不支持撤单接口"}
+
+    def cancel_all(self):
+        with self.lock:
+            canceled = 0
+            if self.mode == "qmt":
+                self._ensure_qmt_alive()
+                for o in (self.trader.query_stock_orders(self.acc) or []):
+                    st = int(getattr(o, "order_status", 0) or 0)
+                    # QMT cancelable statuses: 49(未报), 50(已报), 51(已报待撤), 55(部成)
+                    if st in (49, 50, 51, 55):
+                        rc = self.trader.cancel_order_stock(self.acc, int(o.order_id))
+                        if rc == 0:
+                            canceled += 1
+                return {"ok": True, "canceled": canceled}
+            if hasattr(self.trader, "cancel_all_entrusts"):
+                self.trader.cancel_all_entrusts()
+                return {"ok": True, "canceled": -1}
+            return {"ok": False, "error": "当前客户端不支持一键全撤"}
 
 
 def main():
@@ -531,6 +591,8 @@ def main():
                     return self._json(200, backend.positions())
                 if self.path == "/orders":
                     return self._json(200, backend.orders())
+                if self.path == "/trades":
+                    return self._json(200, backend.trades())
                 self._json(404, {"error": "not found"})
             except Exception as exc:
                 self._json(500, {"ok": False, "error": str(exc)})
@@ -545,6 +607,8 @@ def main():
                     return self._json(200, backend.place_order(body))
                 if self.path == "/cancel":
                     return self._json(200, backend.cancel_order(str(body.get("orderId", ""))))
+                if self.path == "/cancel-all":
+                    return self._json(200, backend.cancel_all())
                 self._json(404, {"error": "not found"})
             except Exception as exc:
                 self._json(500, {"ok": False, "error": str(exc)})

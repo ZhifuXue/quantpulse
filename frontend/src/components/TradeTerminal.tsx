@@ -730,33 +730,129 @@ export const TradeTerminal: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* L5 Order Book (only in Pro mode or when L5 bids exist) */}
-        {uiMode === 'pro' && (
-          <div className="qp-card">
-            <div className="qp-card-header">
-              <h3 className="qp-card-title">实时买卖五档</h3>
-            </div>
-            <div className="mono" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-              {(currentQuote?.asks || []).slice().reverse().map((a, idx) => (
-                <div key={`a${idx}`} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 4px', borderRadius: 4, background: 'var(--negative-soft)' }}>
-                  <span style={{ color: 'var(--text-muted)' }}>卖{(currentQuote?.asks?.length || 0) - idx}</span>
-                  <span className="neg" style={{ fontWeight: 600 }}>{formatPrice(a.price)}</span>
-                  <span>{Math.round(a.volume)}</span>
+        {/* Interactive L5 Order Book (五档盘口 + 涨跌停价 + 委比 + 一键点价填单) */}
+        {(uiMode === 'pro' ||
+          (currentQuote?.asks && currentQuote.asks.length > 0) ||
+          (currentQuote?.bids && currentQuote.bids.length > 0)) && (() => {
+          const asks = currentQuote?.asks || [];
+          const bids = currentQuote?.bids || [];
+          const totalBidVol = bids.reduce((s, b) => s + (b.volume || 0), 0);
+          const totalAskVol = asks.reduce((s, a) => s + (a.volume || 0), 0);
+          const weibi =
+            totalBidVol + totalAskVol > 0 ? ((totalBidVol - totalAskVol) / (totalBidVol + totalAskVol)) * 100 : 0;
+          const isCN = currentQuote?.market === 'CN_STOCK';
+          const code6 = (currentQuote?.symbol || '').slice(-6);
+          const limitPct =
+            code6.startsWith('300') || code6.startsWith('301') || code6.startsWith('688') || code6.startsWith('689')
+              ? 0.2
+              : /^(43|83|87|88|92)/.test(code6)
+                ? 0.3
+                : 0.1;
+          const prevC = currentQuote?.prevClose || 0;
+          const limitUp = isCN && prevC > 0 ? prevC * (1 + limitPct) : 0;
+          const limitDown = isCN && prevC > 0 ? prevC * (1 - limitPct) : 0;
+          const pickPrice = (px: number) => {
+            if (px <= 0) return;
+            setOrdType('LIMIT');
+            setLimitPx(px.toFixed(px < 10 ? 3 : 2));
+            onNotify(`已将限价填入 ${formatPrice(px)}（点击上方确认下单即可）`);
+          };
+          return (
+            <div className="qp-card" id="card-l5-orderbook">
+              <div className="qp-card-header" style={{ marginBottom: 8 }}>
+                <div>
+                  <h3 className="qp-card-title">实时买卖五档</h3>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>点任意档位自动填入限价</div>
                 </div>
-              ))}
-              <div style={{ textAlign: 'center', padding: '6px 0', fontWeight: 700, fontSize: 15, borderTop: '1px solid var(--border-hairline)', borderBottom: '1px solid var(--border-hairline)' }}>
-                {currentQuote ? formatPrice(currentQuote.price) : '--'}
+                {totalBidVol + totalAskVol > 0 && (
+                  <span className={`qp-tag ${weibi >= 0 ? 'green' : 'red'}`} style={{ fontSize: 11 }}>
+                    委比 {weibi >= 0 ? '+' : ''}
+                    {weibi.toFixed(1)}%
+                  </span>
+                )}
               </div>
-              {(currentQuote?.bids || []).map((b, idx) => (
-                <div key={`b${idx}`} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 4px', borderRadius: 4, background: 'var(--positive-soft)' }}>
-                  <span style={{ color: 'var(--text-muted)' }}>买{idx + 1}</span>
-                  <span className="pos" style={{ fontWeight: 600 }}>{formatPrice(b.price)}</span>
-                  <span>{Math.round(b.volume)}</span>
+              {limitUp > 0 && (
+                <div
+                  className="mono"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: 11.5,
+                    padding: '4px 6px',
+                    borderRadius: 6,
+                    background: 'var(--bg-canvas)',
+                    marginBottom: 8,
+                  }}
+                >
+                  <span style={{ cursor: 'pointer' }} onClick={() => pickPrice(limitUp)}>
+                    涨停 <strong className="pos">{formatPrice(limitUp)}</strong>
+                  </span>
+                  <span style={{ cursor: 'pointer' }} onClick={() => pickPrice(limitDown)}>
+                    跌停 <strong className="neg">{formatPrice(limitDown)}</strong>
+                  </span>
                 </div>
-              ))}
+              )}
+              <div className="mono" style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12 }}>
+                {asks.slice().reverse().map((a, idx) => (
+                  <button
+                    key={`a${idx}`}
+                    type="button"
+                    onClick={() => pickPrice(a.price)}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      padding: '3px 6px',
+                      borderRadius: 4,
+                      background: 'var(--negative-soft)',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: 'inherit',
+                      font: 'inherit',
+                    }}
+                  >
+                    <span style={{ color: 'var(--text-muted)' }}>卖{asks.length - idx}</span>
+                    <span className="neg" style={{ fontWeight: 600 }}>{formatPrice(a.price)}</span>
+                    <span>{Math.round(a.volume)}</span>
+                  </button>
+                ))}
+                <div
+                  style={{
+                    textAlign: 'center',
+                    padding: '6px 0',
+                    fontWeight: 700,
+                    fontSize: 15,
+                    borderTop: '1px solid var(--border-hairline)',
+                    borderBottom: '1px solid var(--border-hairline)',
+                  }}
+                >
+                  {currentQuote ? formatPrice(currentQuote.price) : '--'}
+                </div>
+                {bids.map((b, idx) => (
+                  <button
+                    key={`b${idx}`}
+                    type="button"
+                    onClick={() => pickPrice(b.price)}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      padding: '3px 6px',
+                      borderRadius: 4,
+                      background: 'var(--positive-soft)',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: 'inherit',
+                      font: 'inherit',
+                    }}
+                  >
+                    <span style={{ color: 'var(--text-muted)' }}>买{idx + 1}</span>
+                    <span className="pos" style={{ fontWeight: 600 }}>{formatPrice(b.price)}</span>
+                    <span>{Math.round(b.volume)}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

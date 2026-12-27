@@ -250,7 +250,13 @@ export const CommandCenter: React.FC<Props> = ({
     (b) =>
       b.id !== 'paper' &&
       b.connected &&
-      (b.mode === 'bridge' || b.mode === 'native_win32' || b.mode === 'live' || b.mode === 'testnet' || b.mode === 'live_sync')
+      (b.mode === 'bridge' ||
+        b.mode === 'native_win32' ||
+        b.mode === 'live' ||
+        b.mode === 'testnet' ||
+        b.mode === 'futures' ||
+        b.mode === 'futures_testnet' ||
+        b.mode === 'live_sync')
   );
   const activeBrokerObj = brokers.find((b) => b.id === activeBrokerId);
   const isRealMode = activeBrokerId !== 'paper';
@@ -948,7 +954,7 @@ export const CommandCenter: React.FC<Props> = ({
                   padding: 14,
                   borderRadius: 12,
                   background: 'var(--bg-canvas)',
-                  border: '1px solid var(--border-subtle)',
+                  border: '1px solid var(--border-hairline)',
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10, flexWrap: 'wrap' }}>

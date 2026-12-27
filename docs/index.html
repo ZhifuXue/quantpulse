@@ -456,7 +456,7 @@
         <div class="cta-top">
           <div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
-              <span class="tag tag-blue mono" id="ver-badge">v1.4.1</span>
+              <span class="tag tag-blue mono" id="ver-badge">v1.5.0</span>
               <span class="tag tag-green">零门槛 · 自带免费模拟盘</span>
               <span class="tag" id="detected-os">正在识别您的电脑系统...</span>
             </div>
@@ -476,7 +476,7 @@
       <!-- QP-DOC-STAMP-START -->
       <div class="sync-strip">
         <span class="tag tag-green">文档随发版自动同步</span>
-        <span id="guide-sync-meta" class="mono">v1.4.1 · 支持 8 大交易接口 · 5 套官方桥接 · 8 大原生策略 / 12 专核 · 12 大 AI 模型</span>
+        <span id="guide-sync-meta" class="mono">v1.5.0 · 支持 9 大交易接口 · 6 套官方桥接 · 8 大原生策略 / 12 专核 · 12 大 AI 模型</span>
         <span style="font-size:12px;">每次构建自动校验 <span class="mono">docs/index.html</span> 与 <span class="mono">README.md</span> 接入说明</span>
       </div>
       <!-- QP-DOC-STAMP-END -->
@@ -655,10 +655,12 @@
           </div>
           <details class="tech-fold">
             <summary>🔧 极客 / 手动端口与远程网关命令（普通用户直接使用软件内一键直连即可）</summary>
-            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认免翻墙强制 <code>Proxy: nil</code>，本地桥接端口 <code>18668</code>，内置脚本 <code>quantpulse_ths_qmt_bridge.py</code>（支持 <code>--mode auto|qmt|universal|ths|tdx</code>、<code>POST /order</code> 五档即时成交、<code>POST /cancel</code> 撤单、<code>GET /orders</code> 查委托与 <code>--host 0.0.0.0 --token</code> 远程直连），亦可离线双击 <code>一键启动实盘桥接-Windows.bat</code>。</p>
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 6px;">默认免翻墙强制 <code>Proxy: nil</code>，本地桥接端口 <code>18668</code>，内置脚本 <code>quantpulse_ths_qmt_bridge.py</code>（支持 <code>--mode auto|qmt|universal|ths|tdx</code>、<code>/trades</code> 今日成交、<code>/cancel-all</code> 一键全撤、零股全卖与 <code>--host 0.0.0.0 --token</code> 远程直连）及恒生 PTrade 官方桥接 <code>quantpulse_ptrade_bridge.py</code>。</p>
             <div class="cmd-box">
               <button type="button" class="copy-btn">复制命令</button>
-              <pre>python quantpulse_ths_qmt_bridge.py --mode auto --host 0.0.0.0 --port 18668 --token 你的口令 --broker-name "国投证券"</pre>
+              <pre>python quantpulse_ths_qmt_bridge.py --mode auto --host 0.0.0.0 --port 18668 --token 你的口令 --broker-name "国投证券"
+# 若券商开通了恒生 PTrade，可直接运行：
+python quantpulse_ptrade_bridge.py --signal-dir C:\QuantPulse_PTrade --port 18668</pre>
             </div>
           </details>
         </div>
@@ -667,20 +669,20 @@
         <div class="acct-panel" data-panel="tencent">
           <div class="acct-head">
             <div class="acct-title">
-              <span>A 股 / 港美股 · 腾讯自选股免翻墙行情 + 券商 miniQMT 专道</span>
-              <span class="tag tag-green">国内免翻墙 · 10年精确前复权</span>
+              <span>A 股 / 港美股 · 腾讯自选股免翻墙行情 + 券商 miniQMT / 恒生 PTrade 专道</span>
+              <span class="tag tag-green">国内免翻墙 · 10年精确前复权 · L5五档点价</span>
               <span class="tag tag-blue mono">tencent</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">习惯用腾讯财经毫秒行情，或已向券商免费开通 miniQMT 的用户</div></div>
+            <div class="kv-item"><div class="kv-label">适合谁</div><div class="kv-val">习惯用腾讯财经毫秒行情，或已向券商免费开通 miniQMT / 恒生 PTrade 的用户</div></div>
             <div class="kv-item"><div class="kv-label">要不要翻墙</div><div class="kv-val">✅ 完全不用翻墙，关闭梯子也能飞快直连</div></div>
-            <div class="kv-item"><div class="kv-label">怎么开通 QMT？</div><div class="kv-val">直接发给券商客户经理：「帮我开通迅投 miniQMT 个人量化权限」</div></div>
+            <div class="kv-item"><div class="kv-label">怎么开通 QMT/PTrade？</div><div class="kv-val">直接发给券商客户经理：「帮我开通迅投 miniQMT 或恒生 PTrade 个人量化权限」</div></div>
             <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★☆☆☆☆（看行情/模拟 0 秒；接 QMT 点一下自动扫描）</div></div>
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>看行情 &amp; 模拟托管免配即用</strong>：腾讯财经实时 L5 五档与 10 年前复权历史线已开箱直连，覆盖 A 股、港股与美股（如 <code>sh600519</code>、<code>usAAPL</code>）。</div></div>
-            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>接真实券商 QMT（国投/华泰/国金/中信/银河/海通等）</strong>：在 Windows 登录 QMT「极简模式」，然后打开 QuantPulse 左侧 <strong>「接入真实账户」→ 选你的券商 → 点「⚡ 一键自动扫描并连接」</strong>，软件自动调用 QMT 内置环境静默连上，免安装任何 Python 包！</div></div>
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>看行情 &amp; 模拟托管免配即用</strong>：腾讯财经实时 L5 五档（支持点击盘口自动填价 + 涨跌停校验）与 10 年前复权历史线已开箱直连，覆盖 A 股、港股与美股（如 <code>sh600519</code>、<code>usAAPL</code>）。</div></div>
+            <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>接真实券商 QMT / PTrade（国投/华泰/国金/中信/银河/海通等）</strong>：在 Windows 登录 QMT「极简模式」，然后打开 QuantPulse 左侧 <strong>「连券商」→ 选你的券商 → 点「⚡ 一键登录并自动托管」</strong>，免安装任何 Python 包！</div></div>
           </div>
           <details class="tech-fold">
             <summary>🔧 极客 / 手动命令行参数（普通小白用软件内一键向导即可）</summary>
@@ -696,19 +698,19 @@
         <div class="acct-panel" data-panel="mt5">
           <div class="acct-head">
             <div class="acct-title">
-              <span>黄金 / 外汇真钱接入 · MetaTrader 5（纯 Go 原生直连 · 免装 Python！）</span>
-              <span class="tag tag-green">软件一键自动装插件 · 自动适配 XAUUSDm 后缀</span>
+              <span>黄金 / 外汇真钱接入 · MetaTrader 5（纯 Go 原生直连 · 自动适配 FOK/IOC + 对冲平仓！）</span>
+              <span class="tag tag-green">自动装插件 · 根治 10030 拒单 · 识别 XAUUSDm 后缀</span>
               <span class="tag tag-blue mono">mt5</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">最大进化</div><div class="kv-val">✅ <strong>彻底免装 Python、免弹黑框！</strong>软件直接读写 MT5 原生通道</div></div>
-            <div class="kv-item"><div class="kv-label">后缀自动识别</div><div class="kv-val">自动把 <code>XAUUSD</code> 匹配成经纪商的 <code>XAUUSDm / XAUUSD.pro / GOLD</code></div></div>
-            <div class="kv-item"><div class="kv-label">手机 MT5 也能用？</div><div class="kv-val">支持！向导内提供 3 秒「免插件实盘同步」通道</div></div>
+            <div class="kv-item"><div class="kv-label">最大进化</div><div class="kv-val">✅ <strong>免装 Python、自动匹配经纪商填充模式 (FOK/IOC/RETURN)</strong>，支持对冲账户按单号真正平仓！</div></div>
+            <div class="kv-item"><div class="kv-label">后缀自动识别</div><div class="kv-val">自动把 <code>XAUUSD</code> 匹配成经纪商的 <code>XAUUSDm / XAUUSD.pro / GOLD / USTEC</code></div></div>
+            <div class="kv-item"><div class="kv-label">支持改单/撤单</div><div class="kv-val">✅ 原生支持 <code>CLOSE</code> 对冲平仓、<code>CANCEL</code> 撤单与 <code>MODIFY</code> 改止盈止损</div></div>
             <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★★☆☆☆（约 1 分钟，只需拖一次插件）</div></div>
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>打开 QuantPulse 点「接入真实账户 → 🥇 黄金/外汇 → MT5」</strong>：点击蓝色按钮 <strong>「⚡ 一键自动安装 MT5 插件并免 Python 直连」</strong>，软件会自动把 <code>QuantPulse_MT5_Bridge.mq5</code> 写入您电脑的 MT5 插件目录并尝试静默编译！</div></div>
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>打开 QuantPulse 点「连券商 → MT5 外汇 / 黄金」</strong>：点击蓝色按钮 <strong>「⚡ 立即登录 MT5 实盘」</strong>，软件会自动把 <code>QuantPulse_MT5_Bridge.mq5</code> 写入您电脑的 MT5 插件目录并尝试静默编译！</div></div>
             <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>在 MT5 里拖上图表并点亮绿灯</strong>：在 MT5 按 <code>Ctrl+N</code> 右键「EA交易 → 刷新」→ 把 <code>QuantPulse_MT5_Bridge</code> 拖到任意图表上 → 点亮顶部绿色 ▶ <strong>「算法交易 (Algo Trading)」</strong>按钮。</div></div>
             <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>回软件再点一下一键连接</strong>：1 秒直通真实余额与双向多空自动下单（专属魔术码 <code>202615</code> 绝不动你的手动仓）！</div></div>
           </div>
@@ -726,21 +728,21 @@
         <div class="acct-panel" data-panel="mt4">
           <div class="acct-head">
             <div class="acct-title">
-              <span>黄金 / 外汇真钱接入 · MetaTrader 4（纯 Go 原生直连 · 免装 Python！）</span>
+              <span>黄金 / 外汇真钱接入 · MetaTrader 4（纯 Go 原生直连 · 支持对冲平仓与改单！）</span>
               <span class="tag tag-green">Win &amp; Mac 均支持 · 一键装插件</span>
               <span class="tag tag-blue mono">mt4</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">最大进化</div><div class="kv-val">✅ <strong>免装 Python、免开命令行窗口！</strong>软件自动把插件放进 MT4</div></div>
+            <div class="kv-item"><div class="kv-label">最大进化</div><div class="kv-val">✅ <strong>免装 Python、支持按单号平仓/撤单/改止盈止损与手数步长对齐！</strong></div></div>
             <div class="kv-item"><div class="kv-label">后缀自动识别</div><div class="kv-val">自动把 <code>XAUUSD</code> 匹配到 <code>XAUUSDm / XAUUSD.pro / GOLD</code></div></div>
             <div class="kv-item"><div class="kv-label">隔离手动单</div><div class="kv-val">专属魔术码 <code>202612</code>，绝不误平你自己手动开的仓</div></div>
             <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★★☆☆☆（约 2 分钟，看到右上角笑脸 🙂 即通）</div></div>
           </div>
           <div class="visual-steps">
-            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>在 QuantPulse 一键把插件装进 MT4</strong>：打开左侧 <strong>「接入真实账户 → 🥇 黄金/外汇 → 选 MT4」</strong> → 点 <strong>「⚡ 一键自动安装 MT4 插件并免 Python 直连」</strong>（软件自动把 <code>QuantPulse_MT4_Bridge.mq4</code> 放进你的 MT4 <code>MQL4/Experts</code> 并尝试静默编译）。</div></div>
+            <div class="v-step"><div class="v-num">1</div><div class="v-body"><strong>在 QuantPulse 一键把插件装进 MT4</strong>：打开左侧 <strong>「连券商 → MT4 外汇 / 黄金」</strong> → 点 <strong>「⚡ 立即登录 MT4 实盘」</strong>（软件自动把 <code>QuantPulse_MT4_Bridge.mq4</code> 放进你的 MT4 <code>MQL4/Experts</code> 并尝试静默编译）。</div></div>
             <div class="v-step"><div class="v-num">2</div><div class="v-body"><strong>在 MT4 拖上图表，确认右上角出现微笑小脸 🙂</strong>：按 <code>Ctrl+N</code> 右键「EA交易 → 刷新」→ 把 <code>QuantPulse_MT4_Bridge</code> 拖到任意图表 → 弹窗勾「允许实时自动交易」→ 点亮顶部绿色「自动交易」按钮。<em>（若没编译过可按 <code>F4</code> 打开双击按 <code>F7</code>。）</em></div></div>
-            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>回 QuantPulse 再点一下「⚡ 一键连接」</strong>：1 秒看到真实账户净值即彻底连通，无需运行任何额外程序！</div></div>
+            <div class="v-step"><div class="v-num">3</div><div class="v-body"><strong>回 QuantPulse 再点一下「⚡ 立即登录」</strong>：1 秒看到真实账户净值即彻底连通，无需运行任何额外程序！</div></div>
           </div>
           <details class="tech-fold">
             <summary>🔧 极客 / 手动命令行参数（原生免 Python 直连已默认生效）</summary>
@@ -756,44 +758,46 @@
         <div class="acct-panel" data-panel="crypto">
           <div class="acct-head">
             <div class="acct-title">
-              <span>比特币 / 加密货币真钱接入 · 币安 Binance &amp; 欧易 OKX（自动找代理！）</span>
+              <span>比特币 / 加密货币实盘接入 · 币安 Binance / 欧易 OKX / Bybit V5（现货 + USDT永续！）</span>
               <span class="tag tag-red">安全铁律：绝对不要勾「提币」</span>
               <span class="tag tag-blue mono">binance</span>
               <span class="tag tag-blue mono">okx</span>
+              <span class="tag tag-blue mono">bybit</span>
             </div>
           </div>
           <div class="acct-kv">
-            <div class="kv-item"><div class="kv-label">不用自己找端口！</div><div class="kv-val">✅ 自动扫描本机 Clash / v2rayN / Surge 代理端口并自动配置</div></div>
-            <div class="kv-item"><div class="kv-label">不怕填错模拟/实盘！</div><div class="kv-val">✅ 自动清理多余空格、支持多行粘贴拆分、自动识别实盘或测试网</div></div>
-            <div class="kv-item"><div class="kv-label">一键解币安 IP 卡点</div><div class="kv-val">✅ 软件内置「📋 一键复制本机出口 IP」，直接粘进币安白名单！</div></div>
+            <div class="kv-item"><div class="kv-label">全场景覆盖</div><div class="kv-val">✅ 币安 / 欧易 / Bybit V5 全面支持 <strong>现货实盘、USDT 永续合约实盘、现货测试盘、永续测试盘</strong></div></div>
+            <div class="kv-item"><div class="kv-label">实盘防拒单加固</div><div class="kv-val">✅ 自动读取交易所精度 (<code>LOT_SIZE/tickSize</code>)、<code>-1021</code> 校偏自动重发、OKX <code>tgtCcy=base_ccy</code> 与原生止盈止损</div></div>
+            <div class="kv-item"><div class="kv-label">不用自己找代理！</div><div class="kv-val">✅ 自动扫描本机 Clash / v2rayN / Surge 端口 + 内置「📋 复制本机出口 IP」</div></div>
             <div class="kv-item"><div class="kv-label">上手耗时</div><div class="kv-val">★★☆☆☆（2 分钟粘贴钥匙即可）</div></div>
           </div>
           <div class="callout callout-danger">
-            <strong>🛡️ 安全红线：</strong>在币安/欧易建 API Key 时，<strong>只勾选「读取 + 交易」，绝对不要勾选「提币 / 划转」</strong>！这样即使钥匙外泄，黑客也一分钱转不出你的交易所账户。
+            <strong>🛡️ 安全红线：</strong>在币安/欧易/Bybit 建 API Key 时，<strong>只勾选「读取 + 交易」，绝对不要勾选「提币 / 划转」</strong>！这样即使钥匙外泄，资金也一分钱转不出你的交易所账户。
           </div>
           <div class="grid-2" style="margin-top:12px;">
             <div class="card" style="background:#f8fafc;">
-              <h3>币安 Binance（3 步极速连通）</h3>
+              <h3>币安 Binance &amp; Bybit V5（3 步极速连通）</h3>
               <ol class="step-list">
-                <li>先在 QuantPulse「接入真实账户 → ₿ 炒币」点 <strong>「📋 一键复制本机出口 IP」</strong>（软件自动连上你的代理并把 IP 复制到剪贴板）。</li>
-                <li>登录币安官网 → 头像 →「API 管理 → 创建 API → 系统生成」→ 在 IP 限制栏选「限制仅受信任 IP」粘贴刚复制的 IP → <strong>只勾「读取 + 现货交易」（禁勾提现）</strong> → 复制 <code>API Key</code> 和 <code>Secret Key</code>。</li>
-                <li>粘贴到 QuantPulse → 点 <strong>「⚡ 一键自动找代理 + 自动识别环境并连接」</strong>，软件自动匹配代理与 <code>live / testnet</code> 立即通！</li>
+                <li>先在 QuantPulse「连券商」选 <strong>币安 Binance</strong> 或 <strong>Bybit V5</strong>，并选择「现货实盘 / USDT永续实盘 / 测试盘」。</li>
+                <li>在交易所 API 管理创建系统生成密钥（币安请先在下方折叠栏点「复制本机上网 IP」填入白名单；Bybit 勾选统一交易账户 UTA 读写权限），<strong>禁勾提现</strong>。</li>
+                <li>粘贴两行密钥自动拆分 → 点 <strong>「⚡ 立即登录」</strong>，自动同步全币种资产市值与永续持仓！</li>
               </ol>
             </div>
             <div class="card" style="background:#f8fafc;">
-              <h3>欧易 OKX（3 步极速连通）</h3>
+              <h3>欧易 OKX（V5 现货 / 永续 3 步连通）</h3>
               <ol class="step-list">
                 <li>登录欧易官网 → 头像 →「API → 申请 V5 API」（练手可先切右上角「模拟交易」再建模拟钥匙）。</li>
                 <li>自己设一个好记的 <strong>Passphrase 口令</strong>，权限<strong>只勾「读取 + 交易」，绝不勾「提币」</strong> → 复制 <code>API Key</code>、<code>Secret Key</code> 和 <code>Passphrase</code>。</li>
-                <li>粘贴到 QuantPulse → 点 <strong>「⚡ 一键自动找代理 + 自动识别环境并连接」</strong>，无需手填端口和地址，看到余额即成功！</li>
+                <li>粘贴到 QuantPulse → 点 <strong>「⚡ 立即登录」</strong>，软件自动合并显示现货与永续持仓，并附带原生止盈止损委托！</li>
               </ol>
             </div>
           </div>
           <details class="tech-fold">
             <summary>🔧 极客 / API 端点与签名细节（软件已自动处理，普通小白不用看）</summary>
             <p style="font-size:12.5px;color:var(--muted);margin:0;">
-              <strong>binance</strong>：<code>testnet</code> → <code>https://testnet.binance.vision</code>，<code>live</code> → <code>https://api.binance.com</code>；HMAC-SHA256 + 自动 <code>/api/v3/time</code> 校偏彻底杜绝 <code>-1021</code> 报错。<br/>
-              <strong>okx</strong>：统一域名 <code>https://www.okx.com</code>，<code>testnet</code> 自动附加 <code>x-simulated-trading: 1</code> 请求头，V5 HMAC-SHA256 Base64 签名。两者独立代理绝不影响国内 A 股免翻墙。
+              <strong>binance</strong>：现货 <code>api.binance.com</code>（含 <code>api1/api2/api3/api-gcp</code> 多节点容灾）与 <code>testnet.binance.vision</code>；U本位永续 <code>fapi.binance.com</code> / <code>testnet.binancefuture.com</code>；HMAC-SHA256 + <code>-1021</code> 自动校偏重发 + <code>exchangeInfo</code> 精度对齐。<br/>
+              <strong>okx</strong>：<code>https://www.okx.com</code>，V5 HMAC-SHA256 Base64 签名，现货市价买自动注入 <code>tgtCcy=base_ccy</code>，支持 <code>SWAP</code> 与原生 <code>attachAlgoOrds</code> 止盈止损。<br/>
+              <strong>bybit</strong>：<code>https://api.bybit.com</code> / <code>https://api-testnet.bybit.com</code>，Bybit V5 UTA 统一账户（Spot + Linear 永续），HMAC-SHA256 签名与原生止盈止损。三者独立代理绝不影响国内 A 股免翻墙。
             </p>
           </details>
         </div>

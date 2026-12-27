@@ -425,6 +425,17 @@ func (a *LocalBridgeAdapter) GetPositions(ctx context.Context) ([]types.Position
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
+	if a.id == "mt4" || a.id == "mt5" {
+		for i := range out {
+			rawSym := out[i].Symbol
+			if canon := CanonicalFXSymbol(rawSym); canon != "" && !strings.EqualFold(canon, rawSym) {
+				if out[i].DisplayName == "" {
+					out[i].DisplayName = rawSym
+				}
+				out[i].Symbol = canon
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -478,6 +489,11 @@ func (a *LocalBridgeAdapter) PlaceOrder(ctx context.Context, req types.OrderRequ
 		ord.ID = fmt.Sprintf("%s-%d", strings.ToUpper(a.id), time.Now().UnixNano())
 	}
 	ord.BrokerID = a.id
+	if a.id == "mt4" || a.id == "mt5" {
+		if canon := CanonicalFXSymbol(ord.Symbol); canon != "" {
+			ord.Symbol = canon
+		}
+	}
 	if ord.Status == "" {
 		ord.Status = types.OrderSubmitted
 	}
@@ -492,6 +508,10 @@ func (a *LocalBridgeAdapter) PlaceOrder(ctx context.Context, req types.OrderRequ
 func (a *LocalBridgeAdapter) CancelOrder(ctx context.Context, symbol, orderID string) error {
 	a.mu.RLock()
 	mode := a.profile.Mode
+	commonDir := ""
+	if a.profile.Meta != nil {
+		commonDir = a.profile.Meta["commonDir"]
+	}
 	a.mu.RUnlock()
 	if mode == "paper" {
 		return a.paper.CancelOrder(ctx, symbol, orderID)
@@ -506,6 +526,11 @@ func (a *LocalBridgeAdapter) CancelOrder(ctx context.Context, symbol, orderID st
 		"symbol":  symbol,
 		"orderId": orderID,
 	})
+	if err != nil && (a.id == "mt4" || a.id == "mt5") {
+		if dir, ready := FindActiveMTCommonDir(a.id, commonDir); ready {
+			return CancelMTOrderViaFile(ctx, a.id, dir, orderID)
+		}
+	}
 	return err
 }
 

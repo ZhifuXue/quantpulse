@@ -212,6 +212,8 @@ type mtFileState struct {
 		AvgCost       float64 `json:"avgCost"`
 		CurrentPrice  float64 `json:"currentPrice"`
 		UnrealizedPnL float64 `json:"unrealizedPnl"`
+		StopLoss      float64 `json:"stopLoss,omitempty"`
+		TakeProfit    float64 `json:"takeProfit,omitempty"`
 	} `json:"positions"`
 }
 
@@ -262,9 +264,18 @@ func ReadMTStateFromFile(mtVer, commonDir string) (types.AccountSnapshot, []type
 		if avail < 0 {
 			avail = -avail
 		}
+		canonSym := CanonicalFXSymbol(p.Symbol)
+		if canonSym == "" {
+			canonSym = p.Symbol
+		}
+		dispName := p.Symbol
+		if strings.EqualFold(dispName, canonSym) {
+			dispName = ""
+		}
 		positions = append(positions, types.Position{
 			BrokerID:      strings.ToLower(mtVer),
-			Symbol:        p.Symbol,
+			Symbol:        canonSym,
+			DisplayName:   dispName,
 			Market:        types.MarketForex,
 			Quantity:      p.Quantity,
 			AvailableQty:  avail,
@@ -272,17 +283,18 @@ func ReadMTStateFromFile(mtVer, commonDir string) (types.AccountSnapshot, []type
 			CurrentPrice:  p.CurrentPrice,
 			MarketValue:   avail * p.CurrentPrice,
 			UnrealizedPnL: p.UnrealizedPnL,
+			StopLoss:      p.StopLoss,
+			TakeProfit:    p.TakeProfit,
 		})
 	}
 	return acct, positions, nil
 }
 
-// PlaceMTOrderViaFile dispatches an order directly through MetaQuotes Common/Files IPC and waits up to 5s for the EA reply.
-func PlaceMTOrderViaFile(ctx context.Context, mtVer, commonDir string, req types.OrderRequest) (types.Order, error) {
+func dispatchMTFileCommand(ctx context.Context, mtVer, commonDir, line string) ([]byte, error) {
 	if commonDir == "" {
 		dir, ok := FindActiveMTCommonDir(mtVer, "")
 		if !ok {
-			return types.Order{}, fmt.Errorf("%s 原生通道未就绪，请先挂载内置 EA 到图表并开启自动交易", strings.ToUpper(mtVer))
+			return nil, fmt.Errorf("%s 原生通道未就绪，请先挂载内置 EA 到图表并开启自动交易", strings.ToUpper(mtVer))
 		}
 		commonDir = dir
 	}
@@ -294,69 +306,106 @@ func PlaceMTOrderViaFile(ctx context.Context, mtVer, commonDir string, req types
 	replyPath := filepath.Join(commonDir, mtReplyFilename(mtVer))
 	_ = os.Remove(replyPath)
 
-	line := fmt.Sprintf("%s|%s|%.2f|%.5f|%.5f", strings.ToUpper(string(req.Side)), req.Symbol, req.Quantity, req.StopLoss, req.TakeProfit)
 	tmpPath := cmdPath + ".tmp"
 	if err := os.WriteFile(tmpPath, []byte(line), 0o644); err != nil {
-		return types.Order{}, fmt.Errorf("写入 %s 指令失败: %w", strings.ToUpper(mtVer), err)
+		return nil, fmt.Errorf("写入 %s 指令失败: %w", strings.ToUpper(mtVer), err)
 	}
 	if err := os.Rename(tmpPath, cmdPath); err != nil {
-		return types.Order{}, fmt.Errorf("提交 %s 指令失败: %w", strings.ToUpper(mtVer), err)
+		return nil, fmt.Errorf("提交 %s 指令失败: %w", strings.ToUpper(mtVer), err)
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
-			return types.Order{}, ctx.Err()
+			return nil, ctx.Err()
 		default:
 		}
 		if raw, err := os.ReadFile(replyPath); err == nil && len(raw) > 0 {
 			_ = os.Remove(replyPath)
-			var rep struct {
-				OK           bool    `json:"ok"`
-				ID           string  `json:"id"`
-				Symbol       string  `json:"symbol"`
-				AvgFillPrice float64 `json:"avgFillPrice"`
-				Error        string  `json:"error"`
-			}
-			if jerr := json.Unmarshal(raw, &rep); jerr != nil {
-				return types.Order{}, fmt.Errorf("解析 %s 回执失败: %w", strings.ToUpper(mtVer), jerr)
-			}
-			if !rep.OK {
-				return types.Order{}, fmt.Errorf("%s EA 拒单: %s", strings.ToUpper(mtVer), rep.Error)
-			}
-			now := time.Now().UTC().Unix()
-			sym := req.Symbol
-			if rep.Symbol != "" {
-				sym = rep.Symbol
-			}
-			ordID := rep.ID
-			if ordID == "" {
-				ordID = fmt.Sprintf("%s-%d", strings.ToUpper(mtVer), time.Now().UnixNano())
-			}
-			return types.Order{
-				ID:            ordID,
-				ClientOrderID: req.ClientOrderID,
-				BrokerID:      strings.ToLower(mtVer),
-				Symbol:        sym,
-				Market:        req.Market,
-				Side:          req.Side,
-				Type:          req.Type,
-				Quantity:      req.Quantity,
-				FilledQty:     req.Quantity,
-				Price:         rep.AvgFillPrice,
-				AvgFillPrice:  rep.AvgFillPrice,
-				StopLoss:      req.StopLoss,
-				TakeProfit:    req.TakeProfit,
-				Status:        types.OrderFilled,
-				StrategyID:    req.StrategyID,
-				BotID:         req.BotID,
-				Reason:        req.Reason,
-				CreatedAt:     now,
-				UpdatedAt:     now,
-			}, nil
+			return raw, nil
 		}
 		time.Sleep(60 * time.Millisecond)
 	}
-	return types.Order{}, fmt.Errorf("等待 %s EA 回执超时（5秒），请确认图表右上角笑脸/绿色算法交易已亮起", strings.ToUpper(mtVer))
+	return nil, fmt.Errorf("等待 %s EA 回执超时（5秒），请确认图表右上角笑脸/绿色算法交易已亮起", strings.ToUpper(mtVer))
+}
+
+// PlaceMTOrderViaFile dispatches an order (or Hedging-safe CLOSE when ReduceOnly=true) directly through MetaQuotes Common/Files IPC.
+func PlaceMTOrderViaFile(ctx context.Context, mtVer, commonDir string, req types.OrderRequest) (types.Order, error) {
+	action := strings.ToUpper(string(req.Side))
+	if req.ReduceOnly {
+		action = "CLOSE"
+	}
+	line := fmt.Sprintf("%s|%s|%.2f|%.5f|%.5f", action, req.Symbol, req.Quantity, req.StopLoss, req.TakeProfit)
+	raw, err := dispatchMTFileCommand(ctx, mtVer, commonDir, line)
+	if err != nil {
+		return types.Order{}, err
+	}
+	var rep struct {
+		OK           bool    `json:"ok"`
+		ID           string  `json:"id"`
+		Symbol       string  `json:"symbol"`
+		AvgFillPrice float64 `json:"avgFillPrice"`
+		Error        string  `json:"error"`
+	}
+	if jerr := json.Unmarshal(raw, &rep); jerr != nil {
+		return types.Order{}, fmt.Errorf("解析 %s 回执失败: %w", strings.ToUpper(mtVer), jerr)
+	}
+	if !rep.OK {
+		return types.Order{}, fmt.Errorf("%s EA 拒单: %s", strings.ToUpper(mtVer), rep.Error)
+	}
+	now := time.Now().UTC().Unix()
+	sym := req.Symbol
+	if rep.Symbol != "" {
+		if canon := CanonicalFXSymbol(rep.Symbol); canon != "" {
+			sym = canon
+		} else {
+			sym = rep.Symbol
+		}
+	}
+	ordID := rep.ID
+	if ordID == "" {
+		ordID = fmt.Sprintf("%s-%d", strings.ToUpper(mtVer), time.Now().UnixNano())
+	}
+	return types.Order{
+		ID:            ordID,
+		ClientOrderID: req.ClientOrderID,
+		BrokerID:      strings.ToLower(mtVer),
+		Symbol:        sym,
+		Market:        req.Market,
+		Side:          req.Side,
+		Type:          req.Type,
+		Quantity:      req.Quantity,
+		FilledQty:     req.Quantity,
+		Price:         rep.AvgFillPrice,
+		AvgFillPrice:  rep.AvgFillPrice,
+		StopLoss:      req.StopLoss,
+		TakeProfit:    req.TakeProfit,
+		Status:        types.OrderFilled,
+		StrategyID:    req.StrategyID,
+		BotID:         req.BotID,
+		Reason:        req.Reason,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}, nil
+}
+
+// CancelMTOrderViaFile cancels a pending MT4/MT5 order directly via Common/Files IPC (zero Python).
+func CancelMTOrderViaFile(ctx context.Context, mtVer, commonDir, orderID string) error {
+	line := fmt.Sprintf("CANCEL|%s|0|0|0", strings.TrimSpace(orderID))
+	raw, err := dispatchMTFileCommand(ctx, mtVer, commonDir, line)
+	if err != nil {
+		return err
+	}
+	var rep struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if jerr := json.Unmarshal(raw, &rep); jerr != nil {
+		return fmt.Errorf("解析 %s 撤单回执失败: %w", strings.ToUpper(mtVer), jerr)
+	}
+	if !rep.OK {
+		return fmt.Errorf("%s EA 撤单失败: %s", strings.ToUpper(mtVer), rep.Error)
+	}
+	return nil
 }

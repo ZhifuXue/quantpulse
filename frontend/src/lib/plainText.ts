@@ -74,13 +74,38 @@ export function formatBrokerMode(mode: string): string {
     case 'bridge':
       return '券商接口直连';
     case 'live':
-      return '官方实盘直连';
+      return '现货实盘直连';
     case 'testnet':
-      return '官方测试盘';
+      return '现货测试盘';
+    case 'futures':
+      return '永续合约实盘';
+    case 'futures_testnet':
+      return '永续合约测试盘';
     case 'live_sync':
       return '实盘账本';
     default:
       return '模拟盘';
+  }
+}
+
+export function formatSmartOrderKind(kind: string): string {
+  switch ((kind || '').toUpperCase()) {
+    case 'PRICE_ABOVE':
+      return '涨破触发条件单';
+    case 'PRICE_BELOW':
+      return '跌破触发条件单';
+    case 'TRAILING_TP':
+      return '创高回落止盈';
+    case 'TRAILING_REBOUND':
+      return '创低反弹抄底';
+    case 'GRID':
+      return '自动网格交易';
+    case 'TWAP':
+      return '机构拆单 TWAP';
+    case 'SCHEDULED':
+      return '定时条件委托';
+    default:
+      return '智能条件单';
   }
 }
 
@@ -109,9 +134,11 @@ export function formatBrokerShortName(brokerId: string, brokers: BrokerProfile[]
     case 'mt4':
       return '黄金/外汇 (MT4)';
     case 'binance':
-      return '币安实盘';
+      return '币安 Binance';
     case 'okx':
-      return '欧易实盘';
+      return '欧易 OKX';
+    case 'bybit':
+      return 'Bybit V5';
     case 'alpaca':
       return '美股 Alpaca';
     default:
@@ -157,6 +184,8 @@ export function formatDataSource(src: string, directChina?: boolean): string {
       return '币安行情';
     case 'okx':
       return '欧易行情';
+    case 'bybit':
+      return 'Bybit行情';
     case 'mt4':
     case 'mt5':
       return '黄金外汇行情';

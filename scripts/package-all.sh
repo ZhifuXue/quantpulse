@@ -33,6 +33,7 @@ cp "$ROOT/bridges/mt4/QuantPulse_MT4_Bridge.mq4" \
    "$ROOT/bridges/mt5/QuantPulse_MT5_Bridge.mq5" \
    "$ROOT/bridges/mt5/quantpulse_mt5_bridge.py" \
    "$ROOT/bridges/ths/quantpulse_ths_qmt_bridge.py" \
+   "$ROOT/bridges/ths/quantpulse_ptrade_bridge.py" \
    "$ROOT/backend/embedded_bridges/"
 
 rm -rf "$DIST_DIR"

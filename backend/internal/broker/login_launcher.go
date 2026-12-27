@@ -197,6 +197,13 @@ func (r *Registry) startLoginWatchWithScan(
 	} else if winInfo.Found && strings.TrimSpace(prevDiag) != "" {
 		phase = "launched"
 		msg = prevDiag
+	} else if winInfo.Found {
+		phase = "launched"
+		label := winInfo.WindowTitle
+		if label == "" {
+			label = preset.ShortName
+		}
+		msg = fmt.Sprintf("已检测到您电脑上正在运行的【%s】，正在持续尝试自动接管其资金与持仓；若界面开启了加密保护，也可同时用免费同花顺电脑版或 miniQMT 登录同一资金账号实现 100%% 自动下单！", label)
 	} else if runtime.GOOS == "windows" {
 		msg = fmt.Sprintf("本机暂未检测到运行中的【%s】客户端。你可以直接点下方「3 秒免客户端实盘登录」立刻用，或下载安装免费同花顺/券商客户端后登录，后台正在自动守望，登完 2 秒自动接管！", preset.ShortName)
 	} else {
@@ -318,7 +325,7 @@ func (r *Registry) SmartConnect(
 	// Not connected yet -> reuse already-computed scan/diagnostics (NO duplicate OneClickConnect or duplicate exe launch!)
 	watch := r.startLoginWatchWithScan(ctx, id, preset, strings.TrimSpace(req.AccountID), strings.TrimSpace(req.Endpoint), res.Scan, res.Message, onWatchUpdate)
 	if strings.TrimSpace(watch.Message) != "" && res.ModeUsed == "scan_only" {
-		if !strings.Contains(res.Message, "控件加密") && !strings.Contains(res.Message, "停留在登录框") && !strings.Contains(res.Message, "管理员身份") && !strings.Contains(res.Message, "极简模式") {
+		if !strings.Contains(res.Message, "已检测到") && !strings.Contains(res.Message, "加密自绘") && !strings.Contains(res.Message, "控件加密") && !strings.Contains(res.Message, "停留在登录框") && !strings.Contains(res.Message, "管理员身份") && !strings.Contains(res.Message, "极简模式") {
 			res.Message = watch.Message
 		}
 	}

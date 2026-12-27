@@ -36,12 +36,12 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
-type PlatformKind = 'cn' | 'mt5' | 'mt4' | 'alpaca' | 'binance' | 'okx';
+type PlatformKind = 'cn' | 'mt5' | 'mt4' | 'alpaca' | 'binance' | 'okx' | 'bybit';
 type CNLoginStyle = 'desktop' | 'quick_live';
 type CNDirectChannel = 'qmt' | 'native_win32' | 'direct_api';
 
 interface UnifiedPlatformOption {
-  key: string; // e.g. "cn:guotou", "mt5", "mt4", "alpaca", "binance", "okx"
+  key: string; // e.g. "cn:guotou", "mt5", "mt4", "alpaca", "binance", "okx", "bybit"
   kind: PlatformKind;
   cnId?: string;
   label: string;
@@ -54,8 +54,9 @@ const GLOBAL_PLATFORMS: UnifiedPlatformOption[] = [
   { key: 'mt5', kind: 'mt5', label: 'MT5 外汇 / 黄金', badge: '外汇黄金', keywords: ['mt5', 'metatrader', '外汇', '黄金', 'xau', 'fx'], featured: true },
   { key: 'mt4', kind: 'mt4', label: 'MT4 外汇 / 黄金', badge: '外汇黄金', keywords: ['mt4', 'metatrader', '外汇', '黄金', 'xau', 'fx'], featured: true },
   { key: 'alpaca', kind: 'alpaca', label: '美股 Alpaca', badge: '美股', keywords: ['美股', 'alpaca', 'us', 'nasdaq', '苹果', '英伟达'], featured: true },
-  { key: 'binance', kind: 'binance', label: '币安 Binance', badge: '数字货币', keywords: ['币安', 'binance', 'btc', 'eth', '炒币', '数字货币'], featured: true },
-  { key: 'okx', kind: 'okx', label: '欧易 OKX', badge: '数字货币', keywords: ['欧易', 'okx', 'okex', 'btc', '炒币', '数字货币'], featured: true },
+  { key: 'binance', kind: 'binance', label: '币安 Binance', badge: '数字货币', keywords: ['币安', 'binance', 'btc', 'eth', '合约', '永续', '炒币', '数字货币'], featured: true },
+  { key: 'okx', kind: 'okx', label: '欧易 OKX', badge: '数字货币', keywords: ['欧易', 'okx', 'okex', 'btc', '合约', '永续', '炒币', '数字货币'], featured: true },
+  { key: 'bybit', kind: 'bybit', label: 'Bybit V5', badge: '数字货币', keywords: ['bybit', 'btc', 'eth', '合约', '永续', 'uta', '数字货币'], featured: true },
 ];
 
 const FEATURED_CN_IDS = ['guotou', 'dongcai', 'huatai', 'citic', 'cms', 'galaxy', 'gtja'];
@@ -65,14 +66,15 @@ const FALLBACK_CN_BROKERS: CNBrokerPreset[] = [
     id: 'guotou',
     name: '国投证券（原安信证券）',
     shortName: '国投证券',
-    aliases: ['安信证券', '国投安信', '安睿版'],
+    aliases: ['国投交易', '安翼', '安信证券', '国投安信', '安睿版'],
     featured: true,
     qmtSupported: true,
-    officialDownloadUrl: 'https://www.essence.com.cn/download?type=1',
+    ptradeSupported: true,
+    officialDownloadUrl: 'https://www.essence.com.cn/download?type=2',
     thsNameHint: '同花顺列表选【国投证券】（老版本叫【安信证券】，同一资金账号直接登录）',
     qmtKeywords: ['国投', '安信'],
     tdxKeywords: ['国投', '安信'],
-    note: '支持国投证券桌面客户端直连、同花顺免配置直连、miniQMT 及 3 秒免客户端实盘。',
+    note: '支持国投证券官方 miniQMT、恒生 PTrade 桥接、同花顺免配置直连及 3 秒免客户端实盘。',
   },
 ];
 
@@ -113,7 +115,7 @@ export const BrokersAndAI: React.FC<Props> = ({
   const [mtAccountId, setMtAccountId] = useState<string>('');
   const [mtServer, setMtServer] = useState<string>('');
 
-  const [restMode, setRestMode] = useState<'live' | 'testnet' | 'paper'>('live');
+  const [restMode, setRestMode] = useState<'live' | 'testnet' | 'futures' | 'futures_testnet' | 'paper'>('live');
   const [restKey, setRestKey] = useState<string>('');
   const [restSecret, setRestSecret] = useState<string>('');
   const [restPassphrase, setRestPassphrase] = useState<string>('');
@@ -221,10 +223,11 @@ export const BrokersAndAI: React.FC<Props> = ({
         shortName: custom,
         aliases: [],
         qmtSupported: true,
+        ptradeSupported: true,
         thsNameHint: `在免费同花顺电脑版顶部点「委托」→ 选【${custom}】登录即可`,
         qmtKeywords: [],
         tdxKeywords: [],
-        note: `支持【${custom}】桌面客户端直连、同花顺直连及 3 秒免客户端实盘登录。`,
+        note: `支持【${custom}】桌面客户端直连、同花顺直连、QMT/PTrade 及 3 秒免客户端实盘登录。`,
       } as CNBrokerPreset;
     }
     const cid = selectedOption?.cnId;
@@ -245,6 +248,8 @@ export const BrokersAndAI: React.FC<Props> = ({
             b.mode === 'native_win32' ||
             b.mode === 'live' ||
             b.mode === 'testnet' ||
+            b.mode === 'futures' ||
+            b.mode === 'futures_testnet' ||
             b.mode === 'live_sync'))
     );
   }, [brokers]);
@@ -442,7 +447,13 @@ export const BrokersAndAI: React.FC<Props> = ({
     : activeCNPreset.shortName;
 
   const restPlatformName =
-    activeKind === 'alpaca' ? '美股 Alpaca' : activeKind === 'binance' ? '币安 Binance' : '欧易 OKX';
+    activeKind === 'alpaca'
+      ? '美股 Alpaca'
+      : activeKind === 'binance'
+        ? '币安 Binance'
+        : activeKind === 'bybit'
+          ? 'Bybit V5'
+          : '欧易 OKX';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -465,7 +476,7 @@ export const BrokersAndAI: React.FC<Props> = ({
               登录交易账户
             </h2>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
-              像 MT4 / MT5 一样简单：搜券商 → 选方式 → 点一下立即登录实盘（覆盖 A 股 100+ 券商、MT5/MT4、美股、币安/欧易）
+              像 MT4 / MT5 一样简单：搜券商 → 选方式 → 点一下立即登录实盘（覆盖 A 股 100+ 券商 QMT/PTrade、MT5/MT4、美股、币安/欧易/Bybit 现货与永续）
             </div>
           </div>
           <a
@@ -487,7 +498,7 @@ export const BrokersAndAI: React.FC<Props> = ({
               style={{ flex: 1, minWidth: 240, height: 40, fontSize: 13.5 }}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="🔍 搜任意券商或交易平台（如：国投证券、东财、华泰、中信、MT5、币安、美股...）"
+              placeholder="🔍 搜任意券商或交易平台（如：国投证券、东财、华泰、中信、MT5、币安、欧易、Bybit、美股...）"
             />
             <select
               id="select-cn-broker"
@@ -566,8 +577,10 @@ export const BrokersAndAI: React.FC<Props> = ({
           {activeKind === 'cn' && (
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>
-                  🇨🇳 {cnDisplayTitle} · 实盘登录
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 700, fontSize: 15 }}>🇨🇳 {cnDisplayTitle} · 实盘登录</span>
+                  {activeCNPreset.qmtSupported && <span className="qp-tag blue" style={{ fontSize: 11 }}>支持 miniQMT</span>}
+                  {activeCNPreset.ptradeSupported && <span className="qp-tag green" style={{ fontSize: 11 }}>支持恒生 PTrade</span>}
                 </div>
                 <div className="qp-seg">
                   <button
@@ -645,9 +658,9 @@ export const BrokersAndAI: React.FC<Props> = ({
                       </>
                     ) : (
                       <>
-                        支持桌面已安装的<strong>国投安睿版 / 通达信 / 东财 / 华泰 / 同花顺 / miniQMT</strong>：点登录会自动寻找或打开桌面端并按 <strong>F12</strong> 唤起交易框，输完密码 2 秒自动接管！
+                        支持桌面已安装的<strong>国投交易（安翼） / 国投通达信（安睿版） / 东财 / 华泰 / 同花顺 / miniQMT / 恒生 PTrade</strong>：点登录会自动识别运行中的客户端并接管，未打开时自动唤起登录窗口！
                         {scanState?.detectedBrokerName && (
-                          <span style={{ color: 'var(--positive)', fontWeight: 650, marginLeft: 6 }}>
+                          <span style={{ color: 'var(--emerald)', fontWeight: 650, marginLeft: 6 }}>
                             （已发现本机运行中的【{scanState.detectedBrokerName}】）
                           </span>
                         )}
@@ -723,8 +736,12 @@ export const BrokersAndAI: React.FC<Props> = ({
           {/* ─── CASE B: MT5 / MT4 FOREX & GOLD ─── */}
           {(activeKind === 'mt5' || activeKind === 'mt4') && (
             <>
-              <div style={{ fontWeight: 700, fontSize: 15 }}>
-                🥇 {activeKind.toUpperCase()} 外汇 / 黄金实盘登录
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 700, fontSize: 15 }}>
+                  🥇 {activeKind.toUpperCase()} 外汇 / 黄金实盘登录
+                </span>
+                <span className="qp-tag blue" style={{ fontSize: 11 }}>自动适配 FOK/IOC 成交模式</span>
+                <span className="qp-tag green" style={{ fontSize: 11 }}>支持锁仓精准平仓 · 品种后缀自动识别</span>
               </div>
               <div className="qp-grid-2">
                 <div>
@@ -777,32 +794,65 @@ export const BrokersAndAI: React.FC<Props> = ({
             </>
           )}
 
-          {/* ─── CASE C: US ALPACA / BINANCE / OKX (ZERO CLIENT) ─── */}
-          {(activeKind === 'alpaca' || activeKind === 'binance' || activeKind === 'okx') && (
+          {/* ─── CASE C: US ALPACA / BINANCE / OKX / BYBIT (ZERO CLIENT) ─── */}
+          {(activeKind === 'alpaca' || activeKind === 'binance' || activeKind === 'okx' || activeKind === 'bybit') && (
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <div style={{ fontWeight: 700, fontSize: 15 }}>
-                  {activeKind === 'alpaca' ? '🇺🇸' : '₿'} {restPlatformName} · 直连登录（免装客户端）
+                  {activeKind === 'alpaca' ? '🇺🇸' : '₿'} {restPlatformName} · 直连登录（免装客户端 · 精度自动对齐）
                 </div>
-                <div className="qp-seg">
-                  <button
-                    type="button"
-                    className={`qp-seg-btn ${restMode === 'live' ? 'active' : ''}`}
-                    onClick={() => setRestMode('live')}
-                  >
-                    真钱实盘
-                  </button>
-                  <button
-                    type="button"
-                    className={`qp-seg-btn ${restMode !== 'live' ? 'active' : ''}`}
-                    onClick={() => setRestMode(activeKind === 'alpaca' ? 'paper' : 'testnet')}
-                  >
-                    免费测试盘
-                  </button>
-                </div>
+                {activeKind === 'alpaca' ? (
+                  <div className="qp-seg">
+                    <button
+                      type="button"
+                      className={`qp-seg-btn ${restMode === 'live' ? 'active' : ''}`}
+                      onClick={() => setRestMode('live')}
+                    >
+                      真钱实盘
+                    </button>
+                    <button
+                      type="button"
+                      className={`qp-seg-btn ${restMode !== 'live' ? 'active' : ''}`}
+                      onClick={() => setRestMode('paper')}
+                    >
+                      免费 Paper 模拟
+                    </button>
+                  </div>
+                ) : (
+                  <div className="qp-seg">
+                    <button
+                      type="button"
+                      className={`qp-seg-btn ${restMode === 'live' ? 'active' : ''}`}
+                      onClick={() => setRestMode('live')}
+                    >
+                      现货实盘
+                    </button>
+                    <button
+                      type="button"
+                      className={`qp-seg-btn ${restMode === 'futures' ? 'active' : ''}`}
+                      onClick={() => setRestMode('futures')}
+                    >
+                      USDT永续实盘
+                    </button>
+                    <button
+                      type="button"
+                      className={`qp-seg-btn ${restMode === 'testnet' ? 'active' : ''}`}
+                      onClick={() => setRestMode('testnet')}
+                    >
+                      现货测试盘
+                    </button>
+                    <button
+                      type="button"
+                      className={`qp-seg-btn ${restMode === 'futures_testnet' ? 'active' : ''}`}
+                      onClick={() => setRestMode('futures_testnet')}
+                    >
+                      永续测试盘
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {smartSplitTip && <div style={{ fontSize: 12.5, color: 'var(--positive)', fontWeight: 600 }}>{smartSplitTip}</div>}
+              {smartSplitTip && <div style={{ fontSize: 12.5, color: 'var(--emerald)', fontWeight: 600 }}>{smartSplitTip}</div>}
 
               <div
                 style={{
@@ -854,7 +904,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                       runSmartConnect('rest_api', {
                         brokerId: activeKind,
                         connectStyle: 'api_auto',
-                        mode: activeKind === 'alpaca' && restMode === 'testnet' ? 'paper' : restMode,
+                        mode: activeKind === 'alpaca' && restMode !== 'live' ? 'paper' : restMode,
                         apiKey: restKey,
                         apiSecret: restSecret,
                         passphrase: restPassphrase,
@@ -865,7 +915,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                     {wizBusy === 'rest_api' ? '正在验证并登录...' : `⚡ 立即登录【${restPlatformName}】`}
                   </button>
                   <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    {scanState?.detectedProxy ? `已自动识别代理 ${scanState.detectedProxy}` : '官方云端直连，自动区分实盘与测试盘'}
+                    {scanState?.detectedProxy ? `已自动识别代理 ${scanState.detectedProxy}` : '自动校偏防 -1021 · 自动对齐精度防拒单 · 支持现货/永续'}
                   </span>
                 </div>
                 <span style={{ fontSize: 12, color: 'var(--danger)', fontWeight: 600 }}>
@@ -887,20 +937,24 @@ export const BrokersAndAI: React.FC<Props> = ({
               lineHeight: 1.6,
               background:
                 wizResult?.connected || watchState?.phase === 'connected'
-                  ? 'var(--positive-soft)'
+                  ? 'var(--emerald-soft)'
                   : 'var(--accent-soft)',
               border: `1px solid ${
-                wizResult?.connected || watchState?.phase === 'connected' ? '#6ee7b7' : 'var(--accent-border)'
+                wizResult?.connected || watchState?.phase === 'connected' ? 'var(--emerald-border)' : 'var(--accent-border)'
               }`,
-              color:
-                wizResult?.connected || watchState?.phase === 'connected' ? '#065f46' : 'var(--text-primary)',
+              color: 'var(--text-primary)',
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span style={{ fontWeight: 600 }}>
+              <span
+                style={{
+                  fontWeight: 600,
+                  color: wizResult?.connected || watchState?.phase === 'connected' ? 'var(--emerald)' : 'var(--text-primary)',
+                }}
+              >
                 {wizResult?.message || watchState?.message}
               </span>
               {(wizResult?.connected || watchState?.phase === 'connected') && onGoHome && (
@@ -927,7 +981,6 @@ export const BrokersAndAI: React.FC<Props> = ({
                   target="_blank"
                   rel="noreferrer"
                   className="qp-btn qp-btn-sm"
-                  style={{ background: '#ffffff', textDecoration: 'none' }}
                 >
                   📥 下载免费同花顺电脑版（支持 100+ 券商）↗
                 </a>
@@ -937,7 +990,6 @@ export const BrokersAndAI: React.FC<Props> = ({
                     target="_blank"
                     rel="noreferrer"
                     className="qp-btn qp-btn-sm"
-                    style={{ background: '#ffffff', textDecoration: 'none' }}
                   >
                     📥 {activeCNPreset.shortName}官网电脑端 ↗
                   </a>
@@ -972,7 +1024,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                 style={{
                   padding: '12px 14px',
                   borderRadius: 10,
-                  border: '1px solid var(--border-subtle)',
+                  border: '1px solid var(--border-hairline)',
                   background: 'var(--bg-canvas)',
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -982,7 +1034,7 @@ export const BrokersAndAI: React.FC<Props> = ({
               >
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 13.5 }}>
-                    <span className="qp-dot green" />
+                    <span className="qp-dot ok" />
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
@@ -1008,14 +1060,14 @@ export const BrokersAndAI: React.FC<Props> = ({
       {activeKind === 'cn' && (
         <details className="qp-drawer" id="drawer-cn-downloads">
           <summary>
-            <span>📥 还没装电脑交易端？正版客户端下载 &amp; 免费开通官方 QMT</span>
+            <span>📥 还没装电脑交易端？正版客户端下载 &amp; 免费开通官方 QMT / 恒生 PTrade</span>
             <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-muted)' }}>点此展开</span>
           </summary>
           <div className="qp-drawer-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.65 }}>
               <strong>最省事方案</strong>：装一个免费「同花顺电脑版」，顶部点「委托」→ 选【{activeCNPreset.shortName}】登录，1 个软件支持全国 100+ 券商！
               <br />
-              <strong>最稳方案（机构级）</strong>：联系客户经理免费开通【{activeCNPreset.shortName}】<strong>miniQMT 极简版</strong>，支持锁屏 24 小时稳定自动下单。
+              <strong>最稳方案（机构级）</strong>：联系客户经理免费开通【{activeCNPreset.shortName}】<strong>miniQMT 极简版</strong>或<strong>恒生 PTrade</strong>，支持锁屏 24 小时稳定自动下单。
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <a
@@ -1038,6 +1090,13 @@ export const BrokersAndAI: React.FC<Props> = ({
                   📥 {activeCNPreset.shortName}官网电脑端 ↗
                 </a>
               )}
+              <a
+                href="/api/bridges?id=ptrade_bridge&download=1"
+                className="qp-btn qp-btn-sm"
+                style={{ textDecoration: 'none' }}
+              >
+                📥 下载恒生 PTrade 桥接脚本
+              </a>
               <button type="button" id="btn-copy-qmt-script" className="qp-btn qp-btn-sm" onClick={copyQMTActivationMsg}>
                 📋 复制免费开 QMT 话术
               </button>
@@ -1160,7 +1219,7 @@ export const BrokersAndAI: React.FC<Props> = ({
           )}
 
           {/* Crypto / US optional proxy & IP helper */}
-          {(activeKind === 'alpaca' || activeKind === 'binance' || activeKind === 'okx') && (
+          {(activeKind === 'alpaca' || activeKind === 'binance' || activeKind === 'okx' || activeKind === 'bybit') && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <a
@@ -1169,7 +1228,9 @@ export const BrokersAndAI: React.FC<Props> = ({
                       ? 'https://app.alpaca.markets/signup'
                       : activeKind === 'binance'
                         ? 'https://www.binance.com/zh-CN/my/settings/api-management'
-                        : 'https://www.okx.com/cn/account/my-api'
+                        : activeKind === 'bybit'
+                          ? 'https://www.bybit.com/app/user/api-management'
+                          : 'https://www.okx.com/cn/account/my-api'
                   }
                   target="_blank"
                   rel="noreferrer"
@@ -1183,7 +1244,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                     {fetchingIp ? '获取中...' : '📋 复制本机上网 IP'}
                   </button>
                 )}
-                {publicIpInfo && <span className="mono" style={{ fontSize: 12, color: 'var(--positive)' }}>{publicIpInfo}</span>}
+                {publicIpInfo && <span className="mono" style={{ fontSize: 12, color: 'var(--emerald)' }}>{publicIpInfo}</span>}
               </div>
               <input className="qp-input mono" value={restProxy} onChange={(e) => setRestProxy(e.target.value)} placeholder={scanState?.detectedProxy || '上网代理地址（留空自动探测）'} />
             </div>

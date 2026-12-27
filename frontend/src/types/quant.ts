@@ -177,6 +177,7 @@ export interface CNBrokerPreset {
   aliases: string[];
   featured?: boolean;
   qmtSupported: boolean;
+  ptradeSupported?: boolean;
   officialDownloadUrl?: string;
   thsNameHint: string;
   qmtKeywords: string[];
@@ -603,6 +604,46 @@ export interface ParseHoldingsResponse {
   message: string;
 }
 
+export type SmartOrderKind =
+  | 'PRICE_ABOVE'
+  | 'PRICE_BELOW'
+  | 'TRAILING_TP'
+  | 'TRAILING_REBOUND'
+  | 'GRID'
+  | 'TWAP'
+  | 'SCHEDULED';
+
+export interface SmartOrder {
+  id: string;
+  name: string;
+  brokerId: string;
+  symbol: string;
+  displayName?: string;
+  market: MarketClass;
+  kind: SmartOrderKind;
+  side: 'BUY' | 'SELL';
+  status: 'active' | 'paused' | 'completed' | 'error';
+  quantity: number;
+  orderAmount?: number;
+  triggerPrice?: number;
+  trailPct?: number;
+  peakPrice?: number;
+  lowerPrice?: number;
+  upperPrice?: number;
+  gridCount?: number;
+  lastGridLevel: number;
+  slices?: number;
+  executedSlices?: number;
+  intervalSec?: number;
+  nextRunAt?: number;
+  scheduleTime?: string;
+  lastPrice?: number;
+  triggeredCount: number;
+  lastNote?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface BootstrapData {
   preferences: UserPreferences;
   watchlist: WatchlistItem[];
@@ -620,6 +661,8 @@ export interface BootstrapData {
   marketPresets: MarketFrequencyProfile[];
   scripts: CustomScript[];
   bots: BotInstance[];
+  smartOrders?: SmartOrder[];
+  webhookToken?: string;
   risk: RiskConfig;
   aiConfig: AIConfig;
   aiProviders: AIProviderPreset[];

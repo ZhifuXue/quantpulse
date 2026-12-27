@@ -235,13 +235,17 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 		seenQMT := map[string]bool{}
 		seenXD := map[string]bool{}
 		seenTDX := map[string]bool{}
+		seenRunning := map[string]bool{}
 		recordRunningExe := func(exePath string) {
 			exePath = strings.TrimSpace(exePath)
 			if exePath == "" {
 				return
 			}
 			base := strings.ToLower(filepath.Base(exePath))
-			res.RunningBrokers = append(res.RunningBrokers, filepath.Base(exePath))
+			if !seenRunning[strings.ToLower(exePath)] {
+				seenRunning[strings.ToLower(exePath)] = true
+				res.RunningBrokers = append(res.RunningBrokers, filepath.Base(exePath))
+			}
 			dir := filepath.Dir(exePath)
 			if strings.Contains(base, "xtminiqmt") || strings.Contains(base, "xtitclient") || strings.Contains(base, "xtquant") {
 				for _, cand := range []string{
@@ -265,16 +269,16 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 						}
 					}
 				}
-			} else if base == "xiadan.exe" && !seenXD[exePath] {
+			} else if strings.Contains(base, "xiadan") && strings.HasSuffix(base, ".exe") && !seenXD[exePath] {
 				seenXD[exePath] = true
 				res.XiadanPaths = append(res.XiadanPaths, exePath)
-			} else if (base == "tc.exe" || base == "tdxw.exe" || strings.Contains(base, "essence") || strings.Contains(base, "sdic") || strings.Contains(base, "anxin") || strings.Contains(base, "axzq") || strings.Contains(base, "gtzq")) && !seenTDX[exePath] {
+			} else if IsLikelyBrokerExePath(exePath) && !seenTDX[exePath] {
 				seenTDX[exePath] = true
 				res.TDXPaths = append(res.TDXPaths, exePath)
 			}
 		}
 
-		// Fast <5ms crash-safe Win32 scan catches running QMT/xiadan/broker windows & exact exe paths immediately!
+		// 1. Fast <5ms crash-safe Win32 window scan catches running 国投交易/安翼/QMT/xiadan/broker windows immediately!
 		if winInfo := DetectNativeWin32Broker(); winInfo.Found {
 			res.NativeWin32Window = winInfo.WindowTitle
 			if winInfo.ExePath != "" {
@@ -282,20 +286,19 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 			}
 			if detected, ok := DetectCNBrokerFromHint(winInfo.WindowTitle, winInfo.ExePath); ok {
 				res.DetectedBrokerName = detected.Name
+			} else if winInfo.WindowTitle != "" {
+				res.DetectedBrokerName = winInfo.WindowTitle
 			} else if winInfo.ClientKind == "ths_xiadan" {
 				res.DetectedBrokerName = "同花顺通用实盘"
 			}
 		}
 
-		// Secondary live process + Desktop/Start Menu shortcut scan (<2.2s): catches ALL installed/running broker clients
-		// regardless of install drive (including 国投证券安睿版, 东财, 华泰, 中信, 招商, 银河, 国君, 广发, 同花顺, QMT)!
 		recordCandidateExe := func(exePath string) {
 			exePath = strings.TrimSpace(exePath)
 			if exePath == "" {
 				return
 			}
 			recordRunningExe(exePath)
-			// Also check sibling xiadan.exe / Tc.exe / TdxW.exe / userdata_mini in the same broker folder!
 			dir := filepath.Dir(exePath)
 			for _, sib := range []string{
 				filepath.Join(dir, "xiadan.exe"),
@@ -319,44 +322,41 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 			}
 		}
 
-		pctx, pcancel := context.WithTimeout(ctx, 2400*time.Millisecond)
-		psScript := `
-$pat = 'XtMiniQmt|XtItClient|XtQuant|PTrade|xiadan|Tc\.exe|TdxW|hexin|mainfree|EastMoney|EmTrade|Essence|SDIC|AnXin|axzq|gtzq|HTZQ|ZLCFT|CITICS|GTJA|CMSChina|GFZQ|YHZQ|HTSEC|PAZQ|SWHY|XYZQ|国投|安信|同花顺|通达信|东财|东方财富|华泰|涨乐|中信|国泰君安|君弘|招商|智远|广发|银河|海通|平安|申万|兴业|中金|QMT|迅投'
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pat -or $_.ExecutablePath -match $pat } | Select-Object -ExpandProperty ExecutablePath
-try {
-  $sh = New-Object -ComObject WScript.Shell
-  $roots = @("$env:USERPROFILE\Desktop", "$env:PUBLIC\Desktop", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")
-  foreach ($r in $roots) {
-    if (Test-Path $r) {
-      Get-ChildItem -Path $r -Filter '*.lnk' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pat } | ForEach-Object {
-        try {
-          $t = $sh.CreateShortcut($_.FullName).TargetPath
-          if ($t -and (Test-Path $t)) { Write-Output $t }
-        } catch {}
-      }
-    }
-  }
-} catch {}
-`
-		psCmd := exec.CommandContext(pctx, "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript)
-		configureBackgroundCmd(psCmd)
-		if rawOut, perr := psCmd.Output(); perr == nil {
-			for _, ln := range strings.Split(string(rawOut), "\n") {
-				ln = strings.TrimSpace(ln)
-				if ln == "" {
-					continue
+		// 2. Native <5ms Toolhelp32 running process scan (100% UTF-8, zero PowerShell — catches tray-minimized 国投交易 too!)
+		for _, procExe := range ScanWindowsRunningBrokerProcs() {
+			recordCandidateExe(procExe)
+			if res.DetectedBrokerName == "" {
+				if detected, ok := DetectCNBrokerFromHint(procExe); ok {
+					res.DetectedBrokerName = detected.Name
 				}
-				recordCandidateExe(ln)
+			}
+		}
+
+		// 3. Native <15ms Windows Registry Uninstall scanner (HKLM/WOW6432Node/HKCU — 100% UTF-8, finds 国投交易/安翼/同花顺/东财/QMT anywhere!)
+		for _, inst := range ScanWindowsInstalledBrokers() {
+			if inst.ExePath != "" {
+				recordCandidateExe(inst.ExePath)
+			}
+			if res.DetectedBrokerName == "" {
+				if detected, ok := DetectCNBrokerFromHint(inst.DisplayName, inst.ExePath, inst.InstallDir); ok {
+					res.DetectedBrokerName = detected.Name
+				}
+			}
+		}
+
+		// 4. UTF-8 Desktop + All-Users Start Menu (ProgramData) shortcut scanner fallback when needed
+		if len(res.QMTDirs) == 0 && len(res.XiadanPaths) == 0 && len(res.TDXPaths) == 0 {
+			for _, lnkTarget := range ScanWindowsShortcutsUTF8(ctx) {
+				recordCandidateExe(lnkTarget)
 				if res.DetectedBrokerName == "" {
-					if detected, ok := DetectCNBrokerFromHint(ln); ok {
+					if detected, ok := DetectCNBrokerFromHint(lnkTarget); ok {
 						res.DetectedBrokerName = detected.Name
 					}
 				}
 			}
 		}
-		pcancel()
 
-		// Also check user profile & AppData roots in addition to C:\..G:\
+		// 5. Also check user profile, AppData, and C:\..G:\ roots (both Chinese and ASCII/Pinyin broker folder names!)
 		extraRoots := []string{}
 		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
 			extraRoots = append(extraRoots, home, filepath.Join(home, "Desktop"))
@@ -416,6 +416,7 @@ try {
 				filepath.Join(root, "*", "xiadan.exe"),
 				filepath.Join(root, "*", "*", "xiadan.exe"),
 				filepath.Join(root, "Program Files*", "*", "xiadan.exe"),
+				filepath.Join(root, "Program Files*", "*", "*", "xiadan.exe"),
 			} {
 				if hits, err := filepath.Glob(pat); err == nil {
 					for _, h := range hits {
@@ -426,12 +427,18 @@ try {
 					}
 				}
 			}
-			tdxKeywords := append([]string{"国投", "安信", "智远", "东财", "东方财富", "华泰", "中信", "招商", "广发", "银河", "国泰", "平安", "海通", "申万", "兴业"}, preset.TDXKeywords...)
+			tdxKeywords := append([]string{
+				"国投", "安翼", "安睿", "安信", "axzq", "gtzq", "sdic", "essence", "anyi",
+				"智远", "东财", "东方财富", "华泰", "中信", "招商", "广发", "银河", "国泰", "平安", "海通", "申万", "兴业", "tdx",
+			}, preset.TDXKeywords...)
+			seenKW := map[string]bool{}
 			for _, kw := range tdxKeywords {
 				kw = strings.TrimSpace(kw)
-				if kw == "" {
+				lkw := strings.ToLower(kw)
+				if lkw == "" || seenKW[lkw] {
 					continue
 				}
+				seenKW[lkw] = true
 				for _, exe := range []string{"Tc.exe", "TdxW.exe"} {
 					for _, pat := range []string{
 						filepath.Join(root, "*"+kw+"*", exe),
@@ -470,12 +477,12 @@ try {
 		parts = append(parts, fmt.Sprintf("发现 %d 个券商官方 miniQMT 量化接口", len(res.QMTDirs)))
 	}
 	if res.NativeWin32Window != "" {
-		parts = append(parts, "发现运行中的券商交易端窗口（可免 Python 原生直连）")
+		parts = append(parts, fmt.Sprintf("发现运行中的券商交易端【%s】", res.NativeWin32Window))
 	} else if len(res.XiadanPaths) > 0 {
 		parts = append(parts, fmt.Sprintf("发现 %d 个同花顺下单端", len(res.XiadanPaths)))
 	}
 	if len(res.TDXPaths) > 0 {
-		parts = append(parts, fmt.Sprintf("发现 %d 个券商通达信/智远端", len(res.TDXPaths)))
+		parts = append(parts, fmt.Sprintf("发现 %d 个已安装的券商桌面客户端", len(res.TDXPaths)))
 	}
 	if res.MT5StateReady || len(res.MT5ExpertsDirs) > 0 {
 		parts = append(parts, "检测到 MT5 终端")
@@ -634,7 +641,7 @@ func (r *Registry) OneClickConnect(ctx context.Context, req OneClickConnectReque
 		return r.oneClickConnectCN(ctx, id, ad, req)
 	case "mt4", "mt5":
 		return r.oneClickConnectMT(ctx, id, ad, req)
-	case "binance", "okx", "alpaca":
+	case "binance", "okx", "bybit", "alpaca":
 		return r.oneClickConnectRestAPI(ctx, id, ad, req)
 	default:
 		prof := ad.Profile()
@@ -1082,7 +1089,7 @@ func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
 		})
 		return cerr == nil && res.Connected
 
-	case "binance", "okx", "alpaca":
+	case "binance", "okx", "bybit", "alpaca":
 		if !prof.HasAPIKey {
 			return false
 		}
@@ -1231,10 +1238,9 @@ func (r *Registry) oneClickConnectRestAPI(ctx context.Context, id string, ad Ada
 	endpointFor := func(m string) string {
 		switch id {
 		case "binance":
-			if m == "testnet" {
-				return "https://testnet.binance.vision"
-			}
-			return "https://api.binance.com"
+			return binanceDefaultEndpoint(m)
+		case "bybit":
+			return bybitDefaultEndpoint(m)
 		case "alpaca":
 			if m == "live" {
 				return "https://api.alpaca.markets"
@@ -1278,11 +1284,19 @@ func (r *Registry) oneClickConnectRestAPI(ctx context.Context, id string, ad Ada
 
 	// Step 3: If auth rejected (e.g. user pasted a Testnet/Paper key while Live was selected, or vice-versa), auto-probe opposite environment!
 	if terr != nil && !isNetworkError(terr) {
-		altMode := "testnet"
-		if id == "alpaca" {
-			altMode = "paper"
-		}
-		if desiredMode != "live" {
+		var altMode string
+		switch desiredMode {
+		case "live":
+			if id == "alpaca" {
+				altMode = "paper"
+			} else {
+				altMode = "testnet"
+			}
+		case "futures":
+			altMode = "futures_testnet"
+		case "futures_testnet":
+			altMode = "futures"
+		default:
 			altMode = "live"
 		}
 		if _, altMsg, altErr := tryConfigureAndTest(altMode, detectedProxy); altErr == nil {
@@ -1303,7 +1317,9 @@ func (r *Registry) oneClickConnectRestAPI(ctx context.Context, id string, ad Ada
 		} else {
 			tips = append(tips, "请核对 API Key / Secret 是否复制完整（OKX 还需填写自设 Passphrase）")
 			if id == "binance" {
-				tips = append(tips, "币安必须绑定当前出口 IP 才能开通现货交易权限：点下方「一键复制本机出口 IP」粘贴进币安白名单")
+				tips = append(tips, "币安必须绑定当前出口 IP 才能开通现货/合约交易权限：点下方「一键复制本机出口 IP」粘贴进币安白名单")
+			} else if id == "bybit" {
+				tips = append(tips, "Bybit V5 需勾选「统一交易账户 (UTA) 读写权限」并确认未触发 IP 白名单限制")
 			}
 		}
 		return OneClickConnectResponse{
@@ -1412,7 +1428,7 @@ func (r *Registry) SyncLiveHoldings(ctx context.Context, req SyncLiveHoldingsReq
 	}
 
 	currency := "CNY"
-	if id == "mt4" || id == "mt5" || id == "binance" || id == "okx" || id == "alpaca" {
+	if id == "mt4" || id == "mt5" || id == "binance" || id == "okx" || id == "bybit" || id == "alpaca" {
 		currency = "USD"
 	}
 

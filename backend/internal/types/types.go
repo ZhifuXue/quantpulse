@@ -330,6 +330,51 @@ type AuditEvent struct {
 	Details   string `json:"details,omitempty"`
 }
 
+// SmartOrderKind identifies an institutional algorithmic or conditional order rule.
+type SmartOrderKind string
+
+const (
+	SmartPriceAbove      SmartOrderKind = "PRICE_ABOVE"      // 价格涨破触发
+	SmartPriceBelow      SmartOrderKind = "PRICE_BELOW"      // 价格跌破触发
+	SmartTrailingTP      SmartOrderKind = "TRAILING_TP"      // 创高回落止盈
+	SmartTrailingRebound SmartOrderKind = "TRAILING_REBOUND" // 创低反弹抄底
+	SmartGrid            SmartOrderKind = "GRID"             // 自动网格交易
+	SmartTWAP            SmartOrderKind = "TWAP"             // 机构 TWAP 拆单
+	SmartScheduled       SmartOrderKind = "SCHEDULED"        // 定时条件委托
+)
+
+// SmartOrder represents a persisted conditional, trailing, grid, TWAP, or scheduled algorithmic order.
+type SmartOrder struct {
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	BrokerID       string         `json:"brokerId"`
+	Symbol         string         `json:"symbol"`
+	DisplayName    string         `json:"displayName,omitempty"`
+	Market         MarketClass    `json:"market"`
+	Kind           SmartOrderKind `json:"kind"`
+	Side           Side           `json:"side"`
+	Status         string         `json:"status"` // active | paused | completed | error
+	Quantity       float64        `json:"quantity"`
+	OrderAmount    float64        `json:"orderAmount,omitempty"`
+	TriggerPrice   float64        `json:"triggerPrice,omitempty"`
+	TrailPct       float64        `json:"trailPct,omitempty"`
+	PeakPrice      float64        `json:"peakPrice,omitempty"`
+	LowerPrice     float64        `json:"lowerPrice,omitempty"`
+	UpperPrice     float64        `json:"upperPrice,omitempty"`
+	GridCount      int            `json:"gridCount,omitempty"`
+	LastGridLevel  int            `json:"lastGridLevel"`
+	Slices         int            `json:"slices,omitempty"`
+	ExecutedSlices int            `json:"executedSlices,omitempty"`
+	IntervalSec    int            `json:"intervalSec,omitempty"`
+	NextRunAt      int64          `json:"nextRunAt,omitempty"`
+	ScheduleTime   string         `json:"scheduleTime,omitempty"`
+	LastPrice      float64        `json:"lastPrice,omitempty"`
+	TriggeredCount int            `json:"triggeredCount"`
+	LastNote       string         `json:"lastNote,omitempty"`
+	CreatedAt      int64          `json:"createdAt"`
+	UpdatedAt      int64          `json:"updatedAt"`
+}
+
 func NowUnix() int64 {
 	return time.Now().UTC().Unix()
 }

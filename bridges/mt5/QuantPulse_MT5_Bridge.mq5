@@ -4,7 +4,7 @@
 //|                                     https://github.com/ZhifuXue  |
 //+------------------------------------------------------------------+
 #property copyright "QuantPulse Open Source (MIT)"
-#property version   "1.10"
+#property version   "1.50"
 #include <Trade\Trade.mqh>
 
 CTrade trade;
@@ -14,7 +14,7 @@ input string BridgeCmdFile   = "quantpulse_mt5_cmd.txt";
 input string BridgeOutFile   = "quantpulse_mt5_reply.json";
 input string BridgeStateFile = "quantpulse_mt5_state.json";
 
-// Auto-resolve broker symbol suffixes such as XAUUSD -> XAUUSDm / XAUUSD.pro / GOLD
+// Auto-resolve broker symbol suffixes such as XAUUSD -> XAUUSDm / XAUUSD.pro / GOLD, NAS100 -> USTEC
 string ResolveBrokerSymbol(string reqSym)
 {
    MqlTick tick;
@@ -32,15 +32,50 @@ string ResolveBrokerSymbol(string reqSym)
          string cand = SymbolName(i, selectedOnly);
          string upperCand = cand;
          StringToUpper(upperCand);
-         if(upperCand == upperReq || StringFind(upperCand, upperReq) == 0 ||
-            (upperReq == "XAUUSD" && (StringFind(upperCand, "GOLD") == 0 || StringFind(upperCand, "XAUUSD") == 0)))
-         {
-            if(SymbolSelect(cand, true) && SymbolInfoTick(cand, tick) && tick.bid > 0)
-               return cand;
-         }
+         bool matched = (upperCand == upperReq || StringFind(upperCand, upperReq) == 0);
+         if(!matched && upperReq == "XAUUSD")
+            matched = (StringFind(upperCand, "GOLD") == 0 || StringFind(upperCand, "XAUUSD") == 0);
+         else if(!matched && upperReq == "XAGUSD")
+            matched = (StringFind(upperCand, "SILVER") == 0 || StringFind(upperCand, "XAGUSD") == 0);
+         else if(!matched && upperReq == "USOIL")
+            matched = (StringFind(upperCand, "WTI") == 0 || StringFind(upperCand, "XTIUSD") == 0 || StringFind(upperCand, "USOIL") == 0);
+         else if(!matched && upperReq == "NAS100")
+            matched = (StringFind(upperCand, "USTEC") == 0 || StringFind(upperCand, "US100") == 0 || StringFind(upperCand, "NDX") == 0);
+         else if(!matched && upperReq == "US30")
+            matched = (StringFind(upperCand, "DJ30") == 0 || StringFind(upperCand, "WS30") == 0);
+
+         if(matched && SymbolSelect(cand, true) && SymbolInfoTick(cand, tick) && tick.bid > 0)
+            return cand;
       }
    }
    return reqSym;
+}
+
+// Align lot size to broker SYMBOL_VOLUME_MIN / MAX / STEP to prevent retcode=10014 Invalid Volume
+double NormalizeVolume(string sym, double vol)
+{
+   double minVol  = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
+   double maxVol  = SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX);
+   double stepVol = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+   if(stepVol <= 0.0) stepVol = 0.01;
+   if(minVol  <= 0.0) minVol  = stepVol;
+   if(maxVol  <= 0.0) maxVol  = 100.0;
+
+   double snapped = MathFloor((vol / stepVol) + 1e-8) * stepVol;
+   if(snapped < minVol) snapped = minVol;
+   if(snapped > maxVol) snapped = maxVol;
+   int digits = (stepVol >= 1.0) ? 0 : (stepVol >= 0.1 ? 1 : 2);
+   return NormalizeDouble(snapped, digits);
+}
+
+void WriteReply(string payload)
+{
+   int rh = FileOpen(BridgeOutFile, FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);
+   if(rh != INVALID_HANDLE)
+   {
+      FileWriteString(rh, payload);
+      FileClose(rh);
+   }
 }
 
 void WriteAccountState()
@@ -72,6 +107,8 @@ void WriteAccountState()
               ",\"avgCost\":" + DoubleToString(PositionGetDouble(POSITION_PRICE_OPEN), 5) +
               ",\"currentPrice\":" + DoubleToString(PositionGetDouble(POSITION_PRICE_CURRENT), 5) +
               ",\"unrealizedPnl\":" + DoubleToString(PositionGetDouble(POSITION_PROFIT), 2) +
+              ",\"stopLoss\":" + DoubleToString(PositionGetDouble(POSITION_SL), 5) +
+              ",\"takeProfit\":" + DoubleToString(PositionGetDouble(POSITION_TP), 5) +
               ",\"ticket\":" + IntegerToString((long)ticket) + "}";
    }
    json += "]}";
@@ -85,7 +122,7 @@ int OnInit()
    trade.SetDeviationInPoints(MaxDeviation);
    EventSetMillisecondTimer(200);
    WriteAccountState();
-   Print("[QuantPulse MT5 Bridge] Ready (Native Go zero-Python Common/Files IPC enabled).");
+   Print("[QuantPulse MT5 Bridge v1.50] Ready (Auto Filling Mode + Hedging Close + Modify/Cancel + Native IPC).");
    return(INIT_SUCCEEDED);
 }
 
@@ -110,26 +147,104 @@ void OnTimer()
    FileDelete(BridgeCmdFile, FILE_COMMON);
 
    string parts[];
-   if(StringSplit(line, '|', parts) < 3) return;
-   string side = parts[0];
-   string sym  = ResolveBrokerSymbol(parts[1]);
-   double vol  = NormalizeDouble(StringToDouble(parts[2]), 2);
-   double sl   = (ArraySize(parts) > 3) ? StringToDouble(parts[3]) : 0.0;
-   double tp   = (ArraySize(parts) > 4) ? StringToDouble(parts[4]) : 0.0;
+   int n = StringSplit(line, '|', parts);
+   if(n < 2) return;
+   string action = parts[0];
+   StringToUpper(action);
 
+   // 1. CANCEL|<orderTicket>
+   if(action == "CANCEL")
+   {
+      ulong ticket = (ulong)StringToInteger(parts[1]);
+      bool ok = trade.OrderDelete(ticket);
+      if(ok)
+         WriteReply(StringFormat("{\"ok\":true,\"id\":\"%I64u\"}", ticket));
+      else
+         WriteReply(StringFormat("{\"ok\":false,\"error\":\"retcode=%u %s\"}", trade.ResultRetcode(), trade.ResultRetcodeDescription()));
+      return;
+   }
+
+   if(n < 3) return;
+   string sym  = ResolveBrokerSymbol(parts[1]);
+   double reqV = StringToDouble(parts[2]);
+   double sl   = (n > 3) ? StringToDouble(parts[3]) : 0.0;
+   double tp   = (n > 4) ? StringToDouble(parts[4]) : 0.0;
+
+   // Auto-detect broker's supported filling policy (FOK / IOC / RETURN) — eliminates retcode=10030!
+   trade.SetTypeFillingBySymbol(sym);
+
+   // 2. CLOSE|<symbol>|<lots> (proper ticket-level close for Hedging & Netting accounts!)
+   if(action == "CLOSE")
+   {
+      double remaining = reqV;
+      bool closeAll = (remaining <= 0.0);
+      int closedCount = 0;
+      double lastPx = 0.0;
+      ulong lastOrder = 0;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      {
+         ulong ticket = PositionGetTicket(i);
+         if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+         if(PositionGetString(POSITION_SYMBOL) != sym) continue;
+         double posVol = PositionGetDouble(POSITION_VOLUME);
+         bool ok = false;
+         if(closeAll || remaining >= posVol - 1e-6)
+         {
+            ok = trade.PositionClose(ticket, MaxDeviation);
+            if(ok) remaining -= posVol;
+         }
+         else if(remaining > 0.0)
+         {
+            double partVol = NormalizeVolume(sym, remaining);
+            ok = trade.PositionClosePartial(ticket, partVol, MaxDeviation);
+            if(ok) remaining = 0.0;
+         }
+         if(ok)
+         {
+            closedCount++;
+            lastPx = trade.ResultPrice();
+            lastOrder = trade.ResultOrder();
+         }
+         if(!closeAll && remaining <= 1e-6) break;
+      }
+      if(closedCount > 0)
+         WriteReply(StringFormat("{\"ok\":true,\"id\":\"%I64u\",\"symbol\":\"%s\",\"avgFillPrice\":%.5f}", lastOrder, sym, lastPx));
+      else
+         WriteReply(StringFormat("{\"ok\":false,\"error\":\"no matching open position to close for %s (retcode=%u)\"}", sym, trade.ResultRetcode()));
+      return;
+   }
+
+   // 3. MODIFY|<symbol>|0|<sl>|<tp>
+   if(action == "MODIFY")
+   {
+      int modCount = 0;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      {
+         ulong ticket = PositionGetTicket(i);
+         if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+         if(PositionGetString(POSITION_SYMBOL) != sym) continue;
+         double newSL = (sl > 0.0) ? sl : PositionGetDouble(POSITION_SL);
+         double newTP = (tp > 0.0) ? tp : PositionGetDouble(POSITION_TP);
+         if(trade.PositionModify(ticket, newSL, newTP))
+            modCount++;
+      }
+      if(modCount > 0)
+         WriteReply(StringFormat("{\"ok\":true,\"symbol\":\"%s\"}", sym));
+      else
+         WriteReply(StringFormat("{\"ok\":false,\"error\":\"position modify failed for %s (retcode=%u)\"}", sym, trade.ResultRetcode()));
+      return;
+   }
+
+   // 4. BUY / SELL market execution with broker-normalized lot step & filling policy
+   double vol = NormalizeVolume(sym, reqV);
    bool ok = false;
-   if(side == "BUY")
+   if(action == "BUY")
       ok = trade.Buy(vol, sym, 0.0, sl, tp, "QuantPulse MT5");
    else
       ok = trade.Sell(vol, sym, 0.0, sl, tp, "QuantPulse MT5");
 
-   int rh = FileOpen(BridgeOutFile, FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);
-   if(rh != INVALID_HANDLE)
-   {
-      if(ok)
-         FileWriteString(rh, StringFormat("{\"ok\":true,\"id\":\"%I64u\",\"symbol\":\"%s\",\"avgFillPrice\":%.5f}", trade.ResultOrder(), sym, trade.ResultPrice()));
-      else
-         FileWriteString(rh, StringFormat("{\"ok\":false,\"error\":\"retcode=%u %s (%s)\"}", trade.ResultRetcode(), trade.ResultRetcodeDescription(), sym));
-      FileClose(rh);
-   }
+   if(ok)
+      WriteReply(StringFormat("{\"ok\":true,\"id\":\"%I64u\",\"symbol\":\"%s\",\"avgFillPrice\":%.5f}", trade.ResultOrder(), sym, trade.ResultPrice()));
+   else
+      WriteReply(StringFormat("{\"ok\":false,\"error\":\"retcode=%u %s (%s)\"}", trade.ResultRetcode(), trade.ResultRetcodeDescription(), sym));
 }

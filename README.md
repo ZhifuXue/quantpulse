@@ -15,7 +15,7 @@
 ## 小白零门槛使用说明与 30 秒一键接户指南
 
 <!-- QP-README-STAMP-START -->
-> **文档随发版自动同步**：`v1.4.1` · 支持 **8 大交易接口** · **5 套官方桥接** · **8 大原生策略 / 12 专核** · **12 大可选 AI 模型**（由 `scripts/sync-portal-docs.py` 自动校验与更新）
+> **文档随发版自动同步**：`v1.5.0` · 支持 **9 大交易接口** · **6 套官方桥接** · **8 大原生策略 / 12 专核** · **12 大可选 AI 模型**（由 `scripts/sync-portal-docs.py` 自动校验与更新）
 <!-- QP-README-STAMP-END -->
 
 ### 一、从下载到真钱全托管：全市场通用 4 步
@@ -28,30 +28,34 @@
 ### 二、4 大市场 100% 全自动直连券商实盘接口攻略
 
 #### 1. A 股全国 100+ 券商全自动直连（`ths` / `tencent` · 免翻墙 · 含国投证券[原安信] / 华泰 / 中信 / 招商 / 东财等）
-- **1 键智能连接 + 登完 2 秒自动接管 + 掉线自动重连**：在「接实盘账户」选好券商（默认国投证券，下拉含 24+ 家并支持任意手输）点 **「⚡ 一键智能连接」**，自动探测已在线网关 / 官方 `miniQMT` / 标准同花顺下单端；未登录时自动拉起匹配的官方登录窗或给出正版直链并在后台 2 秒守望接管；**严格校验真实资金可读后才标记连通**（绝不假连），实盘运行期间遇到断线自动重连！
-- **通道 ①（最稳推荐 · 毫秒级直连券商柜台）**：**券商官方量化接口 `miniQMT`**——折叠栏内一键复制话术找客户经理免费开通，登录后软件自动通过 `query_account_infos()` 识别资金账号并静默调用 QMT 内置环境（免装 Python），支持五档市价即时成交、撤单与锁屏 24 小时稳定全自动运行！
-- **通道 ②（零门槛免 QMT · 全国 100+ 券商即插即用）**：**纯 Go 原生 Win32 直连标准同花顺独立下单端（0 Python / 0 pip）**——无需申请 QMT，安装免费 **同花顺电脑版**（`https://download.10jqka.com.cn/ths/windows/`）顶部点「委托」选「国投证券」（老版选「安信证券」）或任意券商登录即可全自动读写持仓与下单（25 秒缓存 + 剪贴板备份还原，绝不每 6 秒抢焦点，并实时捕获券商拒单弹窗原因）！
-- **通道 ③（Win & Mac 通用 · 远程实盘网关直连）**：把内置网关跑在任意 Windows 电脑或云桌面上（`--host 0.0.0.0 --token 你的口令`），苹果 Mac 展开「高级：手动指定通道」填地址和口令即可 24 小时远程全自动交易 A 股！
+- **1 键智能连接 + 登完 2 秒自动接管 + 掉线自动重连**：在「连券商」选好券商（默认国投证券，下拉含 24+ 家并支持任意手输）点 **「⚡ 一键登录并自动托管」**，自动探测已在线网关 / 官方 `miniQMT` / **恒生 PTrade** / 标准同花顺下单端；支持 **L5 买卖五档盘口一键点价填单**、**±10%/±20%/±30% 板块涨跌停校验**、**A 股零股全额卖出**及 **今日成交 `/trades` + 一键全撤 `/cancel-all`**！
+- **通道 ①（最稳机构级 · 毫秒直连券商柜台）**：支持 **迅投 miniQMT (`xtquant`)** 与 **恒生 PTrade (`quantpulse_ptrade_bridge.py`)** 双官方量化接口——联系客户经理免费开通后，支持锁屏 24 小时全自动稳态运行！
+- **通道 ②（零门槛免 QMT · 全国 100+ 券商即插即用）**：**纯 Go 原生 Win32 直连标准同花顺独立下单端（0 Python / 0 pip）**——安装免费同花顺电脑版顶部点「委托」选「国投证券」（老版选「安信证券」）或任意券商登录即可接管！
+- **通道 ③（Win & Mac 通用 · 远程实盘网关 + 3 秒免客户端实盘账本）**：在 Windows 电脑或云桌面运行桥接网关（`--host 0.0.0.0 --token 口令`），苹果 Mac 也能远程自动交易；或直接 3 秒开启免客户端实盘同步。
 
-#### 2. 黄金 / 外汇：MetaTrader 5 & MetaTrader 4（`mt5` / `mt4` · 纯 Go 原生免 Python 全自动直连！）
-- 打开 QuantPulse 左侧 **「接实盘账户 → 🥇 黄金/外汇」** → 选 MT5（推荐）或 MT4 → 点 **「⚡ 一键安装插件并免 Python 直连」**，软件自动把 `QuantPulse_MT5_Bridge.mq5` / `QuantPulse_MT4_Bridge.mq4` 写入电脑插件目录并尝试静默编译，纯 Go 原生直连免装 Python、自动适配 `XAUUSDm / XAUUSD.pro / GOLD` 等后缀，24 小时全自动多空（魔术码 `202615` / `202612` 隔离手动单）。
+#### 2. 黄金 / 外汇：MetaTrader 5 & MetaTrader 4（`mt5` / `mt4` · 原生免 Python 全自动直连！）
+- 打开 QuantPulse **「连券商 → MT5 / MT4」** 点 **「⚡ 立即登录实盘」**，自动部署 `QuantPulse_MT5_Bridge.mq5` / `QuantPulse_MT4_Bridge.mq4` 并原生直连（无需 Python）：已全面升级**自动识别券商填充策略 (`FOK/IOC/RETURN`，彻底根治 `retcode=10030`)**、**对冲账户按单号真正平仓 (`CLOSE` / `reduceOnly`)**、**撤单 (`CANCEL`) 与改止盈止损 (`MODIFY`)**、**合约手数步长对齐**与 `XAUUSDm / XAUUSD.pro / GOLD / USTEC` 自动归一匹配！
 
-#### 3. 比特币 / 加密货币：币安（`binance`）与 欧易（`okx`）（官方接口直连 + 自动找代理！）
+#### 3. 加密货币：币安（`binance`）、欧易（`okx`）与 Bybit V5（`bybit`）（现货 + USDT 永续合约 + 自动找代理！）
 - **安全铁律**：创建交易钥匙时**只勾选「读取 + 交易」，千万不要勾选「提币 / 划转」**。
-- 打开软件 **「接实盘账户 → ₿ 炒币」**：粘贴两行密钥自动拆分，点 **「⚡ 一键直连」** 自动扫描本机代理端口并自动辨别真钱实盘（`live`）与测试盘（`testnet`）；官网直达、复制出口 IP 与手动代理收纳在下方折叠抽屉！
+- 支持 **现货实盘 / USDT 永续实盘 / 现货测试盘 / 永续测试盘** 四档自由切换：全面内建**交易所精度自动对齐 (`LOT_SIZE / tickSize / MIN_NOTIONAL`)**、**`-1021` 时间漂移自动校偏重试**、**多节点容灾**、**币安现货全币种实时折算总资产**、**OKX V5 现货市价买 `tgtCcy=base_ccy` 修复 + 现货/永续合并持仓 + 原生 `attachAlgoOrds` 止盈止损**，以及 **Bybit V5 统一交易账户 (UTA)** 原生直连！
 
-#### 4. 美股纯官方接口直连：Alpaca（`alpaca` · 零客户端 · Win & Mac 通用 · 零佣金 T+0）
-- 展开抽屉点直达链接打开 `alpaca.markets` 邮箱注册即送 10 万美元免费模拟盘（真钱开 Live Account 后重新生成钥匙）→ 粘进软件 **「接实盘账户 → 🇺🇸 美股」** 点 **「⚡ 一键直连」**，无需任何桌面客户端，全自动无人值守交易美股！
+#### 4. 美股直连 Alpaca（`alpaca`）与顶级量化工具箱（条件单 · 自动网格 · TWAP · TradingView Webhook）
+- **美股 Alpaca (`alpaca`)**：邮箱注册即送 10 万美元免费 Paper 模拟盘，支持 Dry-Run 预检与原生 Bracket / OTO 止盈止损单。
+- **全市场智能条件单 · 自动网格 · 机构拆单 TWAP · TradingView / 通达信外部信号 Webhook**：在「自动炒股」顶部即可切换开启价格突破/跌破条件单、创高回落止盈、创低反弹抄底、震荡自动网格高抛低吸、机构大单 TWAP 拆批、14:55 定时尾盘委托，以及带本机专属安全令牌校验的 `POST /api/webhook/signal`（全程必经风控守卫）。
 
 <details>
 <summary>🔧 极客 / 手动端口与命令行参数（普通用户直接使用软件内 1 键智能连接即可）</summary>
 
-- **5 套内置桥接文件**：`QuantPulse_MT4_Bridge.mq4`、`quantpulse_mt4_bridge.py`、`QuantPulse_MT5_Bridge.mq5`、`quantpulse_mt5_bridge.py`、`quantpulse_ths_qmt_bridge.py`
-- **默认通道与本地端口**：内置零风险模拟盘 `paper`；实盘本地桥接端口 `18666` (`tencent` QMT)、`18668` (`ths` 全券商/同花顺)、`18674` (`mt4`)、`18675` (`mt5`)；`tencent` / `ths` 强制 `Proxy: nil` 国内免翻墙并叠加新浪 `qfq.js` 10 年精确前复权；`binance` 内建 `/api/v3/time` 自动校偏防 `-1021`；`okx` 测试网自动附加 `x-simulated-trading: 1`。
+- **6 套内置桥接文件**：`QuantPulse_MT4_Bridge.mq4`、`quantpulse_mt4_bridge.py`、`QuantPulse_MT5_Bridge.mq5`、`quantpulse_mt5_bridge.py`、`quantpulse_ths_qmt_bridge.py`、`quantpulse_ptrade_bridge.py`
+- **默认通道与本地端口**：内置零风险模拟盘 `paper`；实盘本地桥接端口 `18666` (`tencent` QMT)、`18668` (`ths` 全券商/同花顺/恒生 PTrade)、`18674` (`mt4`)、`18675` (`mt5`)；`tencent` / `ths` 强制 `Proxy: nil` 国内免翻墙；`binance` / `okx` / `bybit` / `alpaca` 独立代理隔离绝不影响国内 A 股。
 
 ```bash
-# A股全自动桥接（支持国投证券/安信/QMT/同花顺/通达信，自动注入 QMT 内置 xtquant）
+# A股全自动桥接（支持国投证券/安信/miniQMT/同花顺/通达信）
 python quantpulse_ths_qmt_bridge.py --mode auto --port 18668 --broker-name "国投证券"
+
+# A股恒生 PTrade 官方桥接（打印 PTrade 端策略代码加 --print-strategy）
+python quantpulse_ptrade_bridge.py --signal-dir C:\QuantPulse_PTrade --port 18668
 
 # 腾讯/QMT 独立端口 18666
 python quantpulse_ths_qmt_bridge.py --mode qmt --port 18666 --broker-name "国投证券" --account-id 你的资金账号

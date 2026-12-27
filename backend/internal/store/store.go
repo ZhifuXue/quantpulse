@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,12 +14,20 @@ import (
 	"quantpulse/internal/types"
 )
 
+func generateWebhookToken() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err == nil {
+		return "qp_" + hex.EncodeToString(b)
+	}
+	return fmt.Sprintf("qp_%d", time.Now().UnixNano())
+}
+
 // PersistedState holds all durable local state atomically saved in ~/.quantpulse/state.json.
 type PersistedState struct {
-	Version        int                         `json:"version"`
-	Watchlist      []WatchlistItem             `json:"watchlist"`
-	RiskConfig     types.RiskConfig            `json:"riskConfig"`
-	AIConfig       types.AIConfig              `json:"aiConfig"`
+	Version           int                                    `json:"version"`
+	Watchlist         []WatchlistItem                        `json:"watchlist"`
+	RiskConfig        types.RiskConfig                       `json:"riskConfig"`
+	AIConfig          types.AIConfig                         `json:"aiConfig"`
 	BrokerProfiles    map[string]types.BrokerProfile         `json:"brokerProfiles"`
 	LiveSyncAccounts  map[string]types.AccountSnapshot       `json:"liveSyncAccounts,omitempty"`
 	LiveSyncPositions map[string]map[string]types.Position   `json:"liveSyncPositions,omitempty"`
@@ -27,6 +37,8 @@ type PersistedState struct {
 	EquityHistory     []types.EquityPoint                    `json:"equityHistory"`
 	CustomScripts     []types.CustomScript                   `json:"customScripts"`
 	Bots              []types.BotInstance                    `json:"bots"`
+	SmartOrders       []types.SmartOrder                     `json:"smartOrders,omitempty"`
+	WebhookToken      string                                 `json:"webhookToken,omitempty"`
 	AuditEvents       []types.AuditEvent                     `json:"auditEvents"`
 	Preferences       UserPreferences                        `json:"preferences"`
 }
@@ -150,6 +162,8 @@ func defaultState() PersistedState {
 		},
 		CustomScripts: []types.CustomScript{},
 		Bots:          []types.BotInstance{},
+		SmartOrders:   []types.SmartOrder{},
+		WebhookToken:  generateWebhookToken(),
 		AuditEvents:   []types.AuditEvent{},
 		Preferences: UserPreferences{
 			Theme:          "light",
@@ -165,6 +179,14 @@ func defaultState() PersistedState {
 
 func (s *Store) DataDir() string {
 	return s.dataDir
+}
+
+func (s *Store) RotateWebhookToken() string {
+	tok := generateWebhookToken()
+	_ = s.Update(func(st *PersistedState) {
+		st.WebhookToken = tok
+	})
+	return tok
 }
 
 func (s *Store) Snapshot() PersistedState {
@@ -234,6 +256,12 @@ func (s *Store) load() error {
 	}
 	if st.LiveSyncPositions == nil {
 		st.LiveSyncPositions = make(map[string]map[string]types.Position)
+	}
+	if st.SmartOrders == nil {
+		st.SmartOrders = []types.SmartOrder{}
+	}
+	if st.WebhookToken == "" {
+		st.WebhookToken = generateWebhookToken()
 	}
 	if len(st.Watchlist) == 0 {
 		st.Watchlist = defaultState().Watchlist

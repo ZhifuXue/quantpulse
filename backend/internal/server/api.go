@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"quantpulse/internal/ai"
+	"quantpulse/internal/algo"
 	"quantpulse/internal/autopilot"
 	"quantpulse/internal/broker"
 	"quantpulse/internal/market"
@@ -38,6 +39,7 @@ type Server struct {
 	Brokers  *broker.Registry
 	Brain    *ai.Brain
 	Daemon   *autopilot.Daemon
+	Algo     *algo.Engine
 	Updater  *updater.Manager
 
 	staticFS  fs.FS
@@ -98,6 +100,7 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 		},
 	}
 	s.Daemon = autopilot.NewDaemon(st, router, brokers, guardian, brain, s.Broadcast)
+	s.Algo = algo.NewEngine(st, router, brokers, s.Broadcast)
 	// Ensure starter & upgraded built-in tpl_* script templates are always in sync while preserving user scripts
 	defaults := strategy.DefaultScriptTemplates()
 	_ = st.Update(func(ps *store.PersistedState) {
@@ -134,6 +137,7 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 
 func (s *Server) StartBackground() {
 	s.Daemon.Start()
+	s.Algo.Start()
 	s.Updater.SetStatusCallback(func(st updater.UpdateStatus) {
 		s.Broadcast("updater", st)
 	})
@@ -234,7 +238,7 @@ func (s *Server) StartBackground() {
 			if activeBroker != "paper" {
 				if ad, aerr := s.Brokers.Get(activeBroker); aerr == nil {
 					prof := ad.Profile()
-					if prof.Connected && (prof.Mode == "bridge" || prof.Mode == "native_win32" || prof.Mode == "live" || prof.Mode == "testnet") {
+					if prof.Connected && (prof.Mode == "bridge" || prof.Mode == "native_win32" || prof.Mode == "live" || prof.Mode == "testnet" || prof.Mode == "futures" || prof.Mode == "futures_testnet") {
 						isDirectRealBroker = true
 						if tickCount%2 == 0 {
 							bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -285,6 +289,7 @@ func (s *Server) StartBackground() {
 
 func (s *Server) StopBackground() {
 	s.Daemon.Stop()
+	s.Algo.Stop()
 	s.Updater.Stop()
 	s.Brokers.StopLoginWatch()
 	s.Brokers.StopManagedBridges()
@@ -367,12 +372,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/scripts/validate", s.handleScriptValidate)
 	mux.HandleFunc("/api/scripts/symbol-fusion", s.handleSymbolFusionScript)
 
-	// Autonomous Hosted Bots & Beginner 1-Click Smart Autopilot
+	// Autonomous Hosted Bots, Beginner 1-Click Smart Autopilot, Smart Conditional/Grid/TWAP & External Signal Webhooks
 	mux.HandleFunc("/api/bots", s.handleBots)
 	mux.HandleFunc("/api/bots/action", s.handleBotAction)
 	mux.HandleFunc("/api/bots/stop-all", s.handleBotsStopAll)
 	mux.HandleFunc("/api/autopilot/smart-plan", s.handleSmartPlan)
 	mux.HandleFunc("/api/autopilot/one-click", s.handleOneClickAutopilot)
+	mux.HandleFunc("/api/smart-orders", s.handleSmartOrders)
+	mux.HandleFunc("/api/smart-orders/action", s.handleSmartOrderAction)
+	mux.HandleFunc("/api/webhook/config", s.handleWebhookConfig)
+	mux.HandleFunc("/api/webhook/signal", s.handleWebhookSignal)
 
 	// Optional Universal AI Brain
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
@@ -433,7 +442,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-QP-Token")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -508,6 +517,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		"marketPresets":      strategy.MarketFrequencyProfiles(),
 		"scripts":            snap.CustomScripts,
 		"bots":               s.Daemon.ListBots(),
+		"smartOrders":        s.Algo.List(),
+		"webhookToken":       snap.WebhookToken,
 		"risk":               s.Guardian.Config(),
 		"aiConfig":           s.Brain.Config(),
 		"aiProviders":        ai.ProviderPresets(),

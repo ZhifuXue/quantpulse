@@ -186,7 +186,7 @@ export const KLineChart: React.FC<Props> = ({
           }
           ctx.stroke();
         };
-        drawLine(ema20, '#2563eb');
+        drawLine(ema20, isDark ? '#60a5fa' : '#2563eb');
         drawLine(ema60, '#f59e0b');
       }
 
@@ -215,7 +215,7 @@ export const KLineChart: React.FC<Props> = ({
           const b = visible[localIdx];
           if (tr.side === 'BUY') {
             const y = yOf(b.low) + 12;
-            ctx.fillStyle = '#1d5bff';
+            ctx.fillStyle = isDark ? '#60a5fa' : '#1d5bff';
             ctx.beginPath();
             ctx.moveTo(x, y - 7);
             ctx.lineTo(x - 5, y + 3);
@@ -224,7 +224,7 @@ export const KLineChart: React.FC<Props> = ({
             ctx.fill();
           } else {
             const y = yOf(b.high) - 12;
-            ctx.fillStyle = '#ea580c';
+            ctx.fillStyle = '#f97316';
             ctx.beginPath();
             ctx.moveTo(x, y + 7);
             ctx.lineTo(x - 5, y - 3);
@@ -315,7 +315,7 @@ export const KLineChart: React.FC<Props> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {showEMA && (
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              <span style={{ color: '#2563eb' }}>● EMA20</span>{' '}
+              <span style={{ color: 'var(--accent)' }}>● EMA20</span>{' '}
               <span style={{ color: '#f59e0b' }}>● EMA60</span>
             </span>
           )}

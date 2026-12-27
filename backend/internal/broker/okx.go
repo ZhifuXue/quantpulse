@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,14 +22,25 @@ import (
 	"quantpulse/internal/vault"
 )
 
+type okxInstSpec struct {
+	LotSz     float64
+	TickSz    float64
+	MinSz     float64
+	CtVal     float64 // contract face value for SWAP (e.g. 0.01 BTC)
+	FetchedAt time.Time
+}
+
 // OKXAdapter implements official OKX V5 REST API with HMAC-SHA256 Base64 signature,
-// Passphrase auth, and Demo/Live switch (`x-simulated-trading: 1`).
+// Passphrase auth, Spot + USDT-SWAP Perpetuals, Demo/Live (`x-simulated-trading: 1`),
+// `tgtCcy: "base_ccy"` spot market-buy alignment, instrument precision quantization,
+// combined Spot+SWAP position reporting, and native `attachAlgoOrds` stop-loss/take-profit.
 type OKXAdapter struct {
 	mu         sync.RWMutex
 	vault      *vault.Vault
 	profile    types.BrokerProfile
 	httpClient *http.Client
 	baseURL    string
+	instCache  map[string]okxInstSpec
 }
 
 func NewOKXAdapter(v *vault.Vault, prof types.BrokerProfile) *OKXAdapter {
@@ -46,14 +58,25 @@ func NewOKXAdapter(v *vault.Vault, prof types.BrokerProfile) *OKXAdapter {
 	if prof.Endpoint == "" {
 		prof.Endpoint = "https://www.okx.com"
 	}
-	prof.Capabilities = []string{"OKX V5 统一账户", "现货/永续", "Demo模拟盘", "HMAC-Base64签名"}
+	prof.Capabilities = []string{"OKX V5 统一账户", "现货/USDT永续", "原生止盈止损", "精度自动对齐", "Demo模拟盘"}
 	o := &OKXAdapter{
-		vault:   v,
-		profile: prof,
-		baseURL: strings.TrimRight(prof.Endpoint, "/"),
+		vault:     v,
+		profile:   prof,
+		baseURL:   strings.TrimRight(prof.Endpoint, "/"),
+		instCache: make(map[string]okxInstSpec),
 	}
 	o.rebuildClient()
 	return o
+}
+
+func (o *OKXAdapter) isFuturesLocked() bool {
+	m := strings.ToLower(strings.TrimSpace(o.profile.Mode))
+	return m == "futures" || m == "futures_testnet"
+}
+
+func (o *OKXAdapter) isDemoLocked() bool {
+	m := strings.ToLower(strings.TrimSpace(o.profile.Mode))
+	return m == "testnet" || m == "futures_testnet"
 }
 
 func (o *OKXAdapter) rebuildClient() {
@@ -70,7 +93,9 @@ func (o *OKXAdapter) UpdateProfile(prof types.BrokerProfile) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.profile.Enabled = prof.Enabled
-	o.profile.Mode = prof.Mode
+	if prof.Mode != "" {
+		o.profile.Mode = prof.Mode
+	}
 	if prof.Endpoint != "" {
 		o.profile.Endpoint = strings.TrimRight(prof.Endpoint, "/")
 		o.baseURL = o.profile.Endpoint
@@ -100,6 +125,25 @@ func SignOKX(timestamp, method, reqPath, body, secret string) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
+func formatOKXInstID(symbol string, isSwap bool) string {
+	s := strings.ToUpper(strings.TrimSpace(symbol))
+	s = strings.ReplaceAll(s, "/", "-")
+	if isSwap {
+		if strings.HasSuffix(s, "-SWAP") {
+			return s
+		}
+		if !strings.Contains(s, "-") && strings.HasSuffix(s, "USDT") {
+			return strings.TrimSuffix(s, "USDT") + "-USDT-SWAP"
+		}
+		return s + "-SWAP"
+	}
+	s = strings.TrimSuffix(s, "-SWAP")
+	if !strings.Contains(s, "-") && strings.HasSuffix(s, "USDT") {
+		return strings.TrimSuffix(s, "USDT") + "-USDT"
+	}
+	return s
+}
+
 func (o *OKXAdapter) signedRequest(ctx context.Context, method, reqPath string, payload any) ([]byte, error) {
 	key := o.vault.Get("broker.okx.apiKey")
 	sec := o.vault.Get("broker.okx.apiSecret")
@@ -121,7 +165,7 @@ func (o *OKXAdapter) signedRequest(ctx context.Context, method, reqPath string, 
 	o.mu.RLock()
 	base := o.baseURL
 	client := o.httpClient
-	isDemo := o.profile.Mode == "testnet"
+	isDemo := o.isDemoLocked()
 	o.mu.RUnlock()
 
 	var reader io.Reader
@@ -150,18 +194,78 @@ func (o *OKXAdapter) signedRequest(ctx context.Context, method, reqPath string, 
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("okx HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("okx HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	return raw, nil
 }
 
+func (o *OKXAdapter) fetchInstrumentSpec(ctx context.Context, instID string, isSwap bool) (okxInstSpec, error) {
+	o.mu.RLock()
+	cached, ok := o.instCache[instID]
+	base := o.baseURL
+	client := o.httpClient
+	o.mu.RUnlock()
+	if ok && time.Since(cached.FetchedAt) < 30*time.Minute {
+		return cached, nil
+	}
+	instType := "SPOT"
+	if isSwap {
+		instType = "SWAP"
+	}
+	u := fmt.Sprintf("%s/api/v5/public/instruments?instType=%s&instId=%s", base, instType, url.QueryEscape(instID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return okxInstSpec{}, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return okxInstSpec{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return okxInstSpec{}, fmt.Errorf("okx instruments HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Code string `json:"code"`
+		Data []struct {
+			LotSz  string `json:"lotSz"`
+			TickSz string `json:"tickSz"`
+			MinSz  string `json:"minSz"`
+			CtVal  string `json:"ctVal"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return okxInstSpec{}, err
+	}
+	if payload.Code != "0" || len(payload.Data) == 0 {
+		return okxInstSpec{}, fmt.Errorf("未找到 OKX 交易对 %s", instID)
+	}
+	d := payload.Data[0]
+	spec := okxInstSpec{FetchedAt: time.Now()}
+	spec.LotSz, _ = strconv.ParseFloat(d.LotSz, 64)
+	spec.TickSz, _ = strconv.ParseFloat(d.TickSz, 64)
+	spec.MinSz, _ = strconv.ParseFloat(d.MinSz, 64)
+	spec.CtVal, _ = strconv.ParseFloat(d.CtVal, 64)
+	o.mu.Lock()
+	o.instCache[instID] = spec
+	o.mu.Unlock()
+	return spec, nil
+}
+
 func (o *OKXAdapter) TestConnectivity(ctx context.Context) (int64, string, error) {
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.baseURL+"/api/v5/public/time", nil)
+	o.mu.RLock()
+	base := o.baseURL
+	client := o.httpClient
+	fut := o.isFuturesLocked()
+	demo := o.isDemoLocked()
+	o.mu.RUnlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v5/public/time", nil)
 	if err != nil {
 		return 0, "", err
 	}
-	resp, err := o.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -170,7 +274,25 @@ func (o *OKXAdapter) TestConnectivity(ctx context.Context) (int64, string, error
 		return 0, "", fmt.Errorf("okx time HTTP %d", resp.StatusCode)
 	}
 	lat := time.Since(start).Milliseconds()
-	msg := fmt.Sprintf("OKX V5 节点连通正常，延迟 %dms", lat)
+	modeLabel := "现货"
+	if fut {
+		modeLabel = "USDT永续"
+	}
+	if demo {
+		modeLabel += "模拟盘"
+	}
+	msg := fmt.Sprintf("OKX V5 (%s) 节点连通正常，延迟 %dms", modeLabel, lat)
+	if o.vault.Has("broker.okx.apiKey") && o.vault.Has("broker.okx.apiSecret") && o.vault.Has("broker.okx.passphrase") {
+		acct, aerr := o.GetAccount(ctx)
+		if aerr != nil {
+			o.mu.Lock()
+			o.profile.Connected = false
+			o.profile.StatusMessage = "OKX 鉴权失败: " + aerr.Error()
+			o.mu.Unlock()
+			return lat, "", aerr
+		}
+		msg += fmt.Sprintf("，API 密钥鉴权通过（账户净值 %.2f USDT）", acct.Equity)
+	}
 	o.mu.Lock()
 	o.profile.Connected = true
 	o.profile.LatencyMs = lat
@@ -193,6 +315,8 @@ func (o *OKXAdapter) GetAccount(ctx context.Context) (types.AccountSnapshot, err
 			Details []struct {
 				Ccy      string `json:"ccy"`
 				AvailBal string `json:"availBal"`
+				EqUsd    string `json:"eqUsd"`
+				Upl      string `json:"upl"`
 			} `json:"details"`
 		} `json:"data"`
 	}
@@ -202,23 +326,36 @@ func (o *OKXAdapter) GetAccount(ctx context.Context) (types.AccountSnapshot, err
 	if resp.Code != "0" {
 		return types.AccountSnapshot{}, fmt.Errorf("okx err %s: %s", resp.Code, resp.Msg)
 	}
-	var eq, avail float64
+	var eq, avail, nonStableMV, upl float64
 	if len(resp.Data) > 0 {
 		eq, _ = strconv.ParseFloat(resp.Data[0].TotalEq, 64)
 		for _, d := range resp.Data[0].Details {
-			if d.Ccy == "USDT" {
-				avail, _ = strconv.ParseFloat(d.AvailBal, 64)
+			if u, _ := strconv.ParseFloat(d.Upl, 64); u != 0 {
+				upl += u
+			}
+			if d.Ccy == "USDT" || d.Ccy == "USDC" {
+				a, _ := strconv.ParseFloat(d.AvailBal, 64)
+				avail += a
+			} else {
+				usd, _ := strconv.ParseFloat(d.EqUsd, 64)
+				nonStableMV += usd
 			}
 		}
 	}
+	o.mu.RLock()
+	profName := o.profile.Name
+	profMode := o.profile.Mode
+	o.mu.RUnlock()
 	return types.AccountSnapshot{
 		BrokerID:      "okx",
-		BrokerName:    o.profile.Name,
-		Mode:          o.profile.Mode,
+		BrokerName:    profName,
+		Mode:          profMode,
 		Currency:      "USDT",
 		InitialEquity: eq,
 		Cash:          avail,
+		MarketValue:   nonStableMV,
 		Equity:        eq,
+		UnrealizedPnL: upl,
 		PeakEquity:    eq,
 		BuyingPower:   avail,
 		UpdatedAt:     time.Now().UTC().Unix(),
@@ -226,63 +363,217 @@ func (o *OKXAdapter) GetAccount(ctx context.Context) (types.AccountSnapshot, err
 }
 
 func (o *OKXAdapter) GetPositions(ctx context.Context) ([]types.Position, error) {
-	raw, err := o.signedRequest(ctx, http.MethodGet, "/api/v5/account/positions", nil)
+	var out []types.Position
+	seen := make(map[string]bool)
+
+	// 1. Margin / SWAP perpetual positions from /api/v5/account/positions
+	if raw, err := o.signedRequest(ctx, http.MethodGet, "/api/v5/account/positions", nil); err == nil {
+		var resp struct {
+			Code string `json:"code"`
+			Data []struct {
+				InstID   string `json:"instId"`
+				Pos      string `json:"pos"`
+				AvailPos string `json:"availPos"`
+				AvgPx    string `json:"avgPx"`
+				Last     string `json:"last"`
+				Upl      string `json:"upl"`
+				UplRatio string `json:"uplRatio"`
+				Notional string `json:"notionalUsd"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &resp) == nil && resp.Code == "0" {
+			for _, p := range resp.Data {
+				q, _ := strconv.ParseFloat(p.Pos, 64)
+				if math.Abs(q) <= 1e-8 {
+					continue
+				}
+				avail, _ := strconv.ParseFloat(p.AvailPos, 64)
+				if avail == 0 {
+					avail = math.Abs(q)
+				}
+				avg, _ := strconv.ParseFloat(p.AvgPx, 64)
+				last, _ := strconv.ParseFloat(p.Last, 64)
+				upl, _ := strconv.ParseFloat(p.Upl, 64)
+				upct, _ := strconv.ParseFloat(p.UplRatio, 64)
+				mv, _ := strconv.ParseFloat(p.Notional, 64)
+				if mv == 0 {
+					mv = math.Abs(q) * last
+				}
+				sym := strings.ReplaceAll(strings.TrimSuffix(strings.ToUpper(p.InstID), "-SWAP"), "-", "")
+				seen[sym+":SWAP"] = true
+				out = append(out, types.Position{
+					BrokerID:      "okx",
+					Symbol:        sym,
+					DisplayName:   p.InstID,
+					Market:        types.MarketCrypto,
+					Quantity:      q,
+					AvailableQty:  avail,
+					AvgCost:       avg,
+					CurrentPrice:  last,
+					MarketValue:   mv,
+					UnrealizedPnL: upl,
+					UnrealizedPct: upct * 100,
+				})
+			}
+		}
+	}
+
+	// 2. Spot coin holdings from /api/v5/account/balance details[] (critical for Spot accounts!)
+	balRaw, err := o.signedRequest(ctx, http.MethodGet, "/api/v5/account/balance", nil)
 	if err != nil {
+		if len(out) > 0 {
+			return out, nil
+		}
 		return nil, err
 	}
-	var resp struct {
+	var balResp struct {
+		Code string `json:"code"`
 		Data []struct {
-			InstID string `json:"instId"`
-			Pos    string `json:"pos"`
-			AvgPx  string `json:"avgPx"`
-			Last   string `json:"last"`
-			Upl    string `json:"upl"`
+			Details []struct {
+				Ccy      string `json:"ccy"`
+				Eq       string `json:"eq"`
+				AvailBal string `json:"availBal"`
+				EqUsd    string `json:"eqUsd"`
+				AccAvgPx string `json:"accAvgPx"`
+				SpotUpl  string `json:"spotUpl"`
+			} `json:"details"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
-	var out []types.Position
-	for _, p := range resp.Data {
-		q, _ := strconv.ParseFloat(p.Pos, 64)
-		if q == 0 {
-			continue
+	if json.Unmarshal(balRaw, &balResp) == nil && balResp.Code == "0" && len(balResp.Data) > 0 {
+		for _, d := range balResp.Data[0].Details {
+			ccy := strings.ToUpper(d.Ccy)
+			if ccy == "" || ccy == "USDT" || ccy == "USDC" {
+				continue
+			}
+			qty, _ := strconv.ParseFloat(d.Eq, 64)
+			if qty <= 1e-8 {
+				continue
+			}
+			eqUsd, _ := strconv.ParseFloat(d.EqUsd, 64)
+			if eqUsd > 0 && eqUsd < 0.01 {
+				continue // skip dust
+			}
+			avail, _ := strconv.ParseFloat(d.AvailBal, 64)
+			curPx := 0.0
+			if eqUsd > 0 && qty > 0 {
+				curPx = eqUsd / qty
+			}
+			avgCost, _ := strconv.ParseFloat(d.AccAvgPx, 64)
+			upl, _ := strconv.ParseFloat(d.SpotUpl, 64)
+			sym := ccy + "USDT"
+			if seen[sym+":SWAP"] {
+				continue
+			}
+			out = append(out, types.Position{
+				BrokerID:      "okx",
+				Symbol:        sym,
+				DisplayName:   ccy + "/USDT",
+				Market:        types.MarketCrypto,
+				Quantity:      qty,
+				AvailableQty:  avail,
+				AvgCost:       avgCost,
+				CurrentPrice:  curPx,
+				MarketValue:   eqUsd,
+				UnrealizedPnL: upl,
+			})
 		}
-		avg, _ := strconv.ParseFloat(p.AvgPx, 64)
-		last, _ := strconv.ParseFloat(p.Last, 64)
-		upl, _ := strconv.ParseFloat(p.Upl, 64)
-		out = append(out, types.Position{
-			BrokerID:      "okx",
-			Symbol:        strings.ReplaceAll(p.InstID, "-", ""),
-			DisplayName:   p.InstID,
-			Market:        types.MarketCrypto,
-			Quantity:      q,
-			AvailableQty:  q,
-			AvgCost:       avg,
-			CurrentPrice:  last,
-			UnrealizedPnL: upl,
-		})
 	}
 	return out, nil
 }
 
 func (o *OKXAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ float64) (types.Order, error) {
-	instID := strings.ToUpper(req.Symbol)
-	if !strings.Contains(instID, "-") && strings.HasSuffix(instID, "USDT") {
-		instID = strings.TrimSuffix(instID, "USDT") + "-USDT"
+	o.mu.RLock()
+	isSwap := o.isFuturesLocked()
+	o.mu.RUnlock()
+
+	instID := formatOKXInstID(req.Symbol, isSwap)
+	qty := req.Quantity
+	qtyStr := strconv.FormatFloat(qty, 'f', -1, 64)
+	px := req.Price
+	pxStr := ""
+
+	if spec, serr := o.fetchInstrumentSpec(ctx, instID, isSwap); serr == nil {
+		orderQty := req.Quantity
+		if isSwap && spec.CtVal > 0 && req.Quantity < spec.MinSz {
+			// If user passed base-coin units on a SWAP contract, convert gently only if explicitly < minSz
+			orderQty = req.Quantity / spec.CtVal
+		}
+		var qerr error
+		qty, qtyStr, qerr = formatBrokerQty(instID, orderQty, spec.LotSz, spec.MinSz, 0)
+		if qerr != nil {
+			return types.Order{}, qerr
+		}
+		if req.Type == types.OrderLimit && req.Price > 0 {
+			px, pxStr = quantizeStep(req.Price, spec.TickSz, true)
+		}
+	} else if req.Type == types.OrderLimit && req.Price > 0 {
+		pxStr = strconv.FormatFloat(req.Price, 'f', -1, 64)
+	}
+
+	now := time.Now().UTC().Unix()
+	if req.DryRun {
+		return types.Order{
+			ID:            fmt.Sprintf("OKX-DRY-%d", now),
+			ClientOrderID: req.ClientOrderID,
+			BrokerID:      "okx",
+			Symbol:        req.Symbol,
+			Market:        types.MarketCrypto,
+			Side:          req.Side,
+			Type:          req.Type,
+			Quantity:      qty,
+			Price:         px,
+			Status:        types.OrderSubmitted,
+			Reason:        fmt.Sprintf("OKX V5 (%s) Dry-Run 精度与风控校验通过", instID),
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}, nil
+	}
+
+	tdMode := "cash"
+	if isSwap {
+		tdMode = "cross"
 	}
 	ordType := "market"
-	body := map[string]string{
+	body := map[string]any{
 		"instId":  instID,
-		"tdMode":  "cash",
+		"tdMode":  tdMode,
 		"side":    strings.ToLower(string(req.Side)),
 		"ordType": ordType,
-		"sz":      strconv.FormatFloat(req.Quantity, 'f', -1, 64),
+		"sz":      qtyStr,
 	}
-	if req.Type == types.OrderLimit && req.Price > 0 {
+	if req.ClientOrderID != "" {
+		// OKX clOrdId allows max 32 alphanumeric chars
+		cleanCID := strings.ReplaceAll(strings.ReplaceAll(req.ClientOrderID, "-", ""), "_", "")
+		if len(cleanCID) > 32 {
+			cleanCID = cleanCID[:32]
+		}
+		if cleanCID != "" {
+			body["clOrdId"] = cleanCID
+		}
+	}
+	if req.Type == types.OrderLimit && px > 0 {
 		body["ordType"] = "limit"
-		body["px"] = strconv.FormatFloat(req.Price, 'f', -1, 64)
+		body["px"] = pxStr
+	} else if !isSwap {
+		// CRITICAL OKX V5 SPOT FIX: market buy defaults sz to quote_ccy (USDT) unless tgtCcy=base_ccy is specified!
+		body["tgtCcy"] = "base_ccy"
 	}
+	if isSwap && req.ReduceOnly {
+		body["reduceOnly"] = true
+	}
+	if req.StopLoss > 0 || req.TakeProfit > 0 {
+		algo := map[string]string{}
+		if req.TakeProfit > 0 {
+			algo["tpTriggerPx"] = strconv.FormatFloat(req.TakeProfit, 'f', -1, 64)
+			algo["tpOrdPx"] = "-1"
+		}
+		if req.StopLoss > 0 {
+			algo["slTriggerPx"] = strconv.FormatFloat(req.StopLoss, 'f', -1, 64)
+			algo["slOrdPx"] = "-1"
+		}
+		body["attachAlgoOrds"] = []map[string]string{algo}
+	}
+
 	raw, err := o.signedRequest(ctx, http.MethodPost, "/api/v5/trade/order", body)
 	if err != nil {
 		return types.Order{}, err
@@ -310,7 +601,6 @@ func (o *OKXAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ f
 	if len(resp.Data) > 0 {
 		ordID = resp.Data[0].OrdID
 	}
-	now := time.Now().UTC().Unix()
 	return types.Order{
 		ID:            ordID,
 		ClientOrderID: req.ClientOrderID,
@@ -319,8 +609,10 @@ func (o *OKXAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ f
 		Market:        types.MarketCrypto,
 		Side:          req.Side,
 		Type:          req.Type,
-		Quantity:      req.Quantity,
-		Price:         req.Price,
+		Quantity:      qty,
+		Price:         px,
+		StopLoss:      req.StopLoss,
+		TakeProfit:    req.TakeProfit,
 		Status:        types.OrderSubmitted,
 		StrategyID:    req.StrategyID,
 		BotID:         req.BotID,
@@ -331,13 +623,23 @@ func (o *OKXAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ f
 }
 
 func (o *OKXAdapter) CancelOrder(ctx context.Context, symbol, orderID string) error {
-	instID := strings.ToUpper(symbol)
-	if !strings.Contains(instID, "-") && strings.HasSuffix(instID, "USDT") {
-		instID = strings.TrimSuffix(instID, "USDT") + "-USDT"
-	}
-	_, err := o.signedRequest(ctx, http.MethodPost, "/api/v5/trade/cancel-order", map[string]string{
+	o.mu.RLock()
+	isSwap := o.isFuturesLocked()
+	o.mu.RUnlock()
+	instID := formatOKXInstID(symbol, isSwap)
+	raw, err := o.signedRequest(ctx, http.MethodPost, "/api/v5/trade/cancel-order", map[string]string{
 		"instId": instID,
 		"ordId":  orderID,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Code string `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if json.Unmarshal(raw, &resp) == nil && resp.Code != "0" {
+		return fmt.Errorf("okx cancel err %s: %s", resp.Code, resp.Msg)
+	}
+	return nil
 }

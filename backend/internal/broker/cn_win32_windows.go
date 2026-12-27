@@ -661,7 +661,7 @@ func findBalanceByStaticLabel(root uintptr, labelKeywords []string) (float64, bo
 }
 
 // hasUniversalBrokerTradeControls detects logged-in trading panels in proprietary TDX (Tc.exe/TdxW.exe),
-// EastMoney (mainfree.exe), Guotou (安睿版/智远一户通), and other A-share desktop clients in a single pass.
+// EastMoney (mainfree.exe), Guotou (国投交易/安翼/安睿版), and other A-share desktop clients in a single pass.
 func hasUniversalBrokerTradeControls(hwnd uintptr) bool {
 	if hwnd == 0 {
 		return false
@@ -677,7 +677,7 @@ func hasUniversalBrokerTradeControls(hwnd uintptr) bool {
 			hasListOrTree = true
 		case "button":
 			t := strings.TrimSpace(getChildControlText(child))
-			for _, kw := range []string{"买入下单", "卖出下单", "买入", "卖出", "下单", "撤单", "全撤"} {
+			for _, kw := range []string{"买入下单", "卖出下单", "买入", "卖出", "下单", "撤单", "全撤", "撤买", "撤卖"} {
 				if strings.Contains(t, kw) {
 					hasActionBtn = true
 					break
@@ -685,13 +685,13 @@ func hasUniversalBrokerTradeControls(hwnd uintptr) bool {
 			}
 		case "static":
 			t := strings.TrimSpace(getChildControlText(child))
-			for _, kw := range []string{"可用资金", "可用金额", "资金余额", "总资产", "参考市值", "股票市值", "证券市值"} {
+			for _, kw := range []string{"账户简况", "可用资金", "可用金额", "资金余额", "总资产", "参考市值", "股票市值", "证券市值", "余额", "可用", "资产", "市值"} {
 				if strings.Contains(t, kw) {
 					hasBalanceLabel = true
 					break
 				}
 			}
-			for _, kw := range []string{"证券代码", "股票代码", "委托价格", "委托数量", "买入价格", "卖出价格"} {
+			for _, kw := range []string{"证券代码", "股票代码", "委托价格", "委托数量", "买入价格", "卖出价格", "限价市价", "数量金额"} {
 				if strings.Contains(t, kw) {
 					hasCodeLabel = true
 					break
@@ -753,7 +753,7 @@ func findEditAdjacentToLabel(root uintptr, labelKeywords []string) uintptr {
 	return 0
 }
 
-// TriggerNativeBrokerTradePanel sends F12 to an open quotes-only broker shell (e.g. 国投安睿版 / 通达信 TdxW.exe / 东财)
+// TriggerNativeBrokerTradePanel sends F12 to an open quotes-only broker shell (e.g. 通达信 TdxW.exe / 东财)
 // to pop open its built-in trading login panel automatically.
 func TriggerNativeBrokerTradePanel() (triggered bool) {
 	defer func() {
@@ -784,50 +784,12 @@ type topWindowSnapshot struct {
 	pid     uint32
 	exePath string
 	exeBase string
+	visible bool
 }
 
-func isIgnoredNonBrokerExe(base string) bool {
-	switch base {
-	case "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "360se.exe", "360chrome.exe",
-		"qqbrowser.exe", "sogouexplorer.exe", "explorer.exe", "wechat.exe", "weixin.exe", "qq.exe",
-		"dingtalk.exe", "feishu.exe", "lark.exe", "code.exe", "cursor.exe", "cmd.exe", "powershell.exe",
-		"windowsterminal.exe", "notepad.exe", "taskmgr.exe", "applicationframehost.exe", "shellexperiencehost.exe",
-		"searchhost.exe", "startmenuexperiencehost.exe", "textinputhost.exe", "quantpulse.exe":
-		return true
-	}
-	return strings.HasPrefix(base, "quantpulse-")
-}
-
-func isLikelyBrokerWindow(title, exeBase string) bool {
-	if exeBase != "" {
-		for _, tok := range []string{
-			"xiadan", "hexin", "xtminiqmt", "xtitclient", "xtquant", "ptrade",
-			"tdxw", "tc.exe", "essence", "sdic", "anxin", "axzq", "gtzq",
-			"mainfree", "eastmoney", "emtrade", "htzq", "zlcft", "citics", "zxzq",
-			"gtja", "cmschina", "zszq", "gfzq", "yhzq", "chinastock", "htsec",
-			"pazq", "pingan", "swhy", "xyzq", "cicc",
-		} {
-			if strings.Contains(exeBase, tok) {
-				return true
-			}
-		}
-	}
-	for _, kw := range []string{
-		"网上股票交易", "核新网上交易", "同花顺", "通达信", "智远一户通", "安睿版",
-		"国投证券", "安信证券", "东方财富", "华泰证券", "涨乐", "中信证券", "国泰君安", "君弘",
-		"广发证券", "易淘金", "银河证券", "双子星", "海通证券", "招商证券", "平安证券",
-		"申万宏源", "兴业证券", "中金财富", "QMT", "迅投", "PTrade", "交易登录", "用户登录",
-	} {
-		if strings.Contains(title, kw) {
-			return true
-		}
-	}
-	return false
-}
-
-// DetectNativeWin32Broker scans visible Windows top-level windows safely (zero callback leaks, zero nested
-// EnumChildWindows, zero blocking SendMessageW) to identify logged-in 同花顺 xiadan.exe, running QMT,
-// login dialogs, or proprietary broker shells like 国投/东财/华泰/中信/招商/银河/国君.
+// DetectNativeWin32Broker scans Windows top-level windows safely (zero callback leaks, zero nested
+// EnumChildWindows, zero blocking SendMessageW) to identify logged-in 同花顺 xiadan.exe, 国投交易 (安翼),
+// running QMT, login dialogs, or proprietary broker shells like 国投/东财/华泰/中信/招商/银河/国君.
 func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -839,26 +801,27 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 	selfPIDRaw, _, _ := procGetCurrentProcessId.Call()
 	selfPID := uint32(selfPIDRaw)
 
-	// Step 1: Snapshot visible top-level broker-relevant windows in ONE fast non-nested pass.
+	// Step 1: Snapshot top-level broker-relevant windows in ONE fast non-nested pass.
+	// Includes visible windows AND tray-minimized broker windows with explicit broker title/exe.
 	var candidates []topWindowSnapshot
 	enumTopWindows(func(hwnd uintptr) bool {
 		vis, _, _ := procIsWindowVisible.Call(hwnd)
-		if vis == 0 {
+		title := strings.TrimSpace(getTopLevelWindowText(hwnd))
+		if vis == 0 && title == "" {
 			return true
 		}
-		title := strings.TrimSpace(getTopLevelWindowText(hwnd))
 		pid, exePath := getWindowPIDAndExe(hwnd)
 		if pid != 0 && pid == selfPID {
 			return true
 		}
 		exeBase := strings.ToLower(filepath.Base(exePath))
-		if exeBase != "" && isIgnoredNonBrokerExe(exeBase) {
+		if exeBase != "" && IsIgnoredNonBrokerExe(exeBase) {
 			return true
 		}
 		if title == "" && exeBase == "" {
 			return true
 		}
-		if !isLikelyBrokerWindow(title, exeBase) {
+		if !IsLikelyCNBrokerWindow(title, exePath) {
 			return true
 		}
 		candidates = append(candidates, topWindowSnapshot{
@@ -867,14 +830,18 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 			pid:     pid,
 			exePath: exePath,
 			exeBase: exeBase,
+			visible: vis != 0,
 		})
 		return true
 	})
 
 	// Step 2: Rank discovered broker windows (NEVER nests EnumChildWindows inside EnumWindows!).
-	// Priority: 6=ready ths_xiadan > 5=ready tdx_win32 > 4=qmt_running > 3=ths_xiadan(not ready) > 2=login_dialog > 1=unsupported_tdx
+	// Priority (visible bonus +10): 6=ready ths_xiadan > 5=ready tdx_win32 > 4=qmt_running > 3=modern_broker_ui/ths_xiadan > 2=login_dialog > 1=unsupported_tdx
 	bestRank := 0
-	consider := func(rank int, info NativeWin32BrokerInfo) {
+	consider := func(rank int, vis bool, info NativeWin32BrokerInfo) {
+		if vis {
+			rank += 10
+		}
 		if rank > bestRank {
 			bestRank = rank
 			best = info
@@ -885,7 +852,7 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 		// Running official miniQMT / QMT client
 		if strings.Contains(w.exeBase, "xtminiqmt") || strings.Contains(w.exeBase, "xtitclient") || strings.Contains(w.exeBase, "xtquant") ||
 			strings.Contains(strings.ToUpper(w.title), "MINIQMT") || strings.Contains(w.title, "迅投") {
-			consider(4, NativeWin32BrokerInfo{
+			consider(4, w.visible, NativeWin32BrokerInfo{
 				Found:         true,
 				HWND:          w.hwnd,
 				WindowTitle:   w.title,
@@ -901,7 +868,7 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 
 		// Never treat a login/password prompt window as a logged-in trading panel!
 		if strings.Contains(w.title, "用户登录") || strings.Contains(w.title, "交易登录") || strings.Contains(w.title, "通讯密码") || strings.Contains(w.title, "核新登录") {
-			consider(2, NativeWin32BrokerInfo{
+			consider(2, w.visible, NativeWin32BrokerInfo{
 				Found:         true,
 				HWND:          w.hwnd,
 				WindowTitle:   w.title,
@@ -926,7 +893,7 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 			if ready {
 				rank = 6
 			}
-			consider(rank, NativeWin32BrokerInfo{
+			consider(rank, w.visible, NativeWin32BrokerInfo{
 				Found:         true,
 				HWND:          w.hwnd,
 				WindowTitle:   w.title,
@@ -942,7 +909,7 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 
 		// Some broker-branded clients (e.g. 国投/华泰/银河/中信同花顺版 / hexin.exe) embed standard THS trade controls directly
 		if hasStandardTHSTradeControls(w.hwnd) {
-			consider(6, NativeWin32BrokerInfo{
+			consider(6, w.visible, NativeWin32BrokerInfo{
 				Found:         true,
 				HWND:          w.hwnd,
 				WindowTitle:   w.title,
@@ -956,48 +923,59 @@ func DetectNativeWin32Broker() (best NativeWin32BrokerInfo) {
 			continue
 		}
 
-		// Proprietary TDX / broker desktop shells (国投安睿版 / 智远一户通 / 安信通达信 Tc/TdxW / 东财 / 华泰 / 中信 / 招商等)
-		isProprietary := w.exeBase == "tdxw.exe" || w.exeBase == "tc.exe" || w.exeBase == "hexin.exe" || w.exeBase == "mainfree.exe" ||
-			strings.Contains(w.exeBase, "essence") || strings.Contains(w.exeBase, "sdic") ||
-			strings.Contains(w.exeBase, "anxin") || strings.Contains(w.exeBase, "axzq") || strings.Contains(w.exeBase, "gtzq") ||
-			strings.Contains(w.exeBase, "eastmoney") || strings.Contains(w.exeBase, "htzq") || strings.Contains(w.exeBase, "citics") ||
-			strings.Contains(w.exeBase, "gtja") || strings.Contains(w.exeBase, "cmschina") || strings.Contains(w.exeBase, "gfzq") ||
-			strings.Contains(w.exeBase, "yhzq") || strings.Contains(w.exeBase, "htsec") || strings.Contains(w.exeBase, "pazq")
-		if !isProprietary {
-			for _, kw := range []string{"通达信", "智远一户通", "安睿版", "国投证券", "安信证券", "东方财富", "华泰证券", "涨乐", "中信证券", "国泰君安", "广发证券", "银河证券", "海通证券", "招商证券", "平安证券", "申万宏源", "兴业证券", "中金财富"} {
-				if strings.Contains(w.title, kw) {
-					isProprietary = true
-					break
-				}
-			}
-		}
-		if isProprietary {
-			if hasUniversalBrokerTradeControls(w.hwnd) {
-				consider(5, NativeWin32BrokerInfo{
-					Found:         true,
-					HWND:          w.hwnd,
-					WindowTitle:   w.title,
-					ClientKind:    "tdx_win32",
-					ReadyForTrade: true,
-					ExePath:       w.exePath,
-					ProcessName:   w.exeBase,
-					PID:           w.pid,
-					Elevated:      isPIDElevated(w.pid),
-				})
-				continue
-			}
-			consider(1, NativeWin32BrokerInfo{
+		// Proprietary TDX / modern broker desktop clients (国投交易/安翼/安睿版/通达信/东财/华泰/中信/招商等)
+		if hasUniversalBrokerTradeControls(w.hwnd) {
+			consider(5, w.visible, NativeWin32BrokerInfo{
 				Found:         true,
 				HWND:          w.hwnd,
 				WindowTitle:   w.title,
-				ClientKind:    "unsupported_tdx",
-				ReadyForTrade: false,
+				ClientKind:    "tdx_win32",
+				ReadyForTrade: true,
 				ExePath:       w.exePath,
 				ProcessName:   w.exeBase,
 				PID:           w.pid,
 				Elevated:      isPIDElevated(w.pid),
 			})
+			continue
 		}
+
+		// Standalone modern trade terminals (e.g. 国投交易 / 安翼 / 独立交易 / 网上交易 / 证券交易) use Qt/DirectUI/CEF
+		// controls that are read via Windows UI Automation (UIAutomationClient) rather than Win32 EnumChildWindows.
+		isQuotesOnlyShell := w.exeBase == "hexin.exe" || w.exeBase == "tdxw.exe"
+		isStandaloneModernTrade := !isQuotesOnlyShell && (strings.Contains(w.title, "交易") ||
+			strings.Contains(w.title, "委托") ||
+			strings.Contains(w.title, "安翼") ||
+			strings.Contains(strings.ToLower(w.exePath), "国投交易") ||
+			strings.Contains(strings.ToLower(w.exePath), "anyi") ||
+			strings.Contains(strings.ToLower(w.exePath), "gtjy") ||
+			strings.Contains(strings.ToLower(w.exePath), "trade"))
+
+		if isStandaloneModernTrade {
+			consider(3, w.visible, NativeWin32BrokerInfo{
+				Found:         true,
+				HWND:          w.hwnd,
+				WindowTitle:   w.title,
+				ClientKind:    "modern_broker_ui",
+				ReadyForTrade: true,
+				ExePath:       w.exePath,
+				ProcessName:   w.exeBase,
+				PID:           w.pid,
+				Elevated:      isPIDElevated(w.pid),
+			})
+			continue
+		}
+
+		consider(1, w.visible, NativeWin32BrokerInfo{
+			Found:         true,
+			HWND:          w.hwnd,
+			WindowTitle:   w.title,
+			ClientKind:    "unsupported_tdx",
+			ReadyForTrade: false,
+			ExePath:       w.exePath,
+			ProcessName:   w.exeBase,
+			PID:           w.pid,
+			Elevated:      isPIDElevated(w.pid),
+		})
 	}
 	return best
 }
@@ -1010,7 +988,8 @@ func InvalidateNativeWin32Cache() {
 }
 
 // NativeWin32ReadPortfolio reads real cash, total equity, and live stock positions directly from the active Windows broker client.
-// Uses non-intrusive background control reading and 25s grid caching + clipboard preservation so it NEVER hijacks user focus every 6 seconds.
+// Supports both classic Win32 controls (同花顺 xiadan.exe / 通达信 Tc.exe) AND modern Qt/DirectUI/CEF terminals (国投交易 / 安翼 / 东财)
+// via built-in Windows UI Automation, with 25s caching so background polling never hijacks focus or burns CPU.
 func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string) (acct types.AccountSnapshot, positions []types.Position, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1026,26 +1005,26 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 
 	info := DetectNativeWin32Broker()
 	if !info.Found {
-		return types.AccountSnapshot{}, nil, fmt.Errorf("未检测到已打开并登录的券商交易窗口（支持国投证券/通达信/东财/华泰/中信/同花顺/miniQMT）。请先打开券商交易面板登录，或直接用下方「3 秒免客户端实盘登录」")
+		return types.AccountSnapshot{}, nil, fmt.Errorf("未检测到已打开并登录的券商交易窗口（支持国投交易/国投安睿/通达信/东财/华泰/中信/同花顺/miniQMT）。请先打开券商交易面板登录，或直接用下方「3 秒免客户端实盘登录」")
 	}
-	if info.ClientKind == "login_dialog" {
-		return types.AccountSnapshot{}, nil, fmt.Errorf("检测到【%s】仍停留在登录框，请在官方窗口输入密码完成登录后自动接管", info.WindowTitle)
-	}
-	if info.ClientKind == "qmt_running" {
-		return types.AccountSnapshot{}, nil, fmt.Errorf("检测到您已打开官方 QMT 客户端【%s】，请在登录 QMT 时勾选「极简模式 / 独立交易」并保持在线，软件将直接通过官方 QMT 毫秒接口接管", info.WindowTitle)
-	}
-	if !info.ReadyForTrade {
-		label := info.WindowTitle
-		if label == "" {
-			label = info.ProcessName
-		}
-		if info.ProcessName == "hexin.exe" {
-			return types.AccountSnapshot{}, nil, fmt.Errorf("检测到您打开了同花顺行情主界面【%s】，但尚未点开「委托」交易面板。请点同花顺顶部「委托」选您的券商登录，软件将在 2 秒内自动接管！", label)
-		}
-		return types.AccountSnapshot{}, nil, fmt.Errorf("已检测到运行中的【%s】，但当前只停留在行情页，还未弹出交易面板！请按一下键盘 F12（或点软件顶部「交易」/「委托」）登录资金账号，登完 2 秒自动接管；若该券商新版界面加密了输入框，也可直接点下方「3 秒免客户端实盘登录」或使用免费「同花顺电脑版」", label)
+	winLabel := info.WindowTitle
+	if winLabel == "" {
+		winLabel = info.ProcessName
 	}
 	if info.Elevated && !isCurrentProcessElevated() {
-		return types.AccountSnapshot{}, nil, fmt.Errorf("检测到券商下单端【%s】正在以「管理员身份」运行，Windows 系统会拦截普通权限软件向其读写。请关闭 QuantPulse，右键点击 QuantPulse 选择「以管理员身份运行」后再点连接即可！", info.WindowTitle)
+		return types.AccountSnapshot{}, nil, fmt.Errorf("已检测到您正在运行的【%s】，但该客户端以「管理员身份」运行，Windows 系统会拦截普通权限程序读写其持仓与下单。请关闭 QuantPulse，右键点击 QuantPulse 选择「以管理员身份运行」后再点连接即可！", winLabel)
+	}
+	if info.ClientKind == "login_dialog" {
+		return types.AccountSnapshot{}, nil, fmt.Errorf("已检测到运行中的【%s】正停留在登录框，请在官方窗口输入密码完成登录后 2 秒自动接管", winLabel)
+	}
+	if info.ClientKind == "qmt_running" {
+		return types.AccountSnapshot{}, nil, fmt.Errorf("已检测到您打开的官方 QMT 客户端【%s】，请在登录 QMT 时勾选「极简模式 / 独立交易」并保持在线，软件将直接通过官方 QMT 毫秒接口接管", winLabel)
+	}
+	if !info.ReadyForTrade {
+		if info.ProcessName == "hexin.exe" {
+			return types.AccountSnapshot{}, nil, fmt.Errorf("已检测到您打开了同花顺行情主界面【%s】，但尚未点开「委托」交易面板。请点同花顺顶部「委托」选您的券商登录，软件将在 2 秒内自动接管！", winLabel)
+		}
+		return types.AccountSnapshot{}, nil, fmt.Errorf("已检测到运行中的【%s】，但当前只停留在行情页，还未弹出交易面板！请按一下键盘 F12（或点软件顶部「交易」/「委托」）登录资金账号，登完 2 秒自动接管；若该券商新版界面加密了输入框，也可直接点下方「3 秒免客户端实盘登录」或使用免费「同花顺电脑版」", winLabel)
 	}
 
 	parseCtrlFloat := func(ctrlID int) (float64, bool) {
@@ -1070,21 +1049,21 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 			}
 		}
 		if !hasCash {
-			if v, ok := findBalanceByStaticLabel(info.HWND, []string{"可用金额", "可用资金", "资金余额", "可取资金"}); ok {
+			if v, ok := findBalanceByStaticLabel(info.HWND, []string{"可用金额", "可用资金", "资金余额", "可取资金", "可用", "余额"}); ok {
 				cash = v
 				hasCash = true
 			}
 		}
 		mv, hasMV = parseCtrlFloat(thsCtrlMarketVal)
 		if !hasMV {
-			if v, ok := findBalanceByStaticLabel(info.HWND, []string{"股票市值", "参考市值", "证券市值", "最新市值"}); ok {
+			if v, ok := findBalanceByStaticLabel(info.HWND, []string{"股票市值", "参考市值", "证券市值", "最新市值", "总市值", "市值"}); ok {
 				mv = v
 				hasMV = true
 			}
 		}
 		equity, hasEq = parseCtrlFloat(thsCtrlTotalAsset)
 		if !hasEq {
-			if v, ok := findBalanceByStaticLabel(info.HWND, []string{"总资产", "资产总值", "参考总资产"}); ok {
+			if v, ok := findBalanceByStaticLabel(info.HWND, []string{"总资产", "资产总值", "参考总资产", "资产"}); ok {
 				equity = v
 				hasEq = true
 			}
@@ -1092,9 +1071,14 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 		return
 	}
 
-	// Fast non-intrusive background read if we already read the holdings grid within 25s
+	// Fast non-intrusive background read if we already synced within 25s
 	useFreshCache := !win32CacheAt.IsZero() && win32CacheBroker == brokerID && time.Since(win32CacheAt) < 25*time.Second
 	if useFreshCache {
+		if info.ClientKind == "modern_broker_ui" {
+			cached := win32CacheAcct
+			cached.UpdatedAt = time.Now().UTC().Unix()
+			return cached, append([]types.Position(nil), win32CachePos...), nil
+		}
 		cash, hasCash, mv, hasMV, equity, hasEq := readBalancesNonIntrusive()
 		if hasCash || hasMV || hasEq {
 			cached := win32CacheAcct
@@ -1116,40 +1100,75 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 		}
 	}
 
-	// Full sync: for tdx_win32 first try reading labels non-intrusively before sending F4/F5 so we don't disrupt active TDX views
-	savedClip := readClipboardText()
 	if iconic, _, _ := procIsIconic.Call(info.HWND); iconic != 0 {
 		_, _, _ = procShowWindow.Call(info.HWND, swRestore)
 	}
-	cash, hasCash, mv, hasMV, equity, hasEq := readBalancesNonIntrusive()
-	grid := findFirstGridChild(info.HWND)
 
-	if info.ClientKind == "ths_xiadan" || (!hasCash && !hasMV && !hasEq && grid == 0) {
-		_, _, _ = procSetForegroundWindow.Call(info.HWND)
-		sendHotkey(info.HWND, vkF4) // F4 = 资金股票
-		time.Sleep(180 * time.Millisecond)
-		sendHotkey(info.HWND, vkF5) // F5 = 刷新真实资金与持仓
-		time.Sleep(260 * time.Millisecond)
+	var cash, mv, equity, unreal float64
+	var hasCash, hasMV, hasEq bool
+	var grid uintptr
+
+	// Path A: Classic Win32 / MFC / THS xiadan.exe / TDX controls
+	if info.ClientKind != "modern_broker_ui" {
+		savedClip := readClipboardText()
 		cash, hasCash, mv, hasMV, equity, hasEq = readBalancesNonIntrusive()
 		grid = findFirstGridChild(info.HWND)
+
+		if info.ClientKind == "ths_xiadan" || (!hasCash && !hasMV && !hasEq && grid == 0) {
+			_, _, _ = procSetForegroundWindow.Call(info.HWND)
+			sendHotkey(info.HWND, vkF4) // F4 = 资金股票
+			time.Sleep(180 * time.Millisecond)
+			sendHotkey(info.HWND, vkF5) // F5 = 刷新真实资金与持仓
+			time.Sleep(260 * time.Millisecond)
+			cash, hasCash, mv, hasMV, equity, hasEq = readBalancesNonIntrusive()
+			grid = findFirstGridChild(info.HWND)
+		}
+
+		if grid != 0 {
+			clearClipboard()
+			_, _, _ = procSetForegroundWindow.Call(info.HWND)
+			_, _ = sendMsgTimeout(grid, wmSetFocus, 0, 0, 200)
+			time.Sleep(90 * time.Millisecond)
+			sendCtrlC()
+			time.Sleep(220 * time.Millisecond)
+			tsv := readClipboardText()
+			positions = ParseWin32HoldingsTSV(brokerID, tsv)
+		}
+		if savedClip != "" {
+			writeClipboardText(savedClip)
+		}
 	}
 
-	if grid != 0 {
-		clearClipboard()
-		_, _, _ = procSetForegroundWindow.Call(info.HWND)
-		_, _ = sendMsgTimeout(grid, wmSetFocus, 0, 0, 200)
-		time.Sleep(90 * time.Millisecond)
-		sendCtrlC()
-		time.Sleep(220 * time.Millisecond)
-		tsv := readClipboardText()
-		positions = parseWin32HoldingsTSV(brokerID, tsv)
-	}
-	if savedClip != "" {
-		writeClipboardText(savedClip)
+	// Path B: Modern Qt / DirectUI / WPF / CEF desktop broker terminals (e.g. 国投交易 / 安翼 / 东财)
+	// via Windows built-in UI Automation (zero Python, zero pip!)
+	if info.ClientKind == "modern_broker_ui" || (!hasCash && !hasMV && !hasEq && grid == 0) {
+		uiaNodes, _ := ProbeUIABrokerWindow(ctx, info.HWND)
+		if len(uiaNodes) > 0 {
+			uCash, uHasCash, uMV, uHasMV, uEq, uHasEq, uUnreal, uPos := ParseUIAPortfolio(brokerID, uiaNodes)
+			if uHasCash {
+				cash, hasCash = uCash, true
+			}
+			if uHasMV {
+				mv, hasMV = uMV, true
+			}
+			if uHasEq {
+				equity, hasEq = uEq, true
+			}
+			if uUnreal != 0 {
+				unreal = uUnreal
+			}
+			if len(uPos) > 0 {
+				positions = uPos
+			}
+		}
 	}
 
-	if !hasCash && !hasMV && !hasEq && grid == 0 {
-		return types.AccountSnapshot{}, nil, fmt.Errorf("未读取到【%s】的资金与持仓面板，请确认交易面板已点开「资金股份 / 持仓」页且未被锁屏弹窗遮挡；如该版本客户端加密了界面，可直接点下方「3 秒免客户端实盘登录」", info.WindowTitle)
+	if !hasCash && !hasMV && !hasEq && grid == 0 && len(positions) == 0 {
+		exeNote := ""
+		if info.ProcessName != "" {
+			exeNote = "（" + info.ProcessName + "）"
+		}
+		return types.AccountSnapshot{}, nil, fmt.Errorf("已检测到您电脑上正在运行的【%s】%s，但该客户端界面启用了加密自绘保护（Windows 自动化接口无法直接读取内部资金和持仓，如您是以管理员身份打开的请先用管理员权限运行 QuantPulse）。要实现 100%% 无人值守全自动读写与下单，推荐：① 打开免费「同花顺电脑版」登录同一个国投账号（标准控件 2 秒秒连）；② 向客户经理免费开通官方 miniQMT / 恒生 PTrade 量化接口；或先点下方「3 秒免客户端实盘登录」同步当前持仓", winLabel, exeNote)
 	}
 
 	if mv <= 0 && len(positions) > 0 {
@@ -1161,11 +1180,12 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 		equity = cash + mv
 	}
 	if brokerLabel == "" {
-		brokerLabel = info.WindowTitle
+		brokerLabel = winLabel
 	}
-	var unreal float64
-	for _, p := range positions {
-		unreal += p.UnrealizedPnL
+	if unreal == 0 {
+		for _, p := range positions {
+			unreal += p.UnrealizedPnL
+		}
 	}
 	acct = types.AccountSnapshot{
 		BrokerID:      brokerID,
@@ -1190,7 +1210,7 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 }
 
 // NativeWin32PlaceOrder executes an unattended real A-share BUY/SELL order directly via Windows broker controls
-// (supports both standard 同花顺 xiadan.exe and universal label-paired TDX/国投/东财/华泰 desktop trade panels).
+// (supports 同花顺 xiadan.exe, classic TDX panels, AND modern Qt/DirectUI terminals like 国投交易 via UI Automation).
 func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.OrderRequest, refPrice float64) (ord types.Order, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1208,10 +1228,10 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 		if info.ClientKind == "login_dialog" {
 			return types.Order{}, fmt.Errorf("券商客户端正停留在登录框，请完成登录后软件将自动恢复下单")
 		}
-		return types.Order{}, fmt.Errorf("未检测到已登录的券商交易窗口，无法自动下单（请保持国投/通达信交易面板或同花顺独立下单处于登录状态）")
+		return types.Order{}, fmt.Errorf("未检测到已登录的券商交易窗口，无法自动下单（请保持国投交易/通达信交易面板或同花顺独立下单处于登录状态）")
 	}
 	if info.Elevated && !isCurrentProcessElevated() {
-		return types.Order{}, fmt.Errorf("券商下单端以管理员身份运行，请右键「以管理员身份运行」启动 QuantPulse 后再自动下单")
+		return types.Order{}, fmt.Errorf("券商下单端【%s】以管理员身份运行，请右键「以管理员身份运行」启动 QuantPulse 后再自动下单", info.WindowTitle)
 	}
 
 	sym := strings.ToLower(strings.TrimSpace(req.Symbol))
@@ -1219,9 +1239,15 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 	if len(code6) > 6 {
 		code6 = code6[len(code6)-6:]
 	}
-	qty := math.Floor(req.Quantity/100.0) * 100.0
-	if qty < 100 {
-		return types.Order{}, fmt.Errorf("A股实盘最小委托数量为 100 股（当前 %.0f 股）", req.Quantity)
+	var qty float64
+	if req.Side == types.SideSell && req.Quantity > 0 && req.Quantity < 100 {
+		// A-share odd-lot full sell (<100 shares allowed in one shot on SELL)
+		qty = math.Floor(req.Quantity)
+	} else {
+		qty = math.Floor(req.Quantity/100.0) * 100.0
+	}
+	if qty <= 0 || (req.Side == types.SideBuy && qty < 100) {
+		return types.Order{}, fmt.Errorf("A股实盘买入最小委托数量为 100 股（当前 %.0f 股）", req.Quantity)
 	}
 
 	// For unattended MARKET execution on A-share desktop terminals, apply aggressive 0.5% marketable limit price so order fills immediately
@@ -1231,14 +1257,19 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 	}
 	if req.Type == types.OrderMarket && px > 0 {
 		if req.Side == types.SideBuy {
-			px = math.Round(px*1.005*100) / 100
+			px = px * 1.005
 		} else {
-			px = math.Round(px*0.995*100) / 100
+			px = px * 0.995
 		}
 	}
 	if px <= 0 {
 		return types.Order{}, fmt.Errorf("缺少有效委托参考价，无法提交实盘委托")
 	}
+	priceStr := FormatCNOrderPrice(code6, px)
+	if roundedPx, perr := strconv.ParseFloat(priceStr, 64); perr == nil && roundedPx > 0 {
+		px = roundedPx
+	}
+	qtyStr := fmt.Sprintf("%.0f", qty)
 
 	if iconic, _, _ := procIsIconic.Call(info.HWND); iconic != 0 {
 		_, _, _ = procShowWindow.Call(info.HWND, swRestore)
@@ -1256,22 +1287,22 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 	qtyEdit := findChildByCtrlID(info.HWND, thsCtrlQuantity)
 	submitBtn := findChildByCtrlID(info.HWND, thsCtrlSubmitBtn)
 
-	// Universal label-paired fallback for TDX / 国投安睿版 / 东财 / 券商定制版下单面板
+	// Universal label-paired fallback for TDX / 国投交易 / 东财 / 券商定制版下单面板
 	if codeEdit == 0 {
 		codeEdit = findEditAdjacentToLabel(info.HWND, []string{"证券代码", "股票代码", "代码"})
 	}
 	if priceEdit == 0 {
 		if req.Side == types.SideBuy {
-			priceEdit = findEditAdjacentToLabel(info.HWND, []string{"买入价格", "委托价格", "价格"})
+			priceEdit = findEditAdjacentToLabel(info.HWND, []string{"买入价格", "限价市价", "委托价格", "价格"})
 		} else {
-			priceEdit = findEditAdjacentToLabel(info.HWND, []string{"卖出价格", "委托价格", "价格"})
+			priceEdit = findEditAdjacentToLabel(info.HWND, []string{"卖出价格", "限价市价", "委托价格", "价格"})
 		}
 	}
 	if qtyEdit == 0 {
 		if req.Side == types.SideBuy {
-			qtyEdit = findEditAdjacentToLabel(info.HWND, []string{"买入数量", "委托数量", "数量"})
+			qtyEdit = findEditAdjacentToLabel(info.HWND, []string{"买入数量", "数量金额", "委托数量", "数量"})
 		} else {
-			qtyEdit = findEditAdjacentToLabel(info.HWND, []string{"卖出数量", "委托数量", "数量"})
+			qtyEdit = findEditAdjacentToLabel(info.HWND, []string{"卖出数量", "数量金额", "委托数量", "数量"})
 		}
 	}
 	if submitBtn == 0 {
@@ -1282,22 +1313,28 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 		}
 	}
 
-	if codeEdit == 0 || priceEdit == 0 || qtyEdit == 0 || submitBtn == 0 {
-		return types.Order{}, fmt.Errorf("未在【%s】交易面板找到标准下单输入框（请确保已切到买入/卖出页且未锁屏；若该版本客户端采用加密自绘界面，建议使用免费「同花顺电脑版」或券商官方 miniQMT）", info.WindowTitle)
+	if codeEdit != 0 && priceEdit != 0 && qtyEdit != 0 && submitBtn != 0 {
+		setControlText(codeEdit, code6)
+		time.Sleep(220 * time.Millisecond)
+		setControlText(priceEdit, priceStr)
+		time.Sleep(100 * time.Millisecond)
+		setControlText(qtyEdit, qtyStr)
+		time.Sleep(100 * time.Millisecond)
+		_, _ = sendMsgTimeout(submitBtn, bmClick, 0, 0, 400)
+		if rejectReason := autoConfirmPopupDialogs(info.WindowTitle); rejectReason != "" {
+			return types.Order{}, fmt.Errorf("券商拒绝本次委托：%s", rejectReason)
+		}
+	} else {
+		// Modern Qt / DirectUI / CEF UI Automation fallback (e.g. 国投交易 / 安翼)
+		rejectReason, uerr := PlaceOrderViaUIA(ctx, info.HWND, info.WindowTitle, req.Side, code6, priceStr, qtyStr)
+		if uerr != nil {
+			return types.Order{}, uerr
+		}
+		if rejectReason != "" {
+			return types.Order{}, fmt.Errorf("券商拒绝本次委托：%s", rejectReason)
+		}
 	}
 
-	setControlText(codeEdit, code6)
-	time.Sleep(220 * time.Millisecond)
-	setControlText(priceEdit, fmt.Sprintf("%.2f", px))
-	time.Sleep(100 * time.Millisecond)
-	setControlText(qtyEdit, fmt.Sprintf("%.0f", qty))
-	time.Sleep(100 * time.Millisecond)
-	_, _ = sendMsgTimeout(submitBtn, bmClick, 0, 0, 400)
-
-	// Automatically confirm the entrust popup & capture any real broker rejection message
-	if rejectReason := autoConfirmPopupDialogs(info.WindowTitle); rejectReason != "" {
-		return types.Order{}, fmt.Errorf("券商拒绝本次委托：%s", rejectReason)
-	}
 	// Force next portfolio read to reflect the new fill immediately
 	win32CacheAt = time.Time{}
 
@@ -1323,7 +1360,7 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 }
 
 // NativeWin32CancelOrder switches the active Windows broker client to the F3 撤单 panel and cancels open entrusts safely.
-func NativeWin32CancelOrder(_ context.Context, _ string, symbol, _ string) (err error) {
+func NativeWin32CancelOrder(ctx context.Context, _ string, symbol, _ string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[win32] NativeWin32CancelOrder recovered panic: %v\n%s", r, string(debug.Stack()))
@@ -1349,96 +1386,26 @@ func NativeWin32CancelOrder(_ context.Context, _ string, symbol, _ string) (err 
 	sendHotkey(info.HWND, vkF3) // F3 = 撤单面板
 	time.Sleep(240 * time.Millisecond)
 
-	// Locate cancel button ("撤单" / "全撤") on the F3 panel; if specific symbol requested, first click the first row in grid.
 	if grid := findFirstGridChild(info.HWND); grid != 0 {
 		_, _ = sendMsgTimeout(grid, wmSetFocus, 0, 0, 200)
 		time.Sleep(80 * time.Millisecond)
 	}
 	cancelBtn := findChildByTitle(info.HWND, []string{"全撤", "全部撤单", "撤单(Z)", "撤单"})
-	if cancelBtn == 0 {
-		return fmt.Errorf("未在撤单面板找到可点按钮（%s 可能已成交或无可撤挂单）", symbol)
-	}
-	_, _ = sendMsgTimeout(cancelBtn, bmClick, 0, 0, 400)
-	if rejectReason := autoConfirmPopupDialogs(info.WindowTitle); rejectReason != "" {
-		return fmt.Errorf("券商撤单提示：%s", rejectReason)
+	if cancelBtn != 0 {
+		_, _ = sendMsgTimeout(cancelBtn, bmClick, 0, 0, 400)
+		if rejectReason := autoConfirmPopupDialogs(info.WindowTitle); rejectReason != "" {
+			return fmt.Errorf("券商撤单提示：%s", rejectReason)
+		}
+	} else {
+		rejectReason, uerr := CancelOrderViaUIA(ctx, info.HWND, info.WindowTitle)
+		if uerr != nil {
+			return fmt.Errorf("未在撤单面板找到可点按钮（%s 可能已成交或无可撤挂单：%v）", symbol, uerr)
+		}
+		if rejectReason != "" {
+			return fmt.Errorf("券商撤单提示：%s", rejectReason)
+		}
 	}
 	win32CacheAt = time.Time{}
 	return nil
 }
 
-func parseWin32HoldingsTSV(brokerID, tsv string) []types.Position {
-	lines := strings.Split(strings.ReplaceAll(tsv, "\r\n", "\n"), "\n")
-	if len(lines) < 2 {
-		return []types.Position{}
-	}
-	headers := strings.Split(strings.TrimSpace(lines[0]), "\t")
-	colIdx := func(names ...string) int {
-		for i, h := range headers {
-			ht := strings.TrimSpace(h)
-			for _, n := range names {
-				if strings.Contains(ht, n) {
-					return i
-				}
-			}
-		}
-		return -1
-	}
-	iCode := colIdx("证券代码", "股票代码", "代码")
-	iQty := colIdx("股票余额", "当前持仓", "持仓数量", "证券数量")
-	iAvail := colIdx("可用余额", "可用数量", "可卖数量")
-	iCost := colIdx("成本价", "参考成本")
-	iPrice := colIdx("市价", "当前价", "最新价")
-	iMV := colIdx("市值", "最新市值")
-	if iCode < 0 || iQty < 0 {
-		return []types.Position{}
-	}
-
-	var out []types.Position
-	for _, line := range lines[1:] {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		cols := strings.Split(line, "\t")
-		getCol := func(idx int) string {
-			if idx < 0 || idx >= len(cols) {
-				return ""
-			}
-			return strings.TrimSpace(cols[idx])
-		}
-		rawCode := getCol(iCode)
-		if len(rawCode) < 6 {
-			continue
-		}
-		sym := NormalizeHoldingSymbol(rawCode)
-		qty, _ := strconv.ParseFloat(strings.ReplaceAll(getCol(iQty), ",", ""), 64)
-		if qty <= 0 {
-			continue
-		}
-		avail, _ := strconv.ParseFloat(strings.ReplaceAll(getCol(iAvail), ",", ""), 64)
-		cost, _ := strconv.ParseFloat(strings.ReplaceAll(getCol(iCost), ",", ""), 64)
-		price, _ := strconv.ParseFloat(strings.ReplaceAll(getCol(iPrice), ",", ""), 64)
-		mv, _ := strconv.ParseFloat(strings.ReplaceAll(getCol(iMV), ",", ""), 64)
-		if mv <= 0 && price > 0 {
-			mv = qty * price
-		}
-		unreal := (price - cost) * qty
-		unrealPct := 0.0
-		if cost > 0 && price > 0 {
-			unrealPct = ((price - cost) / cost) * 100.0
-		}
-		out = append(out, types.Position{
-			BrokerID:      brokerID,
-			Symbol:        sym,
-			Market:        types.MarketCNStock,
-			Quantity:      qty,
-			AvailableQty:  avail,
-			AvgCost:       cost,
-			CurrentPrice:  price,
-			MarketValue:   mv,
-			UnrealizedPnL: unreal,
-			UnrealizedPct: unrealPct,
-		})
-	}
-	return out
-}

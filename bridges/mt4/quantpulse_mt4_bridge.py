@@ -147,22 +147,10 @@ class MT4BridgeHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
 
-        if self.path == "/order":
-            sym = str(payload.get("symbol", "")).strip()
-            side = str(payload.get("side", "BUY")).upper()
-            if side not in ("BUY", "SELL"):
-                return self._json(400, {"error": f"invalid side: {side}"})
-            lots = round(float(payload.get("quantity", 0.0)), 2)
-            sl = float(payload.get("stopLoss") or 0.0)
-            tp = float(payload.get("takeProfit") or 0.0)
-            if not sym or lots <= 0:
-                return self._json(400, {"error": "symbol and positive quantity (lots) required"})
-
+        def _send_ea_cmd(cmd_line: str):
             os.makedirs(self.common_dir, exist_ok=True)
             cmd_path = os.path.join(self.common_dir, CMD_FILE)
             reply_path = os.path.join(self.common_dir, REPLY_FILE)
-            cmd_line = f"{side}|{sym}|{lots:.2f}|{sl:.5f}|{tp:.5f}"
-
             with CMD_LOCK:
                 if os.path.exists(reply_path):
                     try:
@@ -175,19 +163,57 @@ class MT4BridgeHandler(BaseHTTPRequestHandler):
                 os.replace(tmp_path, cmd_path)
 
                 deadline = time.time() + 5.0
-                reply = None
                 while time.time() < deadline:
                     if os.path.isfile(reply_path):
                         try:
                             with open(reply_path, "r", encoding="utf-8", errors="ignore") as rf:
                                 raw = rf.read().strip()
                             if raw:
-                                reply = json.loads(raw)
+                                rep = json.loads(raw)
                                 os.remove(reply_path)
-                                break
+                                return rep
                         except (OSError, json.JSONDecodeError):
                             pass
                     time.sleep(0.04)
+            return None
+
+        if self.path == "/cancel":
+            oid = str(payload.get("orderId", "")).strip()
+            if not oid:
+                return self._json(400, {"error": "orderId required"})
+            reply = _send_ea_cmd(f"CANCEL|{oid}|0|0|0")
+            if reply is None:
+                return self._json(504, {"error": "MT4 EA 撤单响应超时 (5s)"})
+            if not reply.get("ok"):
+                return self._json(400, {"error": reply.get("error", "MT4 cancel failed")})
+            return self._json(200, {"ok": True, "orderId": oid})
+
+        if self.path == "/modify":
+            sym = str(payload.get("symbol", "")).strip()
+            sl = float(payload.get("stopLoss") or 0.0)
+            tp = float(payload.get("takeProfit") or 0.0)
+            reply = _send_ea_cmd(f"MODIFY|{sym}|0|{sl:.5f}|{tp:.5f}")
+            if reply is None:
+                return self._json(504, {"error": "MT4 EA 改单响应超时 (5s)"})
+            if not reply.get("ok"):
+                return self._json(400, {"error": reply.get("error", "MT4 modify failed")})
+            return self._json(200, {"ok": True, "symbol": sym})
+
+        if self.path == "/order":
+            sym = str(payload.get("symbol", "")).strip()
+            side = str(payload.get("side", "BUY")).upper()
+            if side not in ("BUY", "SELL"):
+                return self._json(400, {"error": f"invalid side: {side}"})
+            lots = round(float(payload.get("quantity", 0.0)), 2)
+            sl = float(payload.get("stopLoss") or 0.0)
+            tp = float(payload.get("takeProfit") or 0.0)
+            reduce_only = bool(payload.get("reduceOnly"))
+            if not sym or lots <= 0:
+                return self._json(400, {"error": "symbol and positive quantity (lots) required"})
+
+            action = "CLOSE" if reduce_only else side
+            cmd_line = f"{action}|{sym}|{lots:.2f}|{sl:.5f}|{tp:.5f}"
+            reply = _send_ea_cmd(cmd_line)
 
             if reply is None:
                 return self._json(504, {
@@ -200,7 +226,7 @@ class MT4BridgeHandler(BaseHTTPRequestHandler):
             fill_px = float(reply.get("avgFillPrice", 0.0))
             return self._json(200, {
                 "id": str(reply.get("id", f"MT4-{int(time.time())}")),
-                "symbol": sym,
+                "symbol": str(reply.get("symbol") or sym),
                 "side": side,
                 "quantity": lots,
                 "filledQty": lots,

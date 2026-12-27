@@ -376,6 +376,42 @@ export const api = {
     request<{ ok: boolean; removed: number; freedBytes: number; status: UpdaterStatus }>('/api/updater/cleanup', {
       method: 'POST',
     }),
+
+  getSmartOrders: () =>
+    request<{ ok: boolean; smartOrders: import('../types/quant').SmartOrder[] }>('/api/smart-orders'),
+
+  createSmartOrder: (payload: Partial<import('../types/quant').SmartOrder>) =>
+    request<{ ok: boolean; smartOrder: import('../types/quant').SmartOrder; smartOrders: import('../types/quant').SmartOrder[] }>(
+      '/api/smart-orders',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  smartOrderAction: (id: string, action: 'pause' | 'resume') =>
+    request<{ ok: boolean; smartOrder: import('../types/quant').SmartOrder; smartOrders: import('../types/quant').SmartOrder[] }>(
+      '/api/smart-orders/action',
+      { method: 'POST', body: JSON.stringify({ id, action }) }
+    ),
+
+  deleteSmartOrder: (id: string) =>
+    request<{ ok: boolean; smartOrders: import('../types/quant').SmartOrder[] }>(
+      `/api/smart-orders?id=${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  getWebhookConfig: () =>
+    request<{ ok: boolean; webhookToken: string; endpoint: string }>('/api/webhook/config'),
+
+  rotateWebhookToken: () =>
+    request<{ ok: boolean; webhookToken: string; endpoint: string }>('/api/webhook/config', {
+      method: 'POST',
+    }),
+
+  sendWebhookSignal: (payload: Record<string, unknown>, token: string) =>
+    request<{ ok: boolean; order?: Order; message?: string; error?: string }>('/api/webhook/signal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-QP-Token': token },
+      body: JSON.stringify(payload),
+    }),
 };
 
 export function connectLiveSocket(onMessage: (topic: string, data: unknown) => void): () => void {

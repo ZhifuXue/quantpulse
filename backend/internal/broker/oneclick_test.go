@@ -244,8 +244,9 @@ func TestNativeGoDirectMT4AndMT5FileBridgeZeroPython(t *testing.T) {
 			t.Fatalf("%s native GetAccount failed: err=%v acct=%+v", tc.ver, err, acct)
 		}
 		pos, err := ad.GetPositions(ctx)
-		if err != nil || len(pos) != 1 || pos[0].Symbol != tc.brokerSy {
-			t.Fatalf("%s native GetPositions failed: err=%v pos=%+v", tc.ver, err, pos)
+		wantCanon := CanonicalFXSymbol(tc.brokerSy)
+		if err != nil || len(pos) != 1 || pos[0].Symbol != wantCanon || pos[0].DisplayName != tc.brokerSy {
+			t.Fatalf("%s native GetPositions failed: err=%v wantCanon=%s wantDisp=%s pos=%+v", tc.ver, err, wantCanon, tc.brokerSy, pos)
 		}
 
 		// Spawn simulated MQL4/MQL5 EA goroutine watching cmdFn and writing replyFn.
@@ -287,7 +288,7 @@ func TestNativeGoDirectMT4AndMT5FileBridgeZeroPython(t *testing.T) {
 		})
 		cancelWatch()
 		gotCmd := <-doneCh
-		if err != nil || !rRes.Allowed || ord.Status != types.OrderFilled || ord.ID != tc.replyID || ord.Symbol != tc.brokerSy {
+		if err != nil || !rRes.Allowed || ord.Status != types.OrderFilled || ord.ID != tc.replyID || ord.Symbol != wantCanon {
 			t.Fatalf("%s native file order failed: err=%v risk=%+v ord=%+v cmd=%q", tc.ver, err, rRes, ord, gotCmd)
 		}
 		if !strings.HasPrefix(gotCmd, "BUY|XAUUSD|0.10|") {

@@ -68,8 +68,15 @@ func loadEmbeddedBridges() map[string]server.BridgeFile {
 			ID:          "ths_qmt",
 			Filename:    "quantpulse_ths_qmt_bridge.py",
 			Platform:    "同花顺独立下单 / 券商 miniQMT (免翻墙实盘)",
-			Description: "A股实盘桥接服务：支持迅投 miniQMT (xtquant) 与同花顺独立下单 (xiadan.exe)，本地 127.0.0.1 零外泄",
+			Description: "A股实盘桥接服务：支持迅投 miniQMT (xtquant) 与同花顺独立下单 (xiadan.exe)，含成交查询与一键全撤",
 			Content:     read("embedded_bridges/quantpulse_ths_qmt_bridge.py"),
+		},
+		"ptrade_bridge": {
+			ID:          "ptrade_bridge",
+			Filename:    "quantpulse_ptrade_bridge.py",
+			Platform:    "恒生 PTrade 券商官方量化接口 (免翻墙实盘)",
+			Description: "A股恒生 PTrade 官方实盘桥接：内置 PTrade 端策略代码与本地网关 (127.0.0.1:18668)，支持 50+ 券商 PTrade",
+			Content:     read("embedded_bridges/quantpulse_ptrade_bridge.py"),
 		},
 	}
 }

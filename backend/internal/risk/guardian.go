@@ -115,7 +115,7 @@ func (g *Guardian) Validate(
 		(req.Side == types.SideSell && curQty > 0 && qty <= curQty+1e-9) ||
 		(req.Side == types.SideBuy && curQty < 0 && qty <= -curQty+1e-9)
 
-	// A-share market-specific institutional rules (100-share lot size & T+1 sellable check)
+	// A-share market-specific institutional rules (100-share buy lot, odd-lot full sell, & T+1 sellable check)
 	if req.Market == types.MarketCNStock {
 		if req.Side == types.SideBuy {
 			lots := math.Floor(qty / 100.0)
@@ -130,7 +130,8 @@ func (g *Guardian) Validate(
 				qty = normQty
 			}
 		} else {
-			// Selling A-shares: cannot short sell and must obey T+1 available quantity
+			// Selling A-shares: cannot short sell and must obey T+1 available quantity.
+			// Odd-lot rule (零股卖出): if holding < 100 shares or selling entire available odd-lot position, allow exact quantity!
 			if curQty <= 0 {
 				res.RejectCode = "RISK_CN_NO_SHORT"
 				res.RejectReason = "A股现货账户不支持裸卖空，当前无持仓"
@@ -144,6 +145,20 @@ func (g *Guardian) Validate(
 				res.RejectCode = "RISK_T_PLUS_1"
 				res.RejectReason = fmt.Sprintf("A股 T+1 拦截：当前可卖数量 %.0f 股（总持仓 %.0f 股，当日买入需次日方可卖出）", avail, curQty)
 				return res
+			}
+			// Check A-share odd-lot rule: partial sell leaving an odd-lot or non-100 partial sell
+			isFullSell := math.Abs(qty-avail) < 1e-6
+			if !isFullSell && math.Mod(qty, 100.0) > 1e-6 {
+				if avail < 100 {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("A股零股（不足100股）须一次性全额卖出，已自动调整为全卖 %.0f 股", avail))
+					qty = avail
+				} else {
+					normQty := math.Floor(qty/100.0) * 100.0
+					if normQty >= 100 {
+						res.Warnings = append(res.Warnings, fmt.Sprintf("A股部分卖出已自动对齐整手 %.0f 股（如需卖出零股请选择全仓卖出）", normQty))
+						qty = normQty
+					}
+				}
 			}
 		}
 	} else {
@@ -250,4 +265,42 @@ func EstimateFee(mkt types.MarketClass, side types.Side, notional float64) float
 	default:
 		return notional * 0.0003
 	}
+}
+
+// CNBoardLimitPct returns the official Mainland China daily price-limit ratio for a symbol:
+// ±20% for ChiNext (300/301) and STAR Market (688/689), ±30% for BSE (43/83/87/88/92), ±10% for Main Board & ETFs.
+func CNBoardLimitPct(symbol string) float64 {
+	s := symbol
+	if len(s) > 6 {
+		s = s[len(s)-6:]
+	}
+	if len(s) != 6 {
+		return 0.10
+	}
+	prefix2 := s[:2]
+	prefix3 := s[:3]
+	if prefix3 == "300" || prefix3 == "301" || prefix3 == "688" || prefix3 == "689" {
+		return 0.20
+	}
+	if prefix2 == "43" || prefix2 == "83" || prefix2 == "87" || prefix2 == "88" || prefix2 == "92" {
+		return 0.30
+	}
+	return 0.10
+}
+
+// CheckCNPriceLimit validates a LIMIT order price against prevClose ± board limit (10%/20%/30%).
+func CheckCNPriceLimit(symbol string, limitPrice, prevClose float64) (bool, float64, float64, string) {
+	if limitPrice <= 0 || prevClose <= 0 {
+		return true, 0, 0, ""
+	}
+	pct := CNBoardLimitPct(symbol)
+	upper := math.Round(prevClose*(1.0+pct)*100.0) / 100.0
+	lower := math.Round(prevClose*(1.0-pct)*100.0) / 100.0
+	if limitPrice > upper+0.005 {
+		return false, lower, upper, fmt.Sprintf("A股涨跌停校验拦截：限价 %.2f 超过该板块涨停价 %.2f（±%.0f%%）", limitPrice, upper, pct*100)
+	}
+	if limitPrice < lower-0.005 {
+		return false, lower, upper, fmt.Sprintf("A股涨跌停校验拦截：限价 %.2f 低于该板块跌停价 %.2f（±%.0f%%）", limitPrice, lower, pct*100)
+	}
+	return true, lower, upper, ""
 }

@@ -443,6 +443,7 @@ export const StrategyMatrix: React.FC<Props> = ({
               <option value="mt4">MetaTrader 4</option>
               <option value="binance">币安 Binance</option>
               <option value="okx">欧易 OKX</option>
+              <option value="bybit">Bybit V5</option>
             </select>
           </div>
         </div>
@@ -591,7 +592,7 @@ export const StrategyMatrix: React.FC<Props> = ({
             </div>
             <div>
               <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
-                K 线信号复盘（<span style={{ color: '#1d5bff' }}>▲ 买入</span> / <span style={{ color: '#ea580c' }}>▼ 卖出</span>）
+                K 线信号复盘（<span style={{ color: 'var(--accent)' }}>▲ 买入</span> / <span style={{ color: '#f97316' }}>▼ 卖出</span>）
               </div>
               {loadingDetail ? (
                 <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>计算中...</div>

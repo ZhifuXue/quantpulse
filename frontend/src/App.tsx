@@ -239,6 +239,8 @@ export default function App() {
         });
       } else if (topic === 'bots' && Array.isArray(payload)) {
         setData((prev) => (prev ? { ...prev, bots: payload as BootstrapData['bots'] } : prev));
+      } else if (topic === 'smartOrders' && Array.isArray(payload)) {
+        setData((prev) => (prev ? { ...prev, smartOrders: payload as BootstrapData['smartOrders'] } : prev));
       } else if (topic === 'orders' && Array.isArray(payload)) {
         setData((prev) => (prev ? { ...prev, orders: payload as BootstrapData['orders'] } : prev));
       } else if (topic === 'updater' && payload) {
@@ -678,9 +680,12 @@ export default function App() {
           {tab === 'autopilot' && (
             <SmartAutopilotWizard
               watchlist={data.watchlist}
+              quotes={quotes}
               brokers={data.brokers}
               account={data.account}
               activeBrokerId={activeBrokerId}
+              smartOrders={data.smartOrders || []}
+              webhookToken={data.webhookToken || ''}
               killSwitchActive={data.risk.killSwitchActive}
               onLaunched={(bots, risk, account, msg, positions, orders) => {
                 const targetBid = account?.brokerId || activeBrokerRef.current;
@@ -709,6 +714,8 @@ export default function App() {
                 notify(msg);
                 setTab('overview');
               }}
+              onSmartOrdersChanged={(smartOrders) => setData((prev) => (prev ? { ...prev, smartOrders } : prev))}
+              onWebhookTokenChanged={(webhookToken) => setData((prev) => (prev ? { ...prev, webhookToken } : prev))}
               onNotify={notify}
               onOpenSymbol={(sym) => {
                 setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });

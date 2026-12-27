@@ -48,11 +48,15 @@ func NewRegistry(st *store.Store, v *vault.Vault, router *market.Router, guardia
 	reg.adapters["mt5"] = NewLocalBridgeAdapter("mt5", st, v, router, paper, saved["mt5"])
 	reg.adapters["binance"] = NewBinanceAdapter(v, saved["binance"])
 	reg.adapters["okx"] = NewOKXAdapter(v, saved["okx"])
+	reg.adapters["bybit"] = NewBybitAdapter(v, saved["bybit"])
 	reg.adapters["alpaca"] = NewAlpacaAdapter(v, saved["alpaca"])
 
-	// Apply proxy to market crypto router if binance has one configured
-	if bp, ok := saved["binance"]; ok && bp.ProxyURL != "" {
-		router.CryptoFX.SetProxy(bp.ProxyURL)
+	// Apply proxy to market crypto router if binance, okx, or bybit has one configured
+	for _, cid := range []string{"binance", "okx", "bybit"} {
+		if bp, ok := saved[cid]; ok && bp.ProxyURL != "" {
+			router.CryptoFX.SetProxy(bp.ProxyURL)
+			break
+		}
 	}
 	return reg
 }
@@ -83,7 +87,7 @@ func (r *Registry) Get(id string) (Adapter, error) {
 }
 
 func (r *Registry) ListProfiles() []types.BrokerProfile {
-	order := []string{"tencent", "ths", "mt4", "mt5", "binance", "okx", "alpaca", "paper"}
+	order := []string{"tencent", "ths", "mt4", "mt5", "binance", "okx", "bybit", "alpaca", "paper"}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]types.BrokerProfile, 0, len(r.adapters))
@@ -158,6 +162,14 @@ func (r *Registry) Configure(id string, p BrokerUpdatePayload) (types.BrokerProf
 		}
 	case *OKXAdapter:
 		ad.UpdateProfile(prof)
+		if prof.ProxyURL != "" {
+			r.router.CryptoFX.SetProxy(prof.ProxyURL)
+		}
+	case *BybitAdapter:
+		ad.UpdateProfile(prof)
+		if prof.ProxyURL != "" {
+			r.router.CryptoFX.SetProxy(prof.ProxyURL)
+		}
 	case *AlpacaAdapter:
 		ad.UpdateProfile(prof)
 	case *LocalBridgeAdapter:
@@ -209,12 +221,34 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 
 	var curPos *types.Position
 	if positions, perr := adapter.GetPositions(ctx); perr == nil {
+		reqCanon := CanonicalFXSymbol(req.Symbol)
 		for i := range positions {
-			if strings.EqualFold(positions[i].Symbol, req.Symbol) {
+			if strings.EqualFold(positions[i].Symbol, req.Symbol) ||
+				(req.Market == types.MarketForex && reqCanon != "" && CanonicalFXSymbol(positions[i].Symbol) == reqCanon) {
 				cp := positions[i]
 				curPos = &cp
 				break
 			}
+		}
+	}
+
+	if req.Market == types.MarketCNStock && req.Type == types.OrderLimit && req.Price > 0 && q.PrevClose > 0 {
+		if ok, _, _, reason := risk.CheckCNPriceLimit(req.Symbol, req.Price, q.PrevClose); !ok {
+			res := types.RiskCheckResult{Allowed: false, RejectCode: "RISK_CN_PRICE_LIMIT", RejectReason: reason}
+			r.store.AppendAudit("RISK", "RISK", fmt.Sprintf("风控拦截 %s %s %.0f (RISK_CN_PRICE_LIMIT)", req.Side, req.Symbol, req.Quantity), reason)
+			return types.Order{
+				BrokerID:     req.BrokerID,
+				Symbol:       req.Symbol,
+				Market:       req.Market,
+				Side:         req.Side,
+				Type:         req.Type,
+				Quantity:     req.Quantity,
+				Price:        req.Price,
+				Status:       types.OrderRejected,
+				ErrorMessage: reason,
+				CreatedAt:    types.NowUnix(),
+				UpdatedAt:    types.NowUnix(),
+			}, res, fmt.Errorf("RISK_CN_PRICE_LIMIT: %s", reason)
 		}
 	}
 

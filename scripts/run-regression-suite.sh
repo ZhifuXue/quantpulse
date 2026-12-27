@@ -62,15 +62,34 @@ assert any(s["id"] == "symbol_apex_fusion" for s in boot["strategies"]), "missin
 assert len(boot["marketPresets"]) == 5, "expected 5 market frequency presets"
 assert len(boot["scripts"]) >= 8, "expected 8+ tailored scripts (7 JS + 1 Python)"
 assert any(s["id"] == "tpl_aggressive_extreme_alpha" for s in boot["scripts"]), "missing tpl_aggressive_extreme_alpha"
-assert len(boot["brokers"]) >= 8, "expected 8 brokers"
+assert len(boot["brokers"]) >= 9, f"expected 9 brokers, got {len(boot['brokers'])}"
+assert any(b["id"] == "bybit" for b in boot["brokers"]), "missing bybit broker"
+assert boot.get("webhookToken"), "missing generated webhookToken in bootstrap"
 assert boot["updater"]["updateCacheBytes"] == 0, "update cache must start at 0 B"
 
 st, br = req("/api/bridges")
 bridge_list = br.get("bridges", []) if isinstance(br, dict) else []
 bridge_names = [b.get("filename", "") for b in bridge_list]
-assert st == 200 and len(bridge_list) >= 5, f"expected >= 5 embedded bridges, got {len(bridge_list)}: {bridge_names}"
+assert st == 200 and len(bridge_list) >= 6, f"expected >= 6 embedded bridges, got {len(bridge_list)}: {bridge_names}"
 assert "quantpulse_mt4_bridge.py" in bridge_names, f"missing quantpulse_mt4_bridge.py in /api/bridges: {bridge_names}"
+assert "quantpulse_ptrade_bridge.py" in bridge_names, f"missing quantpulse_ptrade_bridge.py in /api/bridges: {bridge_names}"
 print(f"  [PASS] Embedded bridges verified ({len(bridge_list)} files): {', '.join(bridge_names)}")
+
+# Test Institutional Smart Orders (Grid/Conditional/TWAP) + TradingView Webhook Auth & Dry-Run
+st, so_cr = req("/api/smart-orders", "POST", {
+    "brokerId": "paper", "symbol": "sh510300", "kind": "GRID", "quantity": 100, "lowerPrice": 3.5, "upperPrice": 4.5, "gridCount": 5,
+})
+assert st == 200 and so_cr["ok"] and so_cr["smartOrder"]["id"], f"create smart-order failed: {so_cr}"
+so_id = so_cr["smartOrder"]["id"]
+st, so_ps = req("/api/smart-orders/action", "POST", {"id": so_id, "action": "pause"})
+assert st == 200 and so_ps["ok"] and so_ps["smartOrder"]["status"] == "paused", f"pause smart-order failed: {so_ps}"
+st, so_dl = req(f"/api/smart-orders?id={so_id}", "DELETE")
+assert st == 200 and so_dl["ok"], f"delete smart-order failed: {so_dl}"
+st_bad, _ = req("/api/webhook/signal", "POST", {"token": "invalid", "symbol": "usAAPL", "action": "buy", "quantity": 1})
+assert st_bad == 401, f"expected 401 on invalid webhook token, got {st_bad}"
+st_ok, wh_ok = req("/api/webhook/signal", "POST", {"token": boot["webhookToken"], "brokerId": "paper", "symbol": "usAAPL", "action": "buy", "quantity": 5, "price": 220, "dryRun": True})
+assert st_ok == 200 and wh_ok["ok"], f"valid webhook dry-run failed: {st_ok} {wh_ok}"
+print("  [PASS] Smart Orders (Grid/Conditional/TWAP) & TradingView/External Webhook auth verified!")
 
 # Test Zero-VPN Tencent live connectivity probe
 st, t_res = req("/api/brokers/test", "POST", {"id": "tencent"})

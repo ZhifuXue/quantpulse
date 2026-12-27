@@ -8,15 +8,21 @@ import type {
   MultiBatchReport,
   Order,
   Position,
+  Quote,
   RiskConfig,
+  SmartOrder,
   WatchlistItem,
 } from '../types/quant';
+import { SmartOrdersStudio } from './SmartOrdersStudio';
 
 interface Props {
   watchlist: WatchlistItem[];
+  quotes?: Quote[];
   brokers?: BrokerProfile[];
   account?: AccountSnapshot;
   activeBrokerId?: string;
+  smartOrders?: SmartOrder[];
+  webhookToken?: string;
   killSwitchActive: boolean;
   onLaunched: (
     bots: BotInstance[],
@@ -26,6 +32,8 @@ interface Props {
     positions?: Position[],
     orders?: Order[]
   ) => void;
+  onSmartOrdersChanged?: (list: SmartOrder[]) => void;
+  onWebhookTokenChanged?: (tok: string) => void;
   onNotify: (msg: string) => void;
   onOpenSymbol: (sym: string) => void;
   onOpenConnectWizard?: () => void;
@@ -87,7 +95,7 @@ const MARKET_BUNDLES: MarketBundle[] = [
     sub: '比特币 · 以太坊 · SOL',
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
     tag: '24小时运行',
-    preferredBrokers: ['binance', 'okx'],
+    preferredBrokers: ['binance', 'okx', 'bybit'],
   },
 ];
 
@@ -122,22 +130,35 @@ const FIREPOWER_TIERS: {
 ];
 
 const isRealDirectBroker = (b: BrokerProfile) =>
-  b.id !== 'paper' && b.connected && (b.mode === 'bridge' || b.mode === 'native_win32' || b.mode === 'live' || b.mode === 'testnet');
+  b.id !== 'paper' &&
+  b.connected &&
+  (b.mode === 'bridge' ||
+    b.mode === 'native_win32' ||
+    b.mode === 'live' ||
+    b.mode === 'testnet' ||
+    b.mode === 'futures' ||
+    b.mode === 'futures_testnet');
 
 const isConnectedRealBroker = (b: BrokerProfile) =>
   b.id !== 'paper' && b.connected && (isRealDirectBroker(b) || b.mode === 'live_sync');
 
 export const SmartAutopilotWizard: React.FC<Props> = ({
   watchlist,
+  quotes = [],
   brokers = [],
   account,
   activeBrokerId,
+  smartOrders = [],
+  webhookToken = '',
   killSwitchActive,
   onLaunched,
+  onSmartOrdersChanged,
+  onWebhookTokenChanged,
   onNotify,
   onOpenSymbol,
   onOpenConnectWizard,
 }) => {
+  const [subTab, setSubTab] = useState<'autopilot' | 'smart_orders' | 'webhook'>('autopilot');
   const [bundleId, setBundleId] = useState<string>('cn_flagship');
   const [singleMode, setSingleMode] = useState(false);
   const [singleSym, setSingleSym] = useState<string>('sh600519');
@@ -245,6 +266,51 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Clean Sub-Mode Strip: Autopilot | Smart Orders/Grid/TWAP | External Webhook */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <div className="qp-seg" id="seg-autopilot-subtabs">
+          <button
+            type="button"
+            id="subtab-autopilot-bots"
+            className={`qp-seg-btn ${subTab === 'autopilot' ? 'active' : ''}`}
+            onClick={() => setSubTab('autopilot')}
+          >
+            🤖 一键全自动炒股
+          </button>
+          <button
+            type="button"
+            id="subtab-smart-orders"
+            className={`qp-seg-btn ${subTab === 'smart_orders' ? 'active' : ''}`}
+            onClick={() => setSubTab('smart_orders')}
+          >
+            ⚡ 条件单 · 网格 · TWAP {smartOrders.filter((s) => s.status === 'active').length > 0 ? `(${smartOrders.filter((s) => s.status === 'active').length})` : ''}
+          </button>
+          <button
+            type="button"
+            id="subtab-webhook-signals"
+            className={`qp-seg-btn ${subTab === 'webhook' ? 'active' : ''}`}
+            onClick={() => setSubTab('webhook')}
+          >
+            🔗 TradingView / 外部信号
+          </button>
+        </div>
+      </div>
+
+      {subTab !== 'autopilot' ? (
+        <SmartOrdersStudio
+          mode={subTab}
+          watchlist={watchlist}
+          quotes={quotes}
+          brokers={brokers}
+          defaultBrokerId={brokerId}
+          smartOrders={smartOrders}
+          webhookToken={webhookToken}
+          onSmartOrdersChanged={(list) => onSmartOrdersChanged?.(list)}
+          onWebhookTokenChanged={(tok) => onWebhookTokenChanged?.(tok)}
+          onNotify={onNotify}
+        />
+      ) : (
+      <>
       <div className="qp-card" style={{ borderColor: 'var(--accent-border)', padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: 18 }}>
         {/* Step 1: Pick Stocks */}
         <div>
@@ -334,8 +400,8 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
             flexWrap: 'wrap',
             padding: '14px 16px',
             borderRadius: 12,
-            background: selectedIsRealDirect ? 'var(--positive-soft)' : 'var(--bg-canvas)',
-            border: `1px solid ${selectedIsRealDirect ? '#a7f3d0' : 'var(--border-hairline)'}`,
+            background: selectedIsRealDirect ? 'var(--emerald-soft)' : 'var(--bg-canvas)',
+            border: `1px solid ${selectedIsRealDirect ? 'var(--emerald-border)' : 'var(--border-hairline)'}`,
           }}
         >
           <div style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -430,6 +496,7 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                 <option value="mt4">{formatBrokerShortName('mt4', brokers)}</option>
                 <option value="binance">{formatBrokerShortName('binance', brokers)}</option>
                 <option value="okx">{formatBrokerShortName('okx', brokers)}</option>
+                <option value="bybit">{formatBrokerShortName('bybit', brokers)}</option>
                 <option value="alpaca">{formatBrokerShortName('alpaca', brokers)}</option>
               </select>
             </div>
@@ -509,6 +576,8 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
             </table>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );
