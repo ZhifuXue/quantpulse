@@ -615,6 +615,10 @@ func (s *Server) broadcastPrivilegeIfNeeded(err error, source string) (*broker.E
 	if !ok {
 		return nil, false
 	}
+	if source == "startup_reconnect" || source == "portfolio_auto" {
+		s.broadcastStartupPrivilegeOnce(elevErr.Target, elevErr.Reason, source)
+		return elevErr, true
+	}
 	s.Broadcast("privilegeRequired", map[string]any{
 		"needsElevation": true,
 		"target":         elevErr.Target,

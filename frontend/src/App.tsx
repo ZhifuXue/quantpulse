@@ -206,6 +206,7 @@ export default function App() {
 
     if (prefBroker && prefBroker !== 'paper') {
       const cached = boot.liveSyncPortfolios?.[prefBroker];
+      const savedProf = boot.brokers.find((b) => b.id === prefBroker);
       if (cached && cached.account) {
         initialAcct = cached.account;
         initialPos = cached.positions || [];
@@ -213,26 +214,78 @@ export default function App() {
         resolvedBroker = prefBroker;
       } else {
         try {
-          const pf = await api.getPortfolio(prefBroker);
+          const pf = await api.getPortfolio(prefBroker, false);
           if (pf.ok && pf.account) {
             initialAcct = pf.account;
             initialPos = pf.positions || [];
             initialEqHist = pf.equityHistory || [];
             resolvedBroker = prefBroker;
+            if (pf.needsElevation) {
+              openPrivilegeModal(pf.elevationReason || '', pf.elevatedTarget, true);
+            }
+          } else if (savedProf && savedProf.mode !== 'paper') {
+            resolvedBroker = prefBroker;
+            initialAcct = {
+              brokerId: prefBroker,
+              brokerName: savedProf.meta?.brokerLabel || savedProf.name,
+              mode: savedProf.mode,
+              currency: prefBroker === 'ths' || prefBroker === 'tencent' ? 'CNY' : 'USD',
+              initialEquity: 0,
+              cash: 0,
+              marketValue: 0,
+              equity: 0,
+              buyingPower: 0,
+              realizedPnl: 0,
+              unrealizedPnl: 0,
+              todayPnl: 0,
+              todayPnlPct: 0,
+              peakEquity: 0,
+              drawdownPct: 0,
+              updatedAt: Math.floor(Date.now() / 1000),
+            };
+            initialPos = [];
+            initialEqHist = [];
           } else {
             fellBackFromReal = true;
           }
         } catch {
-          fellBackFromReal = true;
+          if (savedProf && savedProf.mode !== 'paper') {
+            resolvedBroker = prefBroker;
+            initialAcct = {
+              brokerId: prefBroker,
+              brokerName: savedProf.meta?.brokerLabel || savedProf.name,
+              mode: savedProf.mode,
+              currency: prefBroker === 'ths' || prefBroker === 'tencent' ? 'CNY' : 'USD',
+              initialEquity: 0,
+              cash: 0,
+              marketValue: 0,
+              equity: 0,
+              buyingPower: 0,
+              realizedPnl: 0,
+              unrealizedPnl: 0,
+              todayPnl: 0,
+              todayPnlPct: 0,
+              peakEquity: 0,
+              drawdownPct: 0,
+              updatedAt: Math.floor(Date.now() / 1000),
+            };
+            initialPos = [];
+            initialEqHist = [];
+          } else {
+            fellBackFromReal = true;
+          }
         }
       }
-      // If cached snapshot was used, quietly attempt a non-blocking live refresh in the background
-      // when market is open so fresh balances update seamlessly without ever dropping to paper!
-      if (cached && cached.account && boot.marketSession?.isOpen) {
+      // If cached snapshot was used, quietly run ONE 100% silent live refresh in the background
+      // (even during weekends / after-hours) so if the stock client is open, fresh balances sync automatically!
+      if (cached && cached.account) {
         api
-          .getPortfolio(prefBroker)
+          .getPortfolio(prefBroker, false)
           .then((pf) => {
-            if (activeBrokerRef.current !== prefBroker || !pf.ok || !pf.account) return;
+            if (pf.needsElevation) {
+              openPrivilegeModal(pf.elevationReason || '', pf.elevatedTarget, true);
+            }
+            if (activeBrokerRef.current !== prefBroker || !pf.ok || !pf.account || pf.waitingClient) return;
             setData((cur) =>
               cur
                 ? {
@@ -240,6 +293,10 @@ export default function App() {
                     account: pf.account,
                     positions: pf.positions || [],
                     equityHistory: pf.equityHistory || [],
+                    liveSyncPortfolios: {
+                      ...(cur.liveSyncPortfolios || {}),
+                      [prefBroker]: { account: pf.account, positions: pf.positions || [] },
+                    },
                   }
                 : cur
             );
@@ -255,7 +312,7 @@ export default function App() {
     document.documentElement.setAttribute('data-color-scheme', boot.preferences.colorScheme || 'cn_red_up');
     maybeAutoPopupUpdate(boot.updater);
     if (fellBackFromReal) {
-      notify('上次使用的实盘客户端当前未在线，已先打开免费模拟盘视图（开盘或重连后自动恢复）');
+      notify('上次使用的实盘账户尚未完成配置，已先打开免费模拟盘视图');
     }
 
     const quoteSyms = Array.from(
@@ -266,7 +323,7 @@ export default function App() {
       .then((qRes) => setQuotes(qRes.quotes || []))
       .catch(() => {});
     refreshTradingPlan(resolvedBroker, boot.preferences.riskProfile || '').catch(() => {});
-  }, [maybeAutoPopupUpdate, notify, refreshTradingPlan]);
+  }, [maybeAutoPopupUpdate, notify, openPrivilegeModal, refreshTradingPlan]);
 
   useEffect(() => {
     loadBootstrap().catch((e) => notify(`启动失败: ${e.message}`));
@@ -399,6 +456,9 @@ export default function App() {
             setData((prev) => (prev ? { ...prev, privilege: p.privilege } : prev));
           }
           const activeSource =
+            p.source === 'startup_reconnect' ||
+            p.source === 'portfolio_auto' ||
+            p.source === 'portfolio_interactive' ||
             p.source === 'smart_connect' ||
             p.source === 'one_click_connect' ||
             p.source === 'order' ||
@@ -452,9 +512,9 @@ export default function App() {
           // Resync active account & trading plan cleanly after WS reconnection
           const curBid = activeBrokerRef.current || 'paper';
           api
-            .getPortfolio(curBid)
+            .getPortfolio(curBid, false)
             .then((pf) => {
-              if (activeBrokerRef.current !== curBid || !pf.ok || !pf.account) return;
+              if (activeBrokerRef.current !== curBid || !pf.ok || !pf.account || pf.waitingClient) return;
               setData((prev) =>
                 prev
                   ? {
@@ -474,7 +534,7 @@ export default function App() {
     return stop;
   }, [maybeAutoPopupUpdate, notify, openPrivilegeModal, refreshTradingPlan]);
 
-  const handleSwitchAccount = async (brokerId: string) => {
+  const handleSwitchAccount = async (brokerId: string, interactive = false) => {
     const reqId = ++switchReqIdRef.current;
     // 0ms instant switch from cached snapshot first, then refresh live in background
     let switchedLocally = false;
@@ -495,7 +555,7 @@ export default function App() {
           : prev
       );
       switchedLocally = true;
-    } else if (data?.liveSyncPortfolios?.[brokerId]?.account) {
+    } else if (!interactive && data?.liveSyncPortfolios?.[brokerId]?.account) {
       const cached = data.liveSyncPortfolios[brokerId];
       setActiveBrokerId(brokerId);
       setData((prev) =>
@@ -515,8 +575,11 @@ export default function App() {
     refreshTradingPlan(brokerId).catch(() => {});
 
     try {
-      const pf = await api.getPortfolio(brokerId);
+      const pf = await api.getPortfolio(brokerId, interactive);
       if (switchReqIdRef.current !== reqId) return;
+      if (pf.needsElevation) {
+        openPrivilegeModal(pf.elevationReason || '', pf.elevatedTarget, true);
+      }
       if (brokerId === 'paper') {
         paperSnapshotRef.current = {
           account: pf.account,
@@ -531,8 +594,8 @@ export default function App() {
         prev
           ? {
               ...prev,
-              account: pf.account,
-              positions: pf.positions || [],
+              account: pf.waitingClient && switchedLocally ? prev.account : pf.account,
+              positions: pf.waitingClient && switchedLocally ? prev.positions : pf.positions || [],
               equityHistory: pf.equityHistory ?? (brokerId === 'paper' ? prev.equityHistory : []),
               orders: pf.orders
                 ? [
@@ -543,7 +606,7 @@ export default function App() {
                   ]
                 : prev.orders,
               liveSyncPortfolios:
-                brokerId !== 'paper'
+                brokerId !== 'paper' && !pf.waitingClient
                   ? { ...(prev.liveSyncPortfolios || {}), [brokerId]: { account: pf.account, positions: pf.positions || [] } }
                   : prev.liveSyncPortfolios,
               preferences: { ...prev.preferences, defaultBroker: brokerId },

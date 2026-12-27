@@ -52,6 +52,13 @@ func NewRegistry(st *store.Store, v *vault.Vault, router *market.Router, guardia
 	reg.adapters["bybit"] = NewBybitAdapter(v, saved["bybit"])
 	reg.adapters["alpaca"] = NewAlpacaAdapter(v, saved["alpaca"])
 
+	// Seed persisted Win32 stock holdings cache on cold startup so background reads stay 100% silent
+	for _, cnID := range []string{"ths", "tencent"} {
+		if cachedAcct, ok := snap.LastDirectAccounts[cnID]; ok {
+			SeedNativeWin32Cache(cnID, cachedAcct, snap.LastDirectPositions[cnID])
+		}
+	}
+
 	// Apply proxy to market crypto router if binance, okx, or bybit has one configured
 	for _, cid := range []string{"binance", "okx", "bybit"} {
 		if bp, ok := saved[cid]; ok && bp.ProxyURL != "" {
@@ -190,12 +197,30 @@ func IsDirectExternalBroker(prof types.BrokerProfile) bool {
 	}
 	switch prof.Mode {
 	case "live", "testnet", "futures", "futures_testnet", "bridge", "native_win32":
+		if (prof.ID == "mt4" || prof.ID == "mt5") && !prof.Connected && len(prof.Meta) == 0 && prof.AccountID == "" {
+			return false
+		}
+		if (prof.ID == "binance" || prof.ID == "okx" || prof.ID == "bybit") && !prof.Enabled && !prof.HasAPIKey && !prof.Connected {
+			return false
+		}
 		return true
 	case "paper":
 		return strings.EqualFold(prof.ID, "alpaca") && prof.HasAPIKey
 	default:
 		return false
 	}
+}
+
+// IsConfiguredRealBroker returns true if the user has logged into or configured this non-paper broker
+// (including direct external brokers AND zero-client live_sync accounts), excluding unconfigured defaults.
+func IsConfiguredRealBroker(prof types.BrokerProfile) bool {
+	if prof.ID == "" || strings.EqualFold(prof.ID, "paper") {
+		return false
+	}
+	if prof.Mode == "live_sync" {
+		return true
+	}
+	return IsDirectExternalBroker(prof)
 }
 
 // PersistAdapterState saves the adapter's current runtime profile (including Connected, LatencyMs & StatusMessage)

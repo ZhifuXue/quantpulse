@@ -1109,6 +1109,25 @@ func InvalidateNativeWin32Cache() {
 	win32Mu.Unlock()
 }
 
+// SeedNativeWin32Cache preloads persisted real stock holdings into the in-memory Win32 cache on cold startup
+// (keeping win32CacheAt zero so live balances still refresh silently via WM_GETTEXT/UIA without touching foreground focus).
+func SeedNativeWin32Cache(brokerID string, acct types.AccountSnapshot, positions []types.Position) {
+	win32Mu.Lock()
+	defer win32Mu.Unlock()
+	if win32CacheBroker != "" {
+		return
+	}
+	if acct.Equity <= 0 && acct.Cash <= 0 && len(positions) == 0 {
+		return
+	}
+	win32CacheBroker = brokerID
+	win32CacheAcct = acct
+	win32CachePos = append([]types.Position(nil), positions...)
+	if lbl := strings.TrimSuffix(acct.BrokerName, " [桌面直连实盘]"); lbl != "" && win32LastHint == "" {
+		win32LastHint = lbl
+	}
+}
+
 // NativeWin32ReadPortfolio reads real cash, total equity, and live stock positions directly from the active Windows broker client.
 // Supports classic Win32 controls (同花顺 xiadan.exe / 通达信 Tc.exe) AND modern Qt/DirectUI/CEF terminals across ALL 22+ brokers
 // (国投交易/安翼, 国泰海通富易, 东财终端/独立交易, 华泰专业版, 中信至信, 银河海王星, 广发易淘金/操盘手, 招商智远, 平安智投, 金太阳, 小方, 金阳光等)
@@ -1295,9 +1314,9 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 		}
 	}
 
-	// Step 2 (One-Time Classic Win32 Grid Fallback ONLY when silent reads got 0 positions on classic xiadan/TDX):
-	// Always capture the user's current foreground window and IMMEDIATELY restore it when finished!
-	if info.ReadyForTrade && info.ClientKind != "modern_broker_ui" && len(positions) == 0 && (info.ClientKind == "ths_xiadan" || grid != 0 || (!hasCash && !hasMV && !hasEq)) {
+	// Step 2 (One-Time Classic Win32 Grid Fallback ONLY for explicit interactive refresh when silent reads got 0 positions):
+	// Background startup & silent reconnects set IsSilentWin32Read(ctx) = true so they NEVER touch foreground focus or clipboard!
+	if !IsSilentWin32Read(ctx) && info.ReadyForTrade && info.ClientKind != "modern_broker_ui" && len(positions) == 0 && (info.ClientKind == "ths_xiadan" || grid != 0 || (!hasCash && !hasMV && !hasEq)) {
 		prevFG := getForegroundWindow()
 		wasIconic := isMinimized
 		defer restoreUserFocus(prevFG, info.HWND, wasIconic)
@@ -1332,7 +1351,19 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 		}
 	}
 
+	// Merge persisted holdings during silent background reads when balance succeeded without needing clipboard focus
+	if len(positions) == 0 && win32CacheBroker == brokerID && len(win32CachePos) > 0 && (!hasMV || mv > 1.0) {
+		positions = append([]types.Position(nil), win32CachePos...)
+	}
+
 	if !hasCash && !hasMV && !hasEq && grid == 0 && len(positions) == 0 {
+		// If client is ready and non-elevated during a silent startup check (e.g. minimized on another tab), return seeded cache cleanly
+		if IsSilentWin32Read(ctx) && info.ReadyForTrade && !info.Elevated && win32CacheBroker == brokerID && (win32CacheAcct.Equity > 0 || win32CacheAcct.Cash > 0) {
+			cached := win32CacheAcct
+			cached.UpdatedAt = time.Now().UTC().Unix()
+			win32CacheAt = time.Now()
+			return cached, append([]types.Position(nil), win32CachePos...), nil
+		}
 		// Only report ElevationRequiredError when the target broker process is ACTUALLY elevated (UIPI mismatch)!
 		if info.Elevated && !isCurrentProcessElevated() {
 			return types.AccountSnapshot{}, nil, &ElevationRequiredError{

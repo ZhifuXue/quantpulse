@@ -35,7 +35,7 @@ func runPlatformNativeWindow(localURL, dataDir string) {
 				path,
 				"--app="+localURL,
 				"--user-data-dir="+profileDir,
-				"--window-size=1280,820",
+				"--start-maximized",
 				"--no-first-run",
 				"--no-default-browser-check",
 			)

@@ -598,3 +598,163 @@ func TestZeroLossOTAUpdatePreservesAllUserSessionsConfigsAndInFlightTrades(t *te
 			snap3.Preferences, len(snap3.Bots), len(snap3.SmartOrders), len(snap3.LastDirectPositions["ths"]))
 	}
 }
+
+func TestCloseAndRestartAutoRestoresStockAccountWithoutRelogin(t *testing.T) {
+	var clientOnline atomic.Bool
+	clientOnline.Store(false)
+
+	mockStockClient := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !clientOnline.Load() {
+			http.Error(w, "stock client not opened yet", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/account":
+			_, _ = w.Write([]byte(`{"cash":118500.00,"equity":310200.00,"buyingPower":118500.00,"currency":"CNY"}`))
+		case "/positions":
+			_, _ = w.Write([]byte(`[
+				{"symbol":"sh600519","market":"CN_STOCK","quantity":100,"availableQty":100,"avgCost":1450.0,"currentPrice":1517.0,"marketValue":151700.0,"unrealizedPnl":6700.0},
+				{"symbol":"sz300750","market":"CN_STOCK","quantity":200,"availableQty":200,"avgCost":190.0,"currentPrice":200.0,"marketValue":40000.0,"unrealizedPnl":2000.0}
+			]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockStockClient.Close()
+
+	dataDir := t.TempDir()
+
+	// Seed a legacy v1.5.1-style state.json where:
+	// - User previously configured Guotou ("ths", mode="bridge")
+	// - DefaultBroker accidentally remained "paper" (ExplicitPaperSelected=false)
+	// - LastDirectAccounts was NOT populated yet
+	stSeed, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stSeed.Update(func(ps *store.PersistedState) {
+		ps.Preferences.DefaultBroker = "paper"
+		ps.Preferences.ExplicitPaperSelected = false
+		ps.BrokerProfiles["ths"] = types.BrokerProfile{
+			ID:        "ths",
+			Name:      "同花顺 / 全国100+券商通用",
+			Enabled:   true,
+			Connected: false,
+			Mode:      "bridge",
+			Endpoint:  mockStockClient.URL,
+			AccountID: "66889900",
+			Meta: map[string]string{
+				"brokerBrand": "guotou",
+				"brokerLabel": "国投证券（原安信证券）",
+			},
+		}
+	})
+
+	// 1. Reopen QuantPulse WHILE stock client is closed:
+	//    Must auto-heal DefaultBroker -> "ths" and NEVER return paper ¥1,000,000!
+	srvA, err := New(dataDir, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hA := srvA.Handler()
+
+	wBootA := httptest.NewRecorder()
+	hA.ServeHTTP(wBootA, httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil))
+	if wBootA.Code != http.StatusOK {
+		t.Fatalf("bootstrap A failed: %d", wBootA.Code)
+	}
+	var bootA struct {
+		Preferences store.UserPreferences `json:"preferences"`
+	}
+	_ = json.Unmarshal(wBootA.Body.Bytes(), &bootA)
+	if bootA.Preferences.DefaultBroker != "ths" {
+		t.Fatalf("expected legacy configured stock account to auto-heal DefaultBroker=ths, got %q", bootA.Preferences.DefaultBroker)
+	}
+
+	wPfWaiting := httptest.NewRecorder()
+	hA.ServeHTTP(wPfWaiting, httptest.NewRequest(http.MethodGet, "/api/portfolio?brokerId=ths", nil))
+	if wPfWaiting.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 waiting snapshot instead of 502 fallback to paper, got %d: %s", wPfWaiting.Code, wPfWaiting.Body.String())
+	}
+	var pfWaiting struct {
+		OK            bool                  `json:"ok"`
+		WaitingClient bool                  `json:"waitingClient"`
+		Account       types.AccountSnapshot `json:"account"`
+	}
+	_ = json.Unmarshal(wPfWaiting.Body.Bytes(), &pfWaiting)
+	if !pfWaiting.OK || !pfWaiting.WaitingClient || pfWaiting.Account.BrokerID != "ths" || pfWaiting.Account.Equity == 1000000 {
+		t.Fatalf("unexpected waiting snapshot (must never be paper 1M): %+v", pfWaiting)
+	}
+
+	// 2. User opens their stock client AFTER QuantPulse is already running (ZERO re-login calls!):
+	clientOnline.Store(true)
+	wPfLive := httptest.NewRecorder()
+	hA.ServeHTTP(wPfLive, httptest.NewRequest(http.MethodGet, "/api/portfolio?brokerId=ths", nil))
+	if wPfLive.Code != http.StatusOK {
+		t.Fatalf("live portfolio auto-attach failed: %d %s", wPfLive.Code, wPfLive.Body.String())
+	}
+	var pfLive struct {
+		OK            bool                  `json:"ok"`
+		WaitingClient bool                  `json:"waitingClient"`
+		Account       types.AccountSnapshot `json:"account"`
+		Positions     []types.Position      `json:"positions"`
+	}
+	_ = json.Unmarshal(wPfLive.Body.Bytes(), &pfLive)
+	if pfLive.WaitingClient || math.Abs(pfLive.Account.Equity-310200.00) > 1.0 || len(pfLive.Positions) != 2 {
+		t.Fatalf("expected automatic zero-relogin sync of ¥310200 + 2 holdings, got %+v", pfLive)
+	}
+	srvA.StopBackground()
+
+	// 3. User closes BOTH QuantPulse AND stock client, then reopens QuantPulse on Sunday:
+	//    Must immediately show ¥310,200 + 2 stock holdings on boot without re-login!
+	clientOnline.Store(false)
+	srvB, err := New(dataDir, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hB := srvB.Handler()
+
+	wBootB := httptest.NewRecorder()
+	hB.ServeHTTP(wBootB, httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil))
+	var bootB struct {
+		Preferences        store.UserPreferences `json:"preferences"`
+		LiveSyncPortfolios map[string]struct {
+			Account   types.AccountSnapshot `json:"account"`
+			Positions []types.Position      `json:"positions"`
+		} `json:"liveSyncPortfolios"`
+	}
+	_ = json.Unmarshal(wBootB.Body.Bytes(), &bootB)
+	if bootB.Preferences.DefaultBroker != "ths" {
+		t.Fatalf("DefaultBroker lost after restart: %q", bootB.Preferences.DefaultBroker)
+	}
+	restoredTHS, ok := bootB.LiveSyncPortfolios["ths"]
+	if !ok || math.Abs(restoredTHS.Account.Cash-118500.00) > 1.0 || len(restoredTHS.Positions) != 2 {
+		t.Fatalf("persisted stock account missing on offline restart: ok=%v %+v", ok, restoredTHS)
+	}
+
+	// 4. Explicit switch to "paper" is respected across restart, while keeping saved stock account intact:
+	wPref := httptest.NewRecorder()
+	reqPref := httptest.NewRequest(http.MethodPost, "/api/preferences", strings.NewReader(`{"defaultBroker":"paper"}`))
+	reqPref.Header.Set("Content-Type", "application/json")
+	hB.ServeHTTP(wPref, reqPref)
+	if wPref.Code != http.StatusOK {
+		t.Fatalf("POST /api/preferences failed: %d", wPref.Code)
+	}
+	srvB.StopBackground()
+
+	srvC, err := New(dataDir, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srvC.StopBackground()
+	snapC := srvC.Store.Snapshot()
+	if snapC.Preferences.DefaultBroker != "paper" || !snapC.Preferences.ExplicitPaperSelected {
+		t.Fatalf("explicit switch to paper was not honored across restart: %+v", snapC.Preferences)
+	}
+	if _, stillHasSavedTHS := snapC.LastDirectAccounts["ths"]; !stillHasSavedTHS {
+		t.Fatal("saved real stock account snapshot should remain available when user switches to paper")
+	}
+}

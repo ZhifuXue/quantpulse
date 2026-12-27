@@ -44,22 +44,63 @@ type Server struct {
 	Algo     *algo.Engine
 	Updater  *updater.Manager
 
-	staticFS     fs.FS
-	wsMu         sync.Mutex
-	wsConns      map[*websocket.Conn]*sync.Mutex
-	upgrader     websocket.Upgrader
-	bridges      map[string]BridgeFile
-	scanMu       sync.RWMutex
-	scanCache    *broker.LocalEnvScanResult
-	reconnMu     sync.Mutex
-	reconnecting map[string]bool
-	onExitApp    func()
-	relaunchArgs []string
+	staticFS            fs.FS
+	wsMu                sync.Mutex
+	wsConns             map[*websocket.Conn]*sync.Mutex
+	upgrader            websocket.Upgrader
+	bridges             map[string]BridgeFile
+	scanMu              sync.RWMutex
+	scanCache           *broker.LocalEnvScanResult
+	startupPrivPrompted bool
+	liveSyncedMu        sync.Mutex
+	liveSyncedOnce      map[string]bool
+	reconnMu            sync.Mutex
+	reconnecting        map[string]bool
+	onExitApp           func()
+	relaunchArgs        []string
 }
 
 // SetRelaunchArgs stores the startup CLI flags (--port/--serve-only/--data-dir) so UAC elevation preserves them.
 func (s *Server) SetRelaunchArgs(args []string) {
 	s.relaunchArgs = append([]string(nil), args...)
+}
+
+func (s *Server) markLiveSynced(brokerID string) {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" || bid == "paper" {
+		return
+	}
+	s.liveSyncedMu.Lock()
+	s.liveSyncedOnce[bid] = true
+	s.liveSyncedMu.Unlock()
+}
+
+func (s *Server) hasLiveSynced(brokerID string) bool {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	s.liveSyncedMu.Lock()
+	ok := s.liveSyncedOnce[bid]
+	s.liveSyncedMu.Unlock()
+	return ok
+}
+
+func (s *Server) broadcastStartupPrivilegeOnce(target, reason, source string) {
+	if syspriv.IsCurrentProcessAdmin() {
+		return
+	}
+	s.scanMu.Lock()
+	if s.startupPrivPrompted {
+		s.scanMu.Unlock()
+		return
+	}
+	s.startupPrivPrompted = true
+	s.scanMu.Unlock()
+	s.Broadcast("privilegeRequired", map[string]any{
+		"needsElevation": true,
+		"target":         target,
+		"reason":         reason,
+		"source":         source,
+		"privilege":      syspriv.CurrentStatus(),
+	})
 }
 
 type BridgeFile struct {
@@ -134,18 +175,19 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 	upd := updater.NewManager(dataDir, onExitApp)
 
 	s := &Server{
-		Store:        st,
-		Vault:        v,
-		Router:       router,
-		Guardian:     guardian,
-		Brokers:      brokers,
-		Brain:        brain,
-		Updater:      upd,
-		staticFS:     staticFS,
-		wsConns:      make(map[*websocket.Conn]*sync.Mutex),
-		bridges:      bridges,
-		reconnecting: make(map[string]bool),
-		onExitApp:    onExitApp,
+		Store:          st,
+		Vault:          v,
+		Router:         router,
+		Guardian:       guardian,
+		Brokers:        brokers,
+		Brain:          brain,
+		Updater:        upd,
+		staticFS:       staticFS,
+		wsConns:        make(map[*websocket.Conn]*sync.Mutex),
+		bridges:        bridges,
+		liveSyncedOnce: make(map[string]bool),
+		reconnecting:   make(map[string]bool),
+		onExitApp:      onExitApp,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return isAllowedLocalOrigin(r)
@@ -195,37 +237,59 @@ func (s *Server) StartBackground() {
 		s.Broadcast("updater", st)
 	})
 	s.Updater.StartHourlyAutoCheck(30 * time.Minute)
-	// Fast non-blocking background environment radar + automatic reconnect of previously linked real brokers on startup
+	// Fast non-blocking background environment radar + 100% silent startup reconnect of previously linked real brokers
 	go func() {
 		defer func() {
 			if rec := recover(); rec != nil {
 				log.Printf("[bg] recovered panic in startup radar: %v\n%s", rec, string(debug.Stack()))
 			}
 		}()
+		bootSnap := s.Store.Snapshot()
+		prefBid := strings.ToLower(strings.TrimSpace(bootSnap.Preferences.DefaultBroker))
+		hint := "国投证券"
+		if bp, ok := bootSnap.BrokerProfiles[prefBid]; ok && bp.Meta != nil && bp.Meta["brokerLabel"] != "" {
+			hint = bp.Meta["brokerLabel"]
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		scan := broker.ScanLocalTradingEnv(ctx, "国投证券")
+		scan := broker.ScanLocalTradingEnv(ctx, hint)
 		cancel()
 		s.scanMu.Lock()
 		s.scanCache = &scan
 		s.scanMu.Unlock()
 		s.Broadcast("envScan", scan)
+		if scan.NeedsElevation && prefBid != "" && prefBid != "paper" {
+			s.broadcastStartupPrivilegeOnce(scan.ElevatedTarget, scan.ElevationReason, "startup_reconnect")
+		}
 
-		// Silently re-attach any previously configured real direct broker after app restart.
-		// Desktop GUI brokers (native_win32 / local A-share GUI bridge) stay 100% quiet when their market is CLOSED
-		// to eliminate any possibility of startup focus-stealing!
+		// Silently re-attach any previously configured real direct broker ONCE on app startup (even on weekends / after-hours)
+		// using WithSilentWin32Read so desktop GUI clients never lose focus while miniQMT bridges & balances restore automatically.
 		for _, prof := range s.Brokers.ListProfiles() {
 			if !broker.IsDirectExternalBroker(prof) {
 				continue
 			}
-			isDesktopGUI := prof.Mode == "native_win32" || (prof.Mode == "bridge" && (prof.ID == "ths" || prof.ID == "tencent"))
-			if isDesktopGUI && !market.MarketSessionNow(market.PrimaryMarketForBroker(prof.ID)).IsOpen {
-				continue
-			}
-			rctx, rcancel := context.WithTimeout(context.Background(), 6*time.Second)
-			if s.Brokers.TryAutoReconnect(rctx, prof.ID) {
-				s.Broadcast("brokers", s.Brokers.ListProfiles())
-			}
+			rctx, rcancel := context.WithTimeout(broker.WithSilentWin32Read(context.Background()), 6*time.Second)
+			res, ok := s.Brokers.TryAutoReconnectDetailed(rctx, prof.ID, true)
 			rcancel()
+			if ok {
+				s.markLiveSynced(prof.ID)
+				s.Broadcast("brokers", s.Brokers.ListProfiles())
+				curDef := strings.ToLower(strings.TrimSpace(s.Store.Snapshot().Preferences.DefaultBroker))
+				if strings.EqualFold(prof.ID, curDef) && res.Account != nil {
+					s.Broadcast("account", *res.Account)
+					if res.Positions != nil {
+						s.Broadcast("positions", res.Positions)
+					} else {
+						s.Broadcast("positions", []types.Position{})
+					}
+					go func(bid, rp string) {
+						pctx, pcancel := context.WithTimeout(context.Background(), 8*time.Second)
+						defer pcancel()
+						s.Broadcast("tradingPlan", s.Daemon.BuildTradingPlan(pctx, bid, rp))
+					}(prof.ID, s.Store.Snapshot().Preferences.RiskProfile)
+				}
+			} else if res.NeedsElevation && strings.EqualFold(prof.ID, prefBid) {
+				s.broadcastStartupPrivilegeOnce(res.ElevatedTarget, res.ElevationReason, "startup_reconnect")
+			}
 		}
 	}()
 	// Periodic throttled live watchlist quote & real-broker portfolio push over WebSocket (every 3s while clients are connected)
@@ -299,48 +363,78 @@ func (s *Server) StartBackground() {
 			hasActivePos := activeBroker == "paper"
 
 			// Smart exchange-hours sync for real brokers:
-			//  - When the broker's market is CLOSED (e.g. A-share weekend/after-hours): NEVER repeatedly poll
-			//    desktop broker windows (native_win32 / local GUI bridge) — keep 100% quiet until opening bell
-			//    or explicit manual refresh!
-			//  - When the market IS OPEN: poll GUI desktop brokers quietly at 30s cadence (100% silent background read)
+			//  - If the user opened QuantPulse BEFORE opening their stock client, passively detect (<1ms zero-IO check)
+			//    when their client comes online, silently sync live balances ONCE (even during closed hours), then rest!
+			//  - Once synced during closed hours: desktop GUI brokers do ZERO repetitive polling and ZERO focus changes.
+			//  - During open market hours: poll GUI desktop brokers quietly at 30s cadence (100% silent background read)
 			//    and direct HTTP/API brokers at 6s cadence!
 			isDirectRealBroker := false
 			if activeBroker != "paper" {
 				if ad, aerr := s.Brokers.Get(activeBroker); aerr == nil {
 					prof := ad.Profile()
-					if prof.Connected && broker.IsDirectExternalBroker(prof) {
+					if broker.IsDirectExternalBroker(prof) {
 						isDirectRealBroker = true
 						isDesktopGUI := prof.Mode == "native_win32" || (prof.Mode == "bridge" && (activeBroker == "ths" || activeBroker == "tencent"))
 						mktOpen := market.MarketSessionNow(market.PrimaryMarketForBroker(activeBroker)).IsOpen
-						shouldPollNow := false
-						if isDesktopGUI {
-							// Desktop GUI broker: ZERO background polling during closed hours; quiet 30s silent sync during open hours
-							shouldPollNow = mktOpen && tickCount%10 == 0
-						} else {
-							// Pure network API broker (Binance/OKX/Bybit/Alpaca/MT5 file): 6s open, 60s closed
-							shouldPollNow = (mktOpen && tickCount%2 == 0) || (!mktOpen && tickCount%20 == 0)
-						}
-						if shouldPollNow {
-							bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
-							if liveAcct, lerr := ad.GetAccount(bctx); lerr == nil {
-								liveAcct = s.Brokers.EnrichLiveAccountMetrics(activeBroker, liveAcct)
-								activeAcct = liveAcct
-								pushedRealDirect = true
-								var cachePos []types.Position
-								if livePos, perr := ad.GetPositions(bctx); perr == nil {
-									activePos = livePos
-									cachePos = livePos
-									hasActivePos = true
-									lastRealSyms = lastRealSyms[:0]
-									for _, p := range activePos {
-										lastRealSyms = append(lastRealSyms, p.Symbol)
+
+						if !s.hasLiveSynced(activeBroker) && tickCount%2 == 0 {
+							if s.Brokers.HasLiveLocalBrokerEndpointOrWindow(context.Background(), activeBroker) {
+								rctx, rcancel := context.WithTimeout(broker.WithSilentWin32Read(context.Background()), 6*time.Second)
+								res, ok := s.Brokers.TryAutoReconnectDetailed(rctx, activeBroker, false)
+								rcancel()
+								if ok {
+									s.markLiveSynced(activeBroker)
+									s.Broadcast("brokers", s.Brokers.ListProfiles())
+									if res.Account != nil {
+										activeAcct = *res.Account
+										pushedRealDirect = true
+										if res.Positions != nil {
+											activePos = res.Positions
+										} else {
+											activePos = []types.Position{}
+										}
+										hasActivePos = true
+										lastRealSyms = lastRealSyms[:0]
+										for _, p := range activePos {
+											lastRealSyms = append(lastRealSyms, p.Symbol)
+										}
 									}
+								} else if res.NeedsElevation {
+									s.broadcastStartupPrivilegeOnce(res.ElevatedTarget, res.ElevationReason, "startup_reconnect")
 								}
-								s.Brokers.CacheLivePortfolio(activeBroker, &liveAcct, cachePos)
-							} else if mktOpen {
-								s.triggerReconnectOnce(activeBroker)
 							}
-							bcancel()
+						} else if prof.Connected {
+							shouldPollNow := false
+							if isDesktopGUI {
+								// Desktop GUI broker: ZERO repetitive polling once synced during closed hours; quiet 30s silent sync during open hours
+								shouldPollNow = mktOpen && tickCount%10 == 0
+							} else {
+								// Pure network API broker (Binance/OKX/Bybit/Alpaca/MT5 file): 6s open, 60s closed
+								shouldPollNow = (mktOpen && tickCount%2 == 0) || (!mktOpen && tickCount%20 == 0)
+							}
+							if shouldPollNow {
+								bctx, bcancel := context.WithTimeout(broker.WithSilentWin32Read(context.Background()), 4*time.Second)
+								if liveAcct, lerr := ad.GetAccount(bctx); lerr == nil {
+									s.markLiveSynced(activeBroker)
+									liveAcct = s.Brokers.EnrichLiveAccountMetrics(activeBroker, liveAcct)
+									activeAcct = liveAcct
+									pushedRealDirect = true
+									var cachePos []types.Position
+									if livePos, perr := ad.GetPositions(bctx); perr == nil {
+										activePos = livePos
+										cachePos = livePos
+										hasActivePos = true
+										lastRealSyms = lastRealSyms[:0]
+										for _, p := range activePos {
+											lastRealSyms = append(lastRealSyms, p.Symbol)
+										}
+									}
+									s.Brokers.CacheLivePortfolio(activeBroker, &liveAcct, cachePos)
+								} else if mktOpen {
+									s.triggerReconnectOnce(activeBroker)
+								}
+								bcancel()
+							}
 						}
 					}
 				}
@@ -746,6 +840,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		}
 		if pref.DefaultBroker != "" {
 			st.Preferences.DefaultBroker = pref.DefaultBroker
+			st.Preferences.ExplicitPaperSelected = strings.EqualFold(pref.DefaultBroker, "paper")
 		}
 		if pref.ActiveSymbol != "" {
 			st.Preferences.ActiveSymbol = pref.ActiveSymbol
@@ -972,7 +1067,14 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	interactive := r.URL.Query().Get("interactive") == "1"
+	baseCtx := r.Context()
+	if interactive {
+		broker.InvalidateNativeWin32Cache()
+	} else {
+		baseCtx = broker.WithSilentWin32Read(baseCtx)
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 8*time.Second)
 	defer cancel()
 
 	// If this is a zero-client real-account sync ledger, refresh live market prices before returning!
@@ -1009,12 +1111,45 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 		eqHist = snap.EquityHistory
 	}
 
+	var preFetchedPos []types.Position
+	hasPreFetchedPos := false
 	acct, err := ad.GetAccount(ctx)
+	if err != nil && !strings.EqualFold(brokerID, "paper") && broker.IsDirectExternalBroker(ad.Profile()) {
+		if _, isElev := broker.AsElevationRequired(err); !isElev {
+			if interactive || s.Brokers.HasLiveLocalBrokerEndpointOrWindow(ctx, brokerID) {
+				if res, ok := s.Brokers.TryAutoReconnectDetailed(ctx, brokerID, interactive); ok && res.Account != nil {
+					acct = *res.Account
+					preFetchedPos = res.Positions
+					hasPreFetchedPos = true
+					err = nil
+					s.Broadcast("brokers", s.Brokers.ListProfiles())
+				} else if res.NeedsElevation {
+					err = &broker.ElevationRequiredError{Target: res.ElevatedTarget, Reason: res.ElevationReason}
+				}
+			}
+		}
+	}
+
 	if err != nil {
-		// If a previously logged-in real direct broker is currently closed/offline (e.g., after an OTA update over the weekend),
-		// serve the persisted real account & holdings (marked to latest quotes) instead of dumping the user onto paper simulation!
+		elevSrc := "portfolio_auto"
+		if interactive {
+			elevSrc = "portfolio_interactive"
+		}
+		elevErr, isElev := s.broadcastPrivilegeIfNeeded(err, elevSrc)
+
+		// If a previously logged-in real direct broker is currently closed/offline (e.g., after closing & reopening QuantPulse),
+		// serve the persisted real account & holdings (marked to latest quotes) or a real-broker waiting snapshot
+		// instead of EVER dumping the user onto paper simulation (¥1,000,000)!
 		bidKey := strings.ToLower(strings.TrimSpace(brokerID))
 		if bidKey != "paper" {
+			attachElev := func(m map[string]any) map[string]any {
+				if isElev && elevErr != nil {
+					m["needsElevation"] = true
+					m["elevatedTarget"] = elevErr.Target
+					m["elevationReason"] = elevErr.Reason
+				}
+				return m
+			}
 			if cachedAcct, ok := snap.LastDirectAccounts[bidKey]; ok && (cachedAcct.Equity > 0 || cachedAcct.Cash > 0) {
 				cachedPos := append([]types.Position(nil), snap.LastDirectPositions[bidKey]...)
 				if len(cachedPos) > 0 {
@@ -1053,7 +1188,7 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 				} else {
 					cachedPos = []types.Position{}
 				}
-				writeJSON(w, http.StatusOK, map[string]any{
+				writeJSON(w, http.StatusOK, attachElev(map[string]any{
 					"ok":            true,
 					"cached":        true,
 					"offlineReason": err.Error(),
@@ -1061,15 +1196,51 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 					"positions":     cachedPos,
 					"orders":        filteredOrders,
 					"equityHistory": eqHist,
-				})
+				}))
+				return
+			}
+
+			prof := ad.Profile()
+			if broker.IsConfiguredRealBroker(prof) {
+				label := prof.Name
+				if prof.Meta != nil && prof.Meta["brokerLabel"] != "" {
+					label = prof.Meta["brokerLabel"]
+				}
+				currency := "CNY"
+				if bidKey == "mt4" || bidKey == "mt5" || bidKey == "binance" || bidKey == "okx" || bidKey == "bybit" || bidKey == "alpaca" {
+					currency = "USD"
+				}
+				waitingAcct := types.AccountSnapshot{
+					BrokerID:   bidKey,
+					BrokerName: label + " [等待券商客户端在线]",
+					Mode:       prof.Mode,
+					Currency:   currency,
+					UpdatedAt:  time.Now().UTC().Unix(),
+				}
+				writeJSON(w, http.StatusOK, attachElev(map[string]any{
+					"ok":            true,
+					"cached":        true,
+					"waitingClient": true,
+					"offlineReason": err.Error(),
+					"account":       waitingAcct,
+					"positions":     []types.Position{},
+					"orders":        filteredOrders,
+					"equityHistory": eqHist,
+				}))
 				return
 			}
 		}
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	positions, _ := ad.GetPositions(ctx)
+	var positions []types.Position
+	if hasPreFetchedPos && preFetchedPos != nil {
+		positions = preFetchedPos
+	} else {
+		positions, _ = ad.GetPositions(ctx)
+	}
 	if !strings.EqualFold(brokerID, "paper") {
+		s.markLiveSynced(brokerID)
 		acct = s.Brokers.EnrichLiveAccountMetrics(brokerID, acct)
 		if ad.Profile().Mode != "live_sync" {
 			s.Brokers.CacheLivePortfolio(brokerID, &acct, positions)
@@ -1090,10 +1261,12 @@ func (s *Server) activateConnectedRealBroker(brokerID string, acct *types.Accoun
 	if bid == "" || bid == "paper" {
 		return
 	}
+	s.markLiveSynced(bid)
 	s.Daemon.PausePaperBots()
 	var updatedPrefs store.UserPreferences
 	_ = s.Store.Update(func(st *store.PersistedState) {
 		st.Preferences.DefaultBroker = bid
+		st.Preferences.ExplicitPaperSelected = false
 		updatedPrefs = st.Preferences
 	})
 	if ad, err := s.Brokers.Get(bid); err == nil && ad.Profile().Mode != "live_sync" {

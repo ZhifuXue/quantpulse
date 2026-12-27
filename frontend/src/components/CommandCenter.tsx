@@ -47,7 +47,7 @@ interface Props {
   marketSession?: MarketSessionInfo;
   theme: 'light' | 'dark';
   uiMode: 'beginner' | 'pro';
-  onSwitchAccount: (brokerId: string) => Promise<void>;
+  onSwitchAccount: (brokerId: string, interactive?: boolean) => Promise<void>;
   onChangeRiskProfile: (profile: 'conservative' | 'balanced' | 'aggressive') => Promise<void>;
   onRefreshPlan: () => Promise<void>;
   onOpenSymbol: (symbol: string) => void;
@@ -320,18 +320,20 @@ export const CommandCenter: React.FC<Props> = ({
     [orders, activeBrokerId]
   );
 
-  const realBrokers = brokers.filter(
-    (b) =>
-      b.id !== 'paper' &&
-      b.connected &&
-      (b.mode === 'bridge' ||
-        b.mode === 'native_win32' ||
-        b.mode === 'live' ||
-        b.mode === 'testnet' ||
-        b.mode === 'futures' ||
-        b.mode === 'futures_testnet' ||
-        b.mode === 'live_sync')
-  );
+  const realBrokers = brokers.filter((b) => {
+    if (b.id === 'paper') return false;
+    if (b.id === activeBrokerId) return true;
+    if (b.mode === 'live_sync' || b.mode === 'native_win32') return true;
+    if (b.mode === 'bridge') {
+      if (b.id === 'ths' || b.id === 'tencent') return true;
+      return Boolean(b.connected || b.accountId || (b.meta && Object.keys(b.meta).length > 0));
+    }
+    if (b.mode === 'live' || b.mode === 'testnet' || b.mode === 'futures' || b.mode === 'futures_testnet') {
+      return Boolean(b.connected || b.enabled || b.hasApiKey);
+    }
+    if (b.id === 'alpaca' && b.hasApiKey) return true;
+    return false;
+  });
   const activeBrokerObj = brokers.find((b) => b.id === activeBrokerId);
   const isRealMode = activeBrokerId !== 'paper';
   const curCurrency = account.currency || 'CNY';
@@ -460,7 +462,7 @@ export const CommandCenter: React.FC<Props> = ({
     if (bid === activeBrokerId) return;
     setSwitchingBroker(true);
     try {
-      await onSwitchAccount(bid);
+      await onSwitchAccount(bid, false);
     } finally {
       setSwitchingBroker(false);
     }
@@ -469,7 +471,7 @@ export const CommandCenter: React.FC<Props> = ({
   const handleRefreshDirectAccount = async () => {
     setRefreshingLive(true);
     try {
-      await onSwitchAccount(activeBrokerId);
+      await onSwitchAccount(activeBrokerId, true);
       onNotify('已刷新最新资金与持仓');
     } finally {
       setRefreshingLive(false);
@@ -590,6 +592,11 @@ export const CommandCenter: React.FC<Props> = ({
               </span>
             </div>
             <div className="pf-hero-equity num">{money(displayEquity)}</div>
+            {isRealMode && displayEquity === 0 && account.brokerName?.includes('等待券商客户端在线') && (
+              <div style={{ fontSize: 12, opacity: 0.9, marginTop: 4 }}>
+                已自动记住您的实盘账户，打开电脑上的券商交易端后将自动同步最新余额与持仓（无需重新登录）
+              </div>
+            )}
             <div className="pf-hero-pnl">
               <div className="pf-hero-pnl-item">
                 <span className="pf-hero-pnl-label">今日盈亏</span>

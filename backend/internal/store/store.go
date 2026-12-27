@@ -59,13 +59,14 @@ type WatchlistItem struct {
 }
 
 type UserPreferences struct {
-	Theme          string `json:"theme"`          // light | dark
-	ColorScheme    string `json:"colorScheme"`    // cn_red_up | intl_green_up
-	DefaultBroker  string `json:"defaultBroker"`  // paper
-	ActiveSymbol   string `json:"activeSymbol"`   // sh600519
-	ActiveInterval string `json:"activeInterval"` // 1d
-	UIMode         string `json:"uiMode"`         // beginner | pro
-	RiskProfile    string `json:"riskProfile"`    // aggressive | balanced | conservative
+	Theme                 string `json:"theme"`                           // light | dark
+	ColorScheme           string `json:"colorScheme"`                     // cn_red_up | intl_green_up
+	DefaultBroker         string `json:"defaultBroker"`                   // paper | ths | mt5 | binance | ...
+	ExplicitPaperSelected bool   `json:"explicitPaperSelected,omitempty"` // true only when user explicitly switched back to paper
+	ActiveSymbol          string `json:"activeSymbol"`                    // sh600519
+	ActiveInterval        string `json:"activeInterval"`                  // 1d
+	UIMode                string `json:"uiMode"`                          // beginner | pro
+	RiskProfile           string `json:"riskProfile"`                     // aggressive | balanced | conservative
 }
 
 type Store struct {
@@ -389,6 +390,11 @@ func (s *Store) loadFromPath(path string) error {
 	if st.Preferences.RiskProfile == "" {
 		st.Preferences.RiskProfile = "balanced"
 	}
+	if (st.Preferences.DefaultBroker == "" || strings.EqualFold(st.Preferences.DefaultBroker, "paper")) && !st.Preferences.ExplicitPaperSelected {
+		if realBid := inferConfiguredRealBroker(&st); realBid != "" {
+			st.Preferences.DefaultBroker = realBid
+		}
+	}
 	// Heal any missing/zero RiskConfig fields when migrating from early versions
 	defRisk := defaultState().RiskConfig
 	if st.RiskConfig.MaxSingleOrderPct <= 0 {
@@ -411,6 +417,51 @@ func (s *Store) loadFromPath(path string) error {
 	}
 	s.state = st
 	return nil
+}
+
+// inferConfiguredRealBroker detects a previously logged-in real brokerage account when upgrading from
+// versions where DefaultBroker remained "paper" so users never have to re-login after closing/reopening.
+func inferConfiguredRealBroker(st *PersistedState) string {
+	priority := []string{"ths", "tencent", "mt5", "mt4", "binance", "okx", "bybit", "alpaca"}
+	for _, bid := range priority {
+		if acct, ok := st.LastDirectAccounts[bid]; ok && (acct.Equity > 0 || acct.Cash > 0) {
+			return bid
+		}
+		if acct, ok := st.LiveSyncAccounts[bid]; ok && (acct.Equity > 0 || acct.Cash > 0) {
+			return bid
+		}
+	}
+	for _, b := range st.Bots {
+		bid := strings.ToLower(strings.TrimSpace(b.BrokerID))
+		if bid != "" && bid != "paper" {
+			return bid
+		}
+	}
+	for _, bid := range priority {
+		bp, ok := st.BrokerProfiles[bid]
+		if !ok {
+			continue
+		}
+		switch bid {
+		case "ths", "tencent":
+			if bp.Mode == "native_win32" || bp.Mode == "bridge" || bp.Mode == "live_sync" {
+				return bid
+			}
+		case "mt4", "mt5":
+			if bp.Mode != "" && bp.Mode != "paper" && (bp.Connected || bp.Mode == "live_sync" || len(bp.Meta) > 0 || bp.AccountID != "") {
+				return bid
+			}
+		case "binance", "okx", "bybit":
+			if bp.Enabled && (bp.Connected || bp.HasAPIKey || bp.APIKeyMasked != "" || bp.Mode == "live_sync") {
+				return bid
+			}
+		case "alpaca":
+			if bp.Enabled && (bp.Connected || bp.HasAPIKey || bp.APIKeyMasked != "" || bp.Mode == "live" || bp.Mode == "live_sync") {
+				return bid
+			}
+		}
+	}
+	return ""
 }
 
 func writeFileAtomicSyncStore(dst string, data []byte, perm os.FileMode) error {

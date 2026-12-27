@@ -967,10 +967,13 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 				preset.ShortName = "同花顺实盘"
 			}
 		}
-		if !req.SilentReconnect {
+		readCtx := ctx
+		if req.SilentReconnect {
+			readCtx = WithSilentWin32Read(ctx)
+		} else {
 			InvalidateNativeWin32Cache()
 		}
-		acct, pos, err := NativeWin32ReadPortfolio(ctx, id, preset.Name)
+		acct, pos, err := NativeWin32ReadPortfolio(readCtx, id, preset.Name)
 		if err != nil {
 			win32Diag = err.Error()
 			if ee, isElev := AsElevationRequired(err); isElev {
@@ -988,7 +991,9 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 			lb.setConnected(true, 1, fmt.Sprintf("【%s】原生免Python直连已接管（%s · 总资产 ¥%.2f · %d 只持仓）", preset.Name, info.WindowTitle, acct.Equity, len(pos)))
 			prof = lb.Profile()
 		}
-		r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("原生免Python直连【%s】成功 (%s)", preset.Name, info.WindowTitle), fmt.Sprintf("总资产 ¥%.2f, 持仓 %d 只", acct.Equity, len(pos)))
+		if !req.SilentReconnect {
+			r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("原生免Python直连【%s】成功 (%s)", preset.Name, info.WindowTitle), fmt.Sprintf("总资产 ¥%.2f, 持仓 %d 只", acct.Equity, len(pos)))
+		}
 		return OneClickConnectResponse{
 			OK:          true,
 			Connected:   true,
@@ -1052,12 +1057,14 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 	}
 
 	// Full local environment scan (QMT dirs, xiadan paths, Python, elevated processes) when fast paths didn't immediately connect
-	ensureScan()
-	if isAutoBrand && scan.DetectedBrokerName != "" {
-		if detected, ok := DetectCNBrokerFromHint(scan.DetectedBrokerName); ok {
-			preset = detected
-			meta["brokerBrand"] = preset.ID
-			meta["brokerLabel"] = preset.Name
+	if !(req.SilentReconnect && style == "native_win32") {
+		ensureScan()
+		if isAutoBrand && scan.DetectedBrokerName != "" {
+			if detected, ok := DetectCNBrokerFromHint(scan.DetectedBrokerName); ok {
+				preset = detected
+				meta["brokerBrand"] = preset.ID
+				meta["brokerLabel"] = preset.Name
+			}
 		}
 	}
 
@@ -1077,6 +1084,14 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 	}
 	if xiadanPath == "" && len(scan.XiadanPaths) > 0 {
 		xiadanPath = pickMatchedPath(scan.XiadanPaths, preset.TDXKeywords)
+	}
+	// Never spawn GUI-automating easytrader during background SilentReconnect (zero focus stealing invariant);
+	// miniQMT xtquant IPC is pure background socket communication and safe to respawn silently on startup.
+	if req.SilentReconnect {
+		xiadanPath = ""
+		if qmtPath != "" {
+			bridgeMode = "qmt"
+		}
 	}
 	pyBin := scan.QMTPython
 	if pyBin == "" {
@@ -1154,14 +1169,17 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		}, nil
 	}
 
-	// No live broker interface detected yet — return honest, actionable guidance
-	prof, _ := r.Configure(id, BrokerUpdatePayload{
-		Enabled:   true,
-		Mode:      ad.Profile().Mode,
-		Endpoint:  endpoint,
-		AccountID: strings.TrimSpace(req.AccountID),
-		Meta:      meta,
-	})
+	// No live broker interface detected yet — return honest, actionable guidance (skip rewriting state during SilentReconnect)
+	prof := ad.Profile()
+	if !req.SilentReconnect {
+		prof, _ = r.Configure(id, BrokerUpdatePayload{
+			Enabled:   true,
+			Mode:      prof.Mode,
+			Endpoint:  endpoint,
+			AccountID: strings.TrimSpace(req.AccountID),
+			Meta:      meta,
+		})
+	}
 	var nextSteps []string
 	if runtime.GOOS == "windows" {
 		nextSteps = []string{
@@ -1208,27 +1226,30 @@ func pickMatchedPath(paths []string, keywords []string) string {
 	return paths[0]
 }
 
-var (
-	autoReconnectMu   sync.Mutex
-	autoReconnectLast = map[string]time.Time{}
-)
+type silentWin32CtxKey struct{}
 
-// TryAutoReconnect attempts a cooldown-throttled silent self-healing reconnect for any real broker adapter
-// so unattended autopilot strategies automatically recover from transient broker/client drops without human intervention.
-func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
+// WithSilentWin32Read marks ctx so NativeWin32ReadPortfolio strictly uses non-intrusive background reads
+// (WM_GETTEXT + read-only COM UI Automation) and NEVER touches foreground focus, hotkeys, or clipboard.
+func WithSilentWin32Read(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, silentWin32CtxKey{}, true)
+}
+
+// IsSilentWin32Read reports whether ctx requested a 100% focus-free background Win32 portfolio read.
+func IsSilentWin32Read(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(silentWin32CtxKey{}).(bool)
+	return v
+}
+
+// HasLiveLocalBrokerEndpointOrWindow performs an ultra-lightweight (<1ms in-memory EnumWindows / fast /health ping,
+// zero disk scan, zero subprocess) check to detect when a user opens their desktop broker client after opening QuantPulse.
+func (r *Registry) HasLiveLocalBrokerEndpointOrWindow(ctx context.Context, brokerID string) bool {
 	id := strings.ToLower(strings.TrimSpace(brokerID))
-	if id == "" || id == "paper" {
-		return false
-	}
-
-	autoReconnectMu.Lock()
-	if last, ok := autoReconnectLast[id]; ok && time.Since(last) < 20*time.Second {
-		autoReconnectMu.Unlock()
-		return false
-	}
-	autoReconnectLast[id] = time.Now()
-	autoReconnectMu.Unlock()
-
 	ad, err := r.Get(id)
 	if err != nil {
 		return false
@@ -1237,8 +1258,88 @@ func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
 	if !IsDirectExternalBroker(prof) {
 		return false
 	}
+	switch id {
+	case "ths", "tencent":
+		hint := ""
+		if prof.Meta != nil {
+			hint = prof.Meta["brokerLabel"]
+		}
+		if runtime.GOOS == "windows" {
+			if info := DetectNativeWin32BrokerFor(hint); info.Found && info.ClientKind != "login_dialog" {
+				return true
+			}
+		}
+		if prof.Mode == "bridge" {
+			if lb, ok := ad.(*LocalBridgeAdapter); ok {
+				pctx, cancel := context.WithTimeout(ctx, 450*time.Millisecond)
+				_, berr := lb.bridgeRequest(pctx, http.MethodGet, "/health", nil)
+				cancel()
+				return berr == nil
+			}
+		}
+		return false
+	case "mt4", "mt5":
+		commonDir := ""
+		if prof.Meta != nil {
+			commonDir = prof.Meta["commonDir"]
+		}
+		if _, ready := FindActiveMTCommonDir(id, commonDir); ready {
+			return true
+		}
+		if lb, ok := ad.(*LocalBridgeAdapter); ok {
+			pctx, cancel := context.WithTimeout(ctx, 450*time.Millisecond)
+			_, berr := lb.bridgeRequest(pctx, http.MethodGet, "/health", nil)
+			cancel()
+			return berr == nil
+		}
+		return false
+	case "binance", "okx", "bybit", "alpaca":
+		return prof.HasAPIKey
+	default:
+		return false
+	}
+}
 
-	rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+var (
+	autoReconnectMu   sync.Mutex
+	autoReconnectLast = map[string]time.Time{}
+)
+
+// TryAutoReconnect attempts a cooldown-throttled silent self-healing reconnect for any real broker adapter
+// so unattended autopilot strategies automatically recover from transient broker/client drops without human intervention.
+func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
+	_, ok := r.TryAutoReconnectDetailed(ctx, brokerID, false)
+	return ok
+}
+
+// TryAutoReconnectDetailed runs a 100% silent reconnect for a previously configured real broker and returns
+// the detailed connection response (including live Account, Positions, and any Windows UAC NeedsElevation diagnostic).
+func (r *Registry) TryAutoReconnectDetailed(ctx context.Context, brokerID string, bypassCooldown bool) (OneClickConnectResponse, bool) {
+	id := strings.ToLower(strings.TrimSpace(brokerID))
+	if id == "" || id == "paper" {
+		return OneClickConnectResponse{}, false
+	}
+
+	autoReconnectMu.Lock()
+	if !bypassCooldown {
+		if last, ok := autoReconnectLast[id]; ok && time.Since(last) < 20*time.Second {
+			autoReconnectMu.Unlock()
+			return OneClickConnectResponse{}, false
+		}
+	}
+	autoReconnectLast[id] = time.Now()
+	autoReconnectMu.Unlock()
+
+	ad, err := r.Get(id)
+	if err != nil {
+		return OneClickConnectResponse{}, false
+	}
+	prof := ad.Profile()
+	if !IsDirectExternalBroker(prof) {
+		return OneClickConnectResponse{}, false
+	}
+
+	rctx, cancel := context.WithTimeout(WithSilentWin32Read(ctx), 8*time.Second)
 	defer cancel()
 
 	switch id {
@@ -1263,9 +1364,9 @@ func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
 		})
 		if cerr == nil && res.Connected {
 			r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("全自动看门狗已自愈重连【%s】实盘接口", brand), res.ModeUsed)
-			return true
+			return res, true
 		}
-		return false
+		return res, false
 
 	case "mt4", "mt5":
 		commonDir := ""
@@ -1273,19 +1374,39 @@ func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
 			commonDir = prof.Meta["commonDir"]
 		}
 		res, cerr := r.OneClickConnect(rctx, OneClickConnectRequest{
-			BrokerID:     id,
-			ConnectStyle: "native_mt",
-			CommonDir:    commonDir,
+			BrokerID:        id,
+			ConnectStyle:    "native_mt",
+			CommonDir:       commonDir,
+			SilentReconnect: true,
 		})
-		return cerr == nil && res.Connected
+		return res, cerr == nil && res.Connected
 
 	case "binance", "okx", "bybit", "alpaca":
 		if !prof.HasAPIKey {
-			return false
+			return OneClickConnectResponse{}, false
+		}
+		finalizeRest := func() (OneClickConnectResponse, bool) {
+			var acctPtr *types.AccountSnapshot
+			var pos []types.Position
+			if acct, aerr := ad.GetAccount(rctx); aerr == nil {
+				enriched := r.EnrichLiveAccountMetrics(id, acct)
+				acctPtr = &enriched
+				pos, _ = ad.GetPositions(rctx)
+				r.CacheLivePortfolio(id, acctPtr, pos)
+			}
+			updated := r.PersistAdapterState(id)
+			return OneClickConnectResponse{
+				OK:        true,
+				Connected: true,
+				ModeUsed:  updated.Mode,
+				Broker:    updated,
+				Brokers:   r.ListProfiles(),
+				Account:   acctPtr,
+				Positions: pos,
+			}, true
 		}
 		if _, _, terr := ad.TestConnectivity(rctx); terr == nil {
-			r.PersistAdapterState(id)
-			return true
+			return finalizeRest()
 		}
 		// Auto-discover local proxy if overseas connection dropped due to proxy port change
 		if autoPx := AutoDetectLocalProxy(rctx, prof.Endpoint); autoPx != "" && autoPx != prof.ProxyURL {
@@ -1298,14 +1419,13 @@ func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
 				Meta:      prof.Meta,
 			})
 			if _, _, terr2 := ad.TestConnectivity(rctx); terr2 == nil {
-				r.PersistAdapterState(id)
 				r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("全自动看门狗已切换代理并重连 %s", strings.ToUpper(id)), autoPx)
-				return true
+				return finalizeRest()
 			}
 		}
-		return false
+		return OneClickConnectResponse{}, false
 	default:
-		return false
+		return OneClickConnectResponse{}, false
 	}
 }
 

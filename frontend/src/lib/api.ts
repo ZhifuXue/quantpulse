@@ -148,14 +148,20 @@ export const api = {
       body: JSON.stringify({ content }),
     }),
 
-  getPortfolio: (brokerId = 'paper') =>
+  getPortfolio: (brokerId = 'paper', interactive = false) =>
     request<{
       ok: boolean;
+      cached?: boolean;
+      waitingClient?: boolean;
+      offlineReason?: string;
+      needsElevation?: boolean;
+      elevatedTarget?: string;
+      elevationReason?: string;
       account: AccountSnapshot;
       positions: Position[];
       orders: Order[];
       equityHistory?: import('../types/quant').EquityPoint[];
-    }>(`/api/portfolio?brokerId=${encodeURIComponent(brokerId)}`),
+    }>(`/api/portfolio?brokerId=${encodeURIComponent(brokerId)}${interactive ? '&interactive=1' : ''}`),
 
   placeOrder: (payload: Record<string, unknown>) =>
     request<{ ok: boolean; order: Order; risk: { allowed: boolean; normalizedQty: number; estimatedCost: number; warnings?: string[]; rejectReason?: string }; account?: AccountSnapshot; positions?: Position[]; orders?: Order[] }>(

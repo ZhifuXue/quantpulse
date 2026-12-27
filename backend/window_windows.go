@@ -41,6 +41,7 @@ var (
 const (
 	winSMCxScreen = 0
 	winSMCyScreen = 1
+	winSWMaximize = 3
 	winSWRestore  = 9
 	winMBIconErr  = 0x00000010
 )
@@ -194,16 +195,9 @@ func safeWindowDimensions() (width, height uint, center bool) {
 	if sw <= 0 || sh <= 0 {
 		return 1280, 760, false
 	}
-	w := 1400
-	h := 860
-	maxW := sw * 92 / 100
-	maxH := sh * 88 / 100
-	if w > maxW {
-		w = maxW
-	}
-	if h > maxH {
-		h = maxH
-	}
+	// Generous restore-down size (92% x 88% of physical screen, uncapped for 2K/4K PerMonitorV2 displays)
+	w := sw * 92 / 100
+	h := sh * 88 / 100
 	if w < 860 {
 		w = sw - 24
 	}
@@ -282,6 +276,16 @@ func tryRunWebView2(localURL, dataDir string) (ran bool) {
 		return false
 	}
 
+	// Always maximize immediately on Windows launch so 1080p/2K/4K displays open full-screen out of the box
+	if hwnd := uintptr(w.Window()); hwnd != 0 {
+		_, _, _ = procShowWindowMain.Call(hwnd, winSWMaximize)
+	}
+	w.Dispatch(func() {
+		if hwnd := uintptr(w.Window()); hwnd != 0 {
+			_, _, _ = procShowWindowMain.Call(hwnd, winSWMaximize)
+		}
+	})
+
 	winMu.Lock()
 	winWebView = w
 	winMu.Unlock()
@@ -331,13 +335,13 @@ func runPlatformNativeWindow(localURL, dataDir string) {
 			continue
 		}
 		if st, err := os.Stat(bin); err == nil && !st.IsDir() {
-			log.Printf("[win] Launching standalone browser app window: %s", bin)
+			log.Printf("[win] Launching standalone maximized browser app window: %s", bin)
 			started := time.Now()
 			cmd := exec.Command(
 				bin,
 				"--app="+localURL,
 				"--user-data-dir="+profileDir,
-				"--window-size=1280,820",
+				"--start-maximized",
 				"--no-first-run",
 				"--no-default-browser-check",
 			)

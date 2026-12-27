@@ -142,13 +142,13 @@ ObjC.registerSubclass({
           $.NSWindowStyleMaskMiniaturizable |
           $.NSWindowStyleMaskResizable;
         var screenFrame = $.NSScreen.mainScreen ? $.NSScreen.mainScreen.visibleFrame : $.NSMakeRect(0, 0, 1440, 900);
-        var winW = Math.min(1400, Math.max(960, Math.floor(screenFrame.size.width * 0.92)));
-        var winH = Math.min(880, Math.max(660, Math.floor(screenFrame.size.height * 0.90)));
+        var winW = Math.max(960, Math.floor(screenFrame.size.width));
+        var winH = Math.max(660, Math.floor(screenFrame.size.height));
         var rect = $.NSMakeRect(0, 0, winW, winH);
         var win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
           rect, styleMask, $.NSBackingStoreBuffered, false
         );
-        win.center;
+        win.setFrameDisplay(screenFrame, true);
         win.title = $('QuantPulse 脉动量化 — 全市场本地量化交易终端');
         win.minSize = $.NSMakeSize(960, 640);
 
@@ -215,7 +215,7 @@ func runPlatformNativeWindow(localURL, dataDir string) {
 				bin,
 				"--app="+localURL,
 				"--user-data-dir="+profileDir,
-				"--window-size=1280,820",
+				"--start-maximized",
 				"--no-first-run",
 				"--no-default-browser-check",
 			)

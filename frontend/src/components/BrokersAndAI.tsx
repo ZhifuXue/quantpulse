@@ -94,6 +94,7 @@ export const BrokersAndAI: React.FC<Props> = ({
   envScan,
   loginWatch,
   privilege,
+  liveSyncPortfolios,
   aiConfig,
   aiProviders,
   onBrokersChanged,
@@ -108,8 +109,18 @@ export const BrokersAndAI: React.FC<Props> = ({
     cnBrokers && cnBrokers.length > 0 ? cnBrokers : FALLBACK_CN_BROKERS
   );
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedKey, setSelectedKey] = useState<string>('cn:guotou');
-  const [customCNBroker, setCustomCNBroker] = useState<string>('');
+  const [selectedKey, setSelectedKey] = useState<string>(() => {
+    const ths = brokers.find((b) => b.id === 'ths' && b.mode !== 'paper');
+    const savedBrand = ths?.meta?.brokerBrand;
+    if (savedBrand && savedBrand !== 'custom_cn' && savedBrand !== 'ths_universal') {
+      return `cn:${savedBrand}`;
+    }
+    return 'cn:guotou';
+  });
+  const [customCNBroker, setCustomCNBroker] = useState<string>(() => {
+    const ths = brokers.find((b) => b.id === 'ths' && b.mode !== 'paper');
+    return ths?.meta?.brokerBrand === 'custom_cn' ? ths.meta?.brokerLabel || '' : '';
+  });
 
   const [scanState, setScanState] = useState<LocalEnvScanResult | undefined>(envScan);
   const [watchState, setWatchState] = useState<LoginWatchStatus | undefined>(loginWatch);
@@ -119,12 +130,18 @@ export const BrokersAndAI: React.FC<Props> = ({
   const [cnLoginStyle, setCnLoginStyle] = useState<CNLoginStyle>('desktop');
   const [autoStartAutopilot, setAutoStartAutopilot] = useState<boolean>(true);
 
-  // MT4/MT5-style simple login fields
-  const [cnAccountId, setCnAccountId] = useState<string>('');
+  // MT4/MT5-style simple login fields (pre-filled from saved broker profile so users never re-enter)
+  const [cnAccountId, setCnAccountId] = useState<string>(() => {
+    const ths = brokers.find((b) => b.id === 'ths' && b.mode !== 'paper');
+    return ths?.accountId || '';
+  });
   const [quickCash, setQuickCash] = useState<string>('100000');
   const [quickHoldingsText, setQuickHoldingsText] = useState<string>('');
 
-  const [mtAccountId, setMtAccountId] = useState<string>('');
+  const [mtAccountId, setMtAccountId] = useState<string>(() => {
+    const mt = brokers.find((b) => (b.id === 'mt5' || b.id === 'mt4') && b.accountId);
+    return mt?.accountId || '';
+  });
   const [mtServer, setMtServer] = useState<string>('');
 
   const [restMode, setRestMode] = useState<'live' | 'testnet' | 'futures' | 'futures_testnet' | 'paper'>('live');
@@ -253,19 +270,20 @@ export const BrokersAndAI: React.FC<Props> = ({
   const isAutoCN = selectedOption?.cnId === 'auto' && !customCNBroker.trim();
 
   const loggedInAccounts = useMemo(() => {
-    return brokers.filter(
-      (b) =>
-        b.id === 'paper' ||
-        (b.connected &&
-          (b.mode === 'bridge' ||
-            b.mode === 'native_win32' ||
-            b.mode === 'live' ||
-            b.mode === 'testnet' ||
-            b.mode === 'futures' ||
-            b.mode === 'futures_testnet' ||
-            b.mode === 'live_sync'))
-    );
-  }, [brokers]);
+    return brokers.filter((b) => {
+      if (b.id === 'paper' || Boolean(liveSyncPortfolios?.[b.id]?.account)) return true;
+      if (b.mode === 'live_sync' || b.mode === 'native_win32') return true;
+      if (b.mode === 'bridge') {
+        if (b.id === 'ths' || b.id === 'tencent') return true;
+        return Boolean(b.connected || b.accountId || (b.meta && Object.keys(b.meta).length > 0));
+      }
+      if (b.mode === 'live' || b.mode === 'testnet' || b.mode === 'futures' || b.mode === 'futures_testnet') {
+        return Boolean(b.connected || b.enabled || b.hasApiKey);
+      }
+      if (b.id === 'alpaca' && b.hasApiKey) return true;
+      return false;
+    });
+  }, [brokers, liveSyncPortfolios]);
 
   const selectPlatform = (key: string) => {
     setSelectedKey(key);
