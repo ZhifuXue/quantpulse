@@ -29,7 +29,7 @@ import (
 // Compile-time injected build identity:
 // -ldflags "-X quantpulse/internal/updater.Version=1.1.0 -X quantpulse/internal/updater.BuildTimestampStr=... -X quantpulse/internal/updater.BuildCommit=..."
 var (
-	Version           = "1.5.1"
+	Version           = "1.5.2"
 	BuildTimestampStr = "0"
 	BuildCommit       = "dev"
 	DefaultPortalURL  = "https://zhifuxue.github.io/quantpulse/"
@@ -1508,7 +1508,7 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 		if err := cmd.Start(); err != nil {
 			// Rare fallback if PowerShell is disabled by corporate GPO: UTF-8 chcp 65001 batch with rollback guard
 			cmdPath := filepath.Join(m.updatesDir, "apply_win_inplace.cmd")
-			cmdScript := buildWindowsApplyScript(pkgPath, exePath, isSetup)
+			cmdScript := buildWindowsApplyScriptWithOpts(pkgPath, exePath, isSetup, relaunchArgs)
 			if werr := os.WriteFile(cmdPath, []byte(cmdScript), 0o755); werr != nil {
 				return res, err
 			}
@@ -1531,7 +1531,7 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 
 	default:
 		res.Strategy = "linux_atomic_binary_swap"
-		res.Message = "正在原地更新程序并清理临时文件，您的持仓和设置已 100% 保留！"
+		res.Message = "正在原地更新程序并自动重新打开，您的持仓和设置已 100% 保留！"
 		if dryRun {
 			return res, nil
 		}
@@ -1574,6 +1574,38 @@ func (m *Manager) ApplyInPlace(dryRun bool) (ApplyResult, error) {
 		}
 		_ = os.Remove(oldPath)
 		_ = os.Remove(pkgPath)
+
+		if m.onExitApp != nil {
+			scriptPath := filepath.Join(m.updatesDir, "relaunch_linux_inplace.sh")
+			shArgs := make([]string, 0, len(relaunchArgs)+1)
+			shArgs = append(shArgs, "--elevated-handoff")
+			for _, a := range relaunchArgs {
+				if a != "" && a != "--elevated-handoff" {
+					shArgs = append(shArgs, a)
+				}
+			}
+			var quoted []string
+			for _, a := range shArgs {
+				quoted = append(quoted, "'" + strings.ReplaceAll(a, "'", `'\''`) + "'")
+			}
+			oldPID := os.Getpid()
+			shExe := "'" + strings.ReplaceAll(exePath, "'", `'\''`) + "'"
+			shScript := fmt.Sprintf("#!/bin/sh\nfor _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do\n  kill -0 %d 2>/dev/null || break\n  sleep 0.25\ndone\nrm -f \"$0\"\nnohup %s %s >/dev/null 2>&1 </dev/null &\n",
+				oldPID, shExe, strings.Join(quoted, " "))
+			if werr := os.WriteFile(scriptPath, []byte(shScript), 0o755); werr == nil {
+				cmd := exec.Command("/bin/sh", scriptPath)
+				configureDetachedUpdateCmd(cmd)
+				if cmd.Start() == nil {
+					res.ScriptPath = scriptPath
+					res.Relaunching = true
+					go func() {
+						time.Sleep(700 * time.Millisecond)
+						m.onExitApp()
+						os.Exit(0)
+					}()
+				}
+			}
+		}
 		return res, nil
 	}
 }
@@ -1817,6 +1849,18 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
 
 // buildWindowsApplyScript is the UTF-8 (chcp 65001) cmd.exe fallback with rollback protection and ping -n delay.
 func buildWindowsApplyScript(pkgPath, exePath string, isSetup bool) string {
+	return buildWindowsApplyScriptWithOpts(pkgPath, exePath, isSetup, nil)
+}
+
+func buildWindowsApplyScriptWithOpts(pkgPath, exePath string, isSetup bool, relaunchArgs []string) string {
+	args := make([]string, 0, len(relaunchArgs)+1)
+	args = append(args, "--elevated-handoff")
+	for _, a := range relaunchArgs {
+		if a != "" && a != "--elevated-handoff" {
+			args = append(args, a)
+		}
+	}
+	argStr := syspriv.JoinWindowsArgs(args)
 	if isSetup {
 		return fmt.Sprintf(
 			"@echo off\r\n"+
@@ -1826,9 +1870,9 @@ func buildWindowsApplyScript(pkgPath, exePath string, isSetup bool) string {
 				"if errorlevel 1 goto :relaunch\r\n"+
 				"del /f /q \"%s\" 2>nul\r\n"+
 				":relaunch\r\n"+
-				"if exist \"%s\" start \"\" \"%s\" --elevated-handoff\r\n"+
+				"if exist \"%s\" start \"\" \"%s\" %s\r\n"+
 				"del /f /q \"%%~f0\" 2>nul\r\n",
-			pkgPath, pkgPath, exePath, exePath,
+			pkgPath, pkgPath, exePath, exePath, argStr,
 		)
 	}
 	return fmt.Sprintf(
@@ -1850,14 +1894,14 @@ func buildWindowsApplyScript(pkgPath, exePath string, isSetup bool) string {
 			"del /f /q \"%s\" 2>nul\r\n"+
 			"del /f /q \"%s.old\" 2>nul\r\n"+
 			":relaunch\r\n"+
-			"if exist \"%s\" start \"\" \"%s\" --elevated-handoff\r\n"+
+			"if exist \"%s\" start \"\" \"%s\" %s\r\n"+
 			"del /f /q \"%%~f0\" 2>nul\r\n",
 		pkgPath, pkgPath, exePath, exePath,
 		exePath, exePath,
 		exePath, exePath,
 		exePath, exePath, exePath, exePath,
 		pkgPath, exePath,
-		exePath, exePath,
+		exePath, exePath, argStr,
 	)
 }
 

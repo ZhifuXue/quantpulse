@@ -483,35 +483,91 @@ func (s *Server) AutoStartFullAutopilotForBroker(
 		perCap = deployCap
 	}
 
-	// 5. Replace any older bots for the same (brokerID, symbol) and launch live Symbol Apex Fusion bots immediately!
+	// 5. Preserve ANY existing user/running bots on this broker (never wipe ratcheted TrailingStopPrice,
+	// custom script bindings, or execution history when reconnecting!), while adding guardianship for newly discovered holdings.
+	existingOnBroker := make(map[string]types.BotInstance)
+	for _, existing := range s.Daemon.ListBots() {
+		if strings.EqualFold(existing.BrokerID, bid) {
+			ck := market.CanonicalSymbol(existing.Symbol, existing.Market)
+			existingOnBroker[ck] = existing
+		}
+	}
+
 	created := make([]types.BotInstance, 0, len(targets))
 	useAI := s.Brain != nil && s.Brain.Config().Enabled && s.Brain.Config().Mode != "off"
-	for _, t := range targets {
-		for _, existing := range s.Daemon.ListBots() {
-			if strings.EqualFold(existing.BrokerID, bid) && strings.EqualFold(existing.Symbol, t.Symbol) {
-				_ = s.Daemon.DeleteBot(existing.ID)
+
+	if len(existingOnBroker) > 0 {
+		// Keep all existing bots on this broker 100% intact; only add protective bots for real held positions not yet covered
+		for _, p := range positions {
+			if math.Abs(p.Quantity) < 1e-8 || len(existingOnBroker)+len(created) >= 6 {
+				continue
+			}
+			mkt := p.Market
+			if mkt == "" {
+				mkt = market.ClassifySymbol(p.Symbol)
+			}
+			ck := market.CanonicalSymbol(p.Symbol, mkt)
+			if _, covered := existingOnBroker[ck]; covered {
+				continue
+			}
+			preset := strategy.ProfileForMarket(mkt)
+			disp := p.DisplayName
+			if disp == "" || disp == p.Symbol {
+				disp = s.lookupDisplayName(p.Symbol)
+			}
+			bot, err := s.Daemon.CreateBot(autopilot.CreateBotRequest{
+				Name:            fmt.Sprintf("%s · 全自动智驾托管", disp),
+				BrokerID:        bid,
+				Symbol:          p.Symbol,
+				DisplayName:     disp,
+				Interval:        preset.OptimalInterval,
+				PollIntervalSec: preset.RecommendedPollSec,
+				StrategyID:      "symbol_apex_fusion",
+				RiskLevel:       riskLevel,
+				AllocatedCash:   perCap,
+				UseAI:           useAI,
+				AutoStart:       true,
+			})
+			if err == nil {
+				existingOnBroker[ck] = bot
+				created = append(created, bot)
 			}
 		}
-		preset := strategy.ProfileForMarket(t.Market)
-		disp := t.Name
-		if disp == "" || disp == t.Symbol {
-			disp = s.lookupDisplayName(t.Symbol)
+		for _, b := range existingOnBroker {
+			found := false
+			for _, c := range created {
+				if c.ID == b.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				created = append(created, b)
+			}
 		}
-		bot, err := s.Daemon.CreateBot(autopilot.CreateBotRequest{
-			Name:            fmt.Sprintf("%s · 全自动智驾托管", disp),
-			BrokerID:        bid,
-			Symbol:          t.Symbol,
-			DisplayName:     disp,
-			Interval:        preset.OptimalInterval,
-			PollIntervalSec: preset.RecommendedPollSec,
-			StrategyID:      "symbol_apex_fusion",
-			RiskLevel:       riskLevel,
-			AllocatedCash:   perCap,
-			UseAI:           useAI,
-			AutoStart:       true,
-		})
-		if err == nil {
-			created = append(created, bot)
+	} else {
+		for _, t := range targets {
+			preset := strategy.ProfileForMarket(t.Market)
+			disp := t.Name
+			if disp == "" || disp == t.Symbol {
+				disp = s.lookupDisplayName(t.Symbol)
+			}
+			bot, err := s.Daemon.CreateBot(autopilot.CreateBotRequest{
+				Name:            fmt.Sprintf("%s · 全自动智驾托管", disp),
+				BrokerID:        bid,
+				Symbol:          t.Symbol,
+				DisplayName:     disp,
+				Interval:        preset.OptimalInterval,
+				PollIntervalSec: preset.RecommendedPollSec,
+				StrategyID:      "symbol_apex_fusion",
+				RiskLevel:       riskLevel,
+				AllocatedCash:   perCap,
+				UseAI:           useAI,
+				AutoStart:       true,
+			})
+			if err == nil {
+				created = append(created, bot)
+			}
 		}
 	}
 

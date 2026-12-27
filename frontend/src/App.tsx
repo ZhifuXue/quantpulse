@@ -226,6 +226,26 @@ export default function App() {
           fellBackFromReal = true;
         }
       }
+      // If cached snapshot was used, quietly attempt a non-blocking live refresh in the background
+      // when market is open so fresh balances update seamlessly without ever dropping to paper!
+      if (cached && cached.account && boot.marketSession?.isOpen) {
+        api
+          .getPortfolio(prefBroker)
+          .then((pf) => {
+            if (activeBrokerRef.current !== prefBroker || !pf.ok || !pf.account) return;
+            setData((cur) =>
+              cur
+                ? {
+                    ...cur,
+                    account: pf.account,
+                    positions: pf.positions || [],
+                    equityHistory: pf.equityHistory || [],
+                  }
+                : cur
+            );
+          })
+          .catch(() => {});
+      }
     }
 
     activeBrokerRef.current = resolvedBroker;
@@ -645,18 +665,22 @@ export default function App() {
   const runningCount = data.bots.filter(
     (b) => b.status === 'running' && (b.brokerId || 'paper').toLowerCase() === activeBrokerId.toLowerCase()
   ).length;
-  const connectedRealBrokers = data.brokers.filter(
-    (b) =>
-      b.id !== 'paper' &&
-      b.connected &&
-      (b.mode === 'bridge' ||
-        b.mode === 'native_win32' ||
-        b.mode === 'live' ||
-        b.mode === 'testnet' ||
-        b.mode === 'futures' ||
-        b.mode === 'futures_testnet' ||
-        b.mode === 'live_sync')
-  );
+  const connectedRealBrokers = data.brokers.filter((b) => {
+    if (b.id === 'paper') return false;
+    const isRealMode =
+      b.mode === 'bridge' ||
+      b.mode === 'native_win32' ||
+      b.mode === 'live' ||
+      b.mode === 'testnet' ||
+      b.mode === 'futures' ||
+      b.mode === 'futures_testnet' ||
+      b.mode === 'live_sync' ||
+      (b.id === 'alpaca' && (b.mode === 'paper' || b.hasApiKey));
+    if (!isRealMode) return false;
+    if (b.connected || b.id === activeBrokerId) return true;
+    if (data.liveSyncPortfolios?.[b.id]?.account) return true;
+    return data.bots.some((bot) => (bot.brokerId || '').toLowerCase() === b.id.toLowerCase());
+  });
   const pageTitle =
     tab === 'risk'
       ? '安全保护与版本管理'

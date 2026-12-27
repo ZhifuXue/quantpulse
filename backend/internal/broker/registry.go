@@ -182,6 +182,56 @@ func (r *Registry) Configure(id string, p BrokerUpdatePayload) (types.BrokerProf
 	return updated, nil
 }
 
+// IsDirectExternalBroker returns true if prof represents a configured external direct broker
+// (including Alpaca Paper API with an API key, as well as live/testnet/futures/bridge/native_win32).
+func IsDirectExternalBroker(prof types.BrokerProfile) bool {
+	if prof.ID == "" || strings.EqualFold(prof.ID, "paper") {
+		return false
+	}
+	switch prof.Mode {
+	case "live", "testnet", "futures", "futures_testnet", "bridge", "native_win32":
+		return true
+	case "paper":
+		return strings.EqualFold(prof.ID, "alpaca") && prof.HasAPIKey
+	default:
+		return false
+	}
+}
+
+// PersistAdapterState saves the adapter's current runtime profile (including Connected, LatencyMs & StatusMessage)
+// into state.json so post-update restarts retain the exact broker connection state and label.
+func (r *Registry) PersistAdapterState(id string) types.BrokerProfile {
+	bid := strings.ToLower(strings.TrimSpace(id))
+	if bid == "" || bid == "paper" {
+		return types.BrokerProfile{}
+	}
+	a, err := r.Get(bid)
+	if err != nil {
+		return types.BrokerProfile{}
+	}
+	prof := a.Profile()
+	_ = r.store.Update(func(st *store.PersistedState) {
+		if st.BrokerProfiles == nil {
+			st.BrokerProfiles = make(map[string]types.BrokerProfile)
+		}
+		st.BrokerProfiles[bid] = prof
+	})
+	return prof
+}
+
+// CacheLivePortfolio stores the latest verified real-broker AccountSnapshot and Positions into durable storage.
+func (r *Registry) CacheLivePortfolio(id string, acct *types.AccountSnapshot, positions []types.Position) {
+	bid := strings.ToLower(strings.TrimSpace(id))
+	if bid == "" || bid == "paper" {
+		return
+	}
+	if acct != nil && acct.Equity > 0 {
+		enriched := r.EnrichLiveAccountMetrics(bid, *acct)
+		acct = &enriched
+	}
+	r.store.CacheDirectPortfolio(bid, acct, positions)
+}
+
 // EnrichLiveAccountMetrics tracks persistent per-broker PeakEquity & CST day-start equity so Guardian
 // daily-loss and max-drawdown circuit breakers actively protect EVERY live broker (Binance/OKX/Bybit/Alpaca/THS/MT4/MT5)!
 func (r *Registry) EnrichLiveAccountMetrics(brokerID string, acct types.AccountSnapshot) types.AccountSnapshot {

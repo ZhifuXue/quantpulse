@@ -185,18 +185,35 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 		return brokerBots[i].Symbol < brokerBots[j].Symbol
 	})
 
-	// Fetch active broker snapshot & holdings
+	// Fetch active broker snapshot & holdings (using persisted real snapshot during closed market for desktop GUI brokers
+	// or whenever the desktop client is offline, so closed-market planning never touches GUI windows or forgets real holdings!)
 	var acct types.AccountSnapshot
 	var positions []types.Position
+	snap := d.store.Snapshot()
 	if ad, err := d.brokers.Get(bid); err == nil {
-		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		if a, aerr := ad.GetAccount(pctx); aerr == nil {
-			acct = a
+		prof := ad.Profile()
+		isDesktopGUI := prof.Mode == "native_win32" || (prof.Mode == "bridge" && (bid == "ths" || bid == "tencent"))
+		mktOpen := market.MarketSessionNow(market.PrimaryMarketForBroker(bid)).IsOpen
+		cachedAcct, hasCached := snap.LastDirectAccounts[bid]
+		if isDesktopGUI && !mktOpen && hasCached && (cachedAcct.Equity > 0 || cachedAcct.Cash > 0) {
+			acct = cachedAcct
+			positions = append([]types.Position(nil), snap.LastDirectPositions[bid]...)
+		} else {
+			pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			a, aerr := ad.GetAccount(pctx)
+			if aerr == nil {
+				acct = a
+			} else if bid != "paper" && hasCached {
+				acct = cachedAcct
+			}
+			pos, perr := ad.GetPositions(pctx)
+			if perr == nil {
+				positions = pos
+			} else if bid != "paper" && hasCached {
+				positions = append([]types.Position(nil), snap.LastDirectPositions[bid]...)
+			}
+			cancel()
 		}
-		if pos, perr := ad.GetPositions(pctx); perr == nil {
-			positions = pos
-		}
-		cancel()
 	}
 	posMap := make(map[string]types.Position, len(positions))
 	for _, p := range positions {

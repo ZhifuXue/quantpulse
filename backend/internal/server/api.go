@@ -214,7 +214,7 @@ func (s *Server) StartBackground() {
 		// Desktop GUI brokers (native_win32 / local A-share GUI bridge) stay 100% quiet when their market is CLOSED
 		// to eliminate any possibility of startup focus-stealing!
 		for _, prof := range s.Brokers.ListProfiles() {
-			if prof.ID == "paper" || prof.Mode == "paper" || prof.Mode == "live_sync" || prof.Mode == "" {
+			if !broker.IsDirectExternalBroker(prof) {
 				continue
 			}
 			isDesktopGUI := prof.Mode == "native_win32" || (prof.Mode == "bridge" && (prof.ID == "ths" || prof.ID == "tencent"))
@@ -264,6 +264,11 @@ func (s *Server) StartBackground() {
 					addSym(p.Symbol)
 				}
 			}
+			for _, plist := range snap.LastDirectPositions {
+				for _, p := range plist {
+					addSym(p.Symbol)
+				}
+			}
 			if heldPaper, perr := s.Brokers.Paper.GetPositions(context.Background()); perr == nil {
 				for _, p := range heldPaper {
 					addSym(p.Symbol)
@@ -277,7 +282,7 @@ func (s *Server) StartBackground() {
 			cancel()
 			priceMap := make(map[string]float64, len(quotes))
 			for _, q := range quotes {
-				if q.Price > 0 {
+				if q.Price > 0 && q.Source != "offline_sim" {
 					priceMap[q.Symbol] = q.Price
 				}
 			}
@@ -303,7 +308,7 @@ func (s *Server) StartBackground() {
 			if activeBroker != "paper" {
 				if ad, aerr := s.Brokers.Get(activeBroker); aerr == nil {
 					prof := ad.Profile()
-					if prof.Connected && (prof.Mode == "bridge" || prof.Mode == "native_win32" || prof.Mode == "live" || prof.Mode == "testnet" || prof.Mode == "futures" || prof.Mode == "futures_testnet") {
+					if prof.Connected && broker.IsDirectExternalBroker(prof) {
 						isDirectRealBroker = true
 						isDesktopGUI := prof.Mode == "native_win32" || (prof.Mode == "bridge" && (activeBroker == "ths" || activeBroker == "tencent"))
 						mktOpen := market.MarketSessionNow(market.PrimaryMarketForBroker(activeBroker)).IsOpen
@@ -318,16 +323,20 @@ func (s *Server) StartBackground() {
 						if shouldPollNow {
 							bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
 							if liveAcct, lerr := ad.GetAccount(bctx); lerr == nil {
+								liveAcct = s.Brokers.EnrichLiveAccountMetrics(activeBroker, liveAcct)
 								activeAcct = liveAcct
 								pushedRealDirect = true
+								var cachePos []types.Position
 								if livePos, perr := ad.GetPositions(bctx); perr == nil {
 									activePos = livePos
+									cachePos = livePos
 									hasActivePos = true
 									lastRealSyms = lastRealSyms[:0]
 									for _, p := range activePos {
 										lastRealSyms = append(lastRealSyms, p.Symbol)
 									}
 								}
+								s.Brokers.CacheLivePortfolio(activeBroker, &liveAcct, cachePos)
 							} else if mktOpen {
 								s.triggerReconnectOnce(activeBroker)
 							}
@@ -655,7 +664,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 	s.scanMu.RLock()
 	envScan := s.scanCache
 	s.scanMu.RUnlock()
-	livePortfolios := make(map[string]any, len(snap.LiveSyncAccounts))
+	livePortfolios := make(map[string]any, len(snap.LiveSyncAccounts)+len(snap.LastDirectAccounts))
 	for bid, acct := range snap.LiveSyncAccounts {
 		pmap := snap.LiveSyncPositions[bid]
 		plist := make([]types.Position, 0, len(pmap))
@@ -666,6 +675,27 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		livePortfolios[bid] = map[string]any{
 			"account":   acct,
 			"positions": plist,
+		}
+	}
+	for bid, acct := range snap.LastDirectAccounts {
+		if bid == "" || bid == "paper" {
+			continue
+		}
+		if _, exists := livePortfolios[bid]; exists {
+			continue
+		}
+		if ad, aerr := s.Brokers.Get(bid); aerr == nil && ad.Profile().Mode == "paper" && !strings.EqualFold(bid, "alpaca") {
+			continue
+		}
+		plist := append([]types.Position(nil), snap.LastDirectPositions[bid]...)
+		if plist == nil {
+			plist = []types.Position{}
+		}
+		sort.Slice(plist, func(i, j int) bool { return plist[i].Symbol < plist[j].Symbol })
+		livePortfolios[bid] = map[string]any{
+			"account":   acct,
+			"positions": plist,
+			"cached":    true,
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -963,12 +993,6 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	acct, err := ad.GetAccount(ctx)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	positions, _ := ad.GetPositions(ctx)
 	snap := s.Store.Snapshot()
 	filteredOrders := make([]types.Order, 0, len(snap.Orders))
 	for _, o := range snap.Orders {
@@ -984,6 +1008,74 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(brokerID, "paper") {
 		eqHist = snap.EquityHistory
 	}
+
+	acct, err := ad.GetAccount(ctx)
+	if err != nil {
+		// If a previously logged-in real direct broker is currently closed/offline (e.g., after an OTA update over the weekend),
+		// serve the persisted real account & holdings (marked to latest quotes) instead of dumping the user onto paper simulation!
+		bidKey := strings.ToLower(strings.TrimSpace(brokerID))
+		if bidKey != "paper" {
+			if cachedAcct, ok := snap.LastDirectAccounts[bidKey]; ok && (cachedAcct.Equity > 0 || cachedAcct.Cash > 0) {
+				cachedPos := append([]types.Position(nil), snap.LastDirectPositions[bidKey]...)
+				if len(cachedPos) > 0 {
+					syms := make([]string, 0, len(cachedPos))
+					for _, p := range cachedPos {
+						syms = append(syms, p.Symbol)
+					}
+					quotes := s.Router.GetBatchQuotes(ctx, syms)
+					pxMap := make(map[string]float64, len(quotes))
+					for _, q := range quotes {
+						if q.Price > 0 && q.Source != "offline_sim" {
+							pxMap[strings.ToLower(q.Symbol)] = q.Price
+						}
+					}
+					if len(pxMap) > 0 {
+						mv := 0.0
+						unreal := 0.0
+						for i := range cachedPos {
+							if px, hasPx := pxMap[strings.ToLower(cachedPos[i].Symbol)]; hasPx {
+								cachedPos[i].CurrentPrice = px
+								cachedPos[i].MarketValue = cachedPos[i].Quantity * px
+								if cachedPos[i].AvgCost > 0 {
+									cachedPos[i].UnrealizedPnL = (px - cachedPos[i].AvgCost) * cachedPos[i].Quantity
+									cachedPos[i].UnrealizedPct = (px - cachedPos[i].AvgCost) / cachedPos[i].AvgCost * 100.0
+								}
+							}
+							mv += cachedPos[i].MarketValue
+							unreal += cachedPos[i].UnrealizedPnL
+						}
+						if cachedAcct.Cash > 0 && mv > 0 {
+							cachedAcct.MarketValue = mv
+							cachedAcct.UnrealizedPnL = unreal
+							cachedAcct.Equity = cachedAcct.Cash + mv
+						}
+					}
+				} else {
+					cachedPos = []types.Position{}
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":            true,
+					"cached":        true,
+					"offlineReason": err.Error(),
+					"account":       cachedAcct,
+					"positions":     cachedPos,
+					"orders":        filteredOrders,
+					"equityHistory": eqHist,
+				})
+				return
+			}
+		}
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	positions, _ := ad.GetPositions(ctx)
+	if !strings.EqualFold(brokerID, "paper") {
+		acct = s.Brokers.EnrichLiveAccountMetrics(brokerID, acct)
+		if ad.Profile().Mode != "live_sync" {
+			s.Brokers.CacheLivePortfolio(brokerID, &acct, positions)
+		}
+		s.Brokers.PersistAdapterState(brokerID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"account":       acct,
@@ -991,6 +1083,24 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 		"orders":        filteredOrders,
 		"equityHistory": eqHist,
 	})
+}
+
+func (s *Server) activateConnectedRealBroker(brokerID string, acct *types.AccountSnapshot, positions []types.Position) {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" || bid == "paper" {
+		return
+	}
+	s.Daemon.PausePaperBots()
+	var updatedPrefs store.UserPreferences
+	_ = s.Store.Update(func(st *store.PersistedState) {
+		st.Preferences.DefaultBroker = bid
+		updatedPrefs = st.Preferences
+	})
+	if ad, err := s.Brokers.Get(bid); err == nil && ad.Profile().Mode != "live_sync" {
+		s.Brokers.CacheLivePortfolio(bid, acct, positions)
+	}
+	s.Brokers.PersistAdapterState(bid)
+	s.Broadcast("preferences", updatedPrefs)
 }
 
 func (s *Server) handleSyncLiveHoldings(w http.ResponseWriter, r *http.Request) {
@@ -1010,6 +1120,7 @@ func (s *Server) handleSyncLiveHoldings(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.activateConnectedRealBroker(acct.BrokerID, &acct, positions)
 	s.Broadcast("account", acct)
 	s.Broadcast("positions", positions)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1114,6 +1225,11 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 		}
 		allOrders := s.Store.Snapshot().Orders
 		if !req.DryRun {
+			if targetBid != "paper" && hasAcct {
+				if targetAd, gerr := s.Brokers.Get(targetBid); gerr == nil && targetAd.Profile().Mode != "live_sync" {
+					s.Brokers.CacheLivePortfolio(targetBid, &acct, positions)
+				}
+			}
 			if hasAcct {
 				s.Broadcast("account", acct)
 			}
@@ -1360,6 +1476,9 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 	freshPos, perr := ad.GetPositions(ctx)
 	freshOrders := s.Store.Snapshot().Orders
 	freshBots := s.Daemon.ListBots()
+	if bid != "paper" && aerr == nil && ad.Profile().Mode != "live_sync" {
+		s.Brokers.CacheLivePortfolio(bid, &freshAcct, freshPos)
+	}
 	if aerr == nil {
 		s.Broadcast("account", freshAcct)
 	}
@@ -1463,6 +1582,9 @@ func (s *Server) handleBrokerTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, payload)
 		return
 	}
+	if !strings.EqualFold(req.ID, "paper") {
+		s.Brokers.PersistAdapterState(req.ID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"latencyMs": lat,
@@ -1524,12 +1646,16 @@ func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Requ
 		})
 	}
 	if resp.Connected {
-		s.Broadcast("brokers", resp.Brokers)
-		if ad, aerr := s.Brokers.Get(resp.Broker.ID); aerr == nil {
+		if ad, aerr := s.Brokers.Get(resp.Broker.ID); aerr == nil && resp.Positions == nil {
 			if pos, perr := ad.GetPositions(ctx); perr == nil {
 				resp.Positions = pos
-				s.Broadcast("positions", pos)
 			}
+		}
+		s.activateConnectedRealBroker(resp.Broker.ID, resp.Account, resp.Positions)
+		resp.Brokers = s.Brokers.ListProfiles()
+		s.Broadcast("brokers", resp.Brokers)
+		if resp.Positions != nil {
+			s.Broadcast("positions", resp.Positions)
 		}
 		if resp.Account != nil {
 			s.Broadcast("account", *resp.Account)
@@ -1571,12 +1697,16 @@ func (s *Server) handleBrokerSmartConnect(w http.ResponseWriter, r *http.Request
 				"privilege":      syspriv.CurrentStatus(),
 			})
 		}
-		if ws.Phase == "connected" && wantAuto && ws.BrokerID != "" && ws.BrokerID != "paper" {
-			bots, autoMsg := s.AutoStartFullAutopilotForBroker(ws.BrokerID, ws.BrokerLabel, ws.Account, ws.Positions)
-			if len(bots) > 0 {
-				ws.AutopilotStarted = true
-				ws.AutopilotBots = bots
-				ws.AutopilotMessage = autoMsg
+		if ws.Phase == "connected" && ws.BrokerID != "" && ws.BrokerID != "paper" {
+			s.activateConnectedRealBroker(ws.BrokerID, ws.Account, ws.Positions)
+			brokers = s.Brokers.ListProfiles()
+			if wantAuto {
+				bots, autoMsg := s.AutoStartFullAutopilotForBroker(ws.BrokerID, ws.BrokerLabel, ws.Account, ws.Positions)
+				if len(bots) > 0 {
+					ws.AutopilotStarted = true
+					ws.AutopilotBots = bots
+					ws.AutopilotMessage = autoMsg
+				}
 			}
 		}
 		s.Broadcast("loginWatch", ws)
@@ -1604,6 +1734,8 @@ func (s *Server) handleBrokerSmartConnect(w http.ResponseWriter, r *http.Request
 		})
 	}
 	if resp.Connected {
+		s.activateConnectedRealBroker(resp.Broker.ID, resp.Account, resp.Positions)
+		resp.Brokers = s.Brokers.ListProfiles()
 		s.Broadcast("brokers", resp.Brokers)
 		if resp.Account != nil {
 			s.Broadcast("account", *resp.Account)
@@ -1661,12 +1793,16 @@ func (s *Server) handleBrokerLoginLaunch(w http.ResponseWriter, r *http.Request)
 				"privilege":      syspriv.CurrentStatus(),
 			})
 		}
-		if ws.Phase == "connected" && wantAuto && ws.BrokerID != "" && ws.BrokerID != "paper" {
-			bots, autoMsg := s.AutoStartFullAutopilotForBroker(ws.BrokerID, ws.BrokerLabel, ws.Account, ws.Positions)
-			if len(bots) > 0 {
-				ws.AutopilotStarted = true
-				ws.AutopilotBots = bots
-				ws.AutopilotMessage = autoMsg
+		if ws.Phase == "connected" && ws.BrokerID != "" && ws.BrokerID != "paper" {
+			s.activateConnectedRealBroker(ws.BrokerID, ws.Account, ws.Positions)
+			brokers = s.Brokers.ListProfiles()
+			if wantAuto {
+				bots, autoMsg := s.AutoStartFullAutopilotForBroker(ws.BrokerID, ws.BrokerLabel, ws.Account, ws.Positions)
+				if len(bots) > 0 {
+					ws.AutopilotStarted = true
+					ws.AutopilotBots = bots
+					ws.AutopilotMessage = autoMsg
+				}
 			}
 		}
 		s.Broadcast("loginWatch", ws)

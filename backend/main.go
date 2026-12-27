@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -112,17 +113,26 @@ func main() {
 
 	var httpSrv *http.Server
 	var srv *server.Server
+	var releaseLock func()
+	var exitOnce sync.Once
 
 	onExit := func() {
-		closePlatformNativeWindow()
-		if srv != nil {
-			srv.StopBackground()
-		}
-		if httpSrv != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = httpSrv.Shutdown(ctx)
-			cancel()
-		}
+		exitOnce.Do(func() {
+			closePlatformNativeWindow()
+			if srv != nil {
+				srv.StopBackground()
+				// Snapshot final quiescent state.json, vault.enc & .vault.salt AFTER all in-flight bot/smart-order trades finish!
+				_ = srv.Store.CreatePreUpdateBackup()
+			}
+			if httpSrv != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = httpSrv.Shutdown(ctx)
+				cancel()
+			}
+			if releaseLock != nil {
+				releaseLock()
+			}
+		})
 	}
 
 	srv, err = server.New(dataDir, webSub, loadEmbeddedBridges(), onExit)
@@ -131,7 +141,12 @@ func main() {
 		showFatalPlatformError("QuantPulse 启动失败", msg)
 		log.Fatalf("QuantPulse core init failed: %v", err)
 	}
-	// Preserve exact runtime flags so UAC elevation & OTA relaunch keep port/dataDir/serve-only intact
+	// Preserve exact runtime flags (ALWAYS including resolved --data-dir!) so UAC elevation & elevated Program Files OTA relaunches
+	// never drift to a different Windows Administrator profile directory!
+	absDataDir := filepath.Clean(dataDir)
+	if abs, aerr := filepath.Abs(dataDir); aerr == nil && abs != "" {
+		absDataDir = abs
+	}
 	relaunchArgs := make([]string, 0, 6)
 	if *portFlag > 0 {
 		relaunchArgs = append(relaunchArgs, fmt.Sprintf("--port=%d", *portFlag))
@@ -139,8 +154,8 @@ func main() {
 	if *serveOnly {
 		relaunchArgs = append(relaunchArgs, "--serve-only")
 	}
-	if *dataDirFlag != "" {
-		relaunchArgs = append(relaunchArgs, "--data-dir", *dataDirFlag)
+	if absDataDir != "" {
+		relaunchArgs = append(relaunchArgs, "--data-dir", absDataDir)
 	}
 	srv.SetRelaunchArgs(relaunchArgs)
 	if srv.Updater != nil {
@@ -189,7 +204,8 @@ func main() {
 	}
 
 	// Acquire dataDir instance lock file to prevent concurrent processes against the same state.json & trading bots
-	releaseLock, lockOK := acquireInstanceLock(dataDir, *elevatedHandoff)
+	var lockOK bool
+	releaseLock, lockOK = acquireInstanceLock(dataDir, *elevatedHandoff)
 	if !lockOK {
 		if !*serveOnly {
 			_ = tryFocusExistingWindow()
@@ -197,7 +213,7 @@ func main() {
 		log.Printf("Another QuantPulse instance holds the dataDir lock (%s); exiting cleanly to prevent duplicate orders", dataDir)
 		return
 	}
-	defer releaseLock()
+	defer onExit()
 
 	// Listen strictly on 127.0.0.1 so local credentials and trading APIs are NEVER exposed to the LAN/WAN.
 	ln, err := listenLoopback(*portFlag, *elevatedHandoff)
@@ -231,7 +247,6 @@ func main() {
 	go func() {
 		<-sigCh
 		onExit()
-		releaseLock()
 		os.Exit(0)
 	}()
 

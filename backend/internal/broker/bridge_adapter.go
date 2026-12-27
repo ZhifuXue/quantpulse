@@ -51,9 +51,13 @@ func NewLocalBridgeAdapter(id string, st *store.Store, v *vault.Vault, router *m
 			prof.Meta[k] = val
 		}
 	}
-	if saved.StatusMessage != "" && saved.Mode == "live_sync" {
-		prof.StatusMessage = saved.StatusMessage
-		prof.Connected = true
+	if saved.Mode != "" && saved.Mode != "paper" {
+		if saved.StatusMessage != "" {
+			prof.StatusMessage = saved.StatusMessage
+		}
+		if saved.Connected || saved.Mode == "live_sync" {
+			prof.Connected = true
+		}
 	}
 	prof.Enabled = saved.Enabled || id == "tencent" || id == "ths"
 

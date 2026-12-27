@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,18 +34,20 @@ type PersistedState struct {
 	BrokerPeakEquity  map[string]float64                     `json:"brokerPeakEquity,omitempty"`
 	BrokerDayStart    map[string]float64                     `json:"brokerDayStart,omitempty"`
 	BrokerDayKey      string                                 `json:"brokerDayKey,omitempty"`
-	LiveSyncAccounts  map[string]types.AccountSnapshot       `json:"liveSyncAccounts,omitempty"`
-	LiveSyncPositions map[string]map[string]types.Position   `json:"liveSyncPositions,omitempty"`
-	PaperAccount      types.AccountSnapshot                  `json:"paperAccount"`
-	PaperPositions    map[string]types.Position              `json:"paperPositions"`
-	Orders            []types.Order                          `json:"orders"`
-	EquityHistory     []types.EquityPoint                    `json:"equityHistory"`
-	CustomScripts     []types.CustomScript                   `json:"customScripts"`
-	Bots              []types.BotInstance                    `json:"bots"`
-	SmartOrders       []types.SmartOrder                     `json:"smartOrders,omitempty"`
-	WebhookToken      string                                 `json:"webhookToken,omitempty"`
-	AuditEvents       []types.AuditEvent                     `json:"auditEvents"`
-	Preferences       UserPreferences                        `json:"preferences"`
+	LiveSyncAccounts    map[string]types.AccountSnapshot       `json:"liveSyncAccounts,omitempty"`
+	LiveSyncPositions   map[string]map[string]types.Position   `json:"liveSyncPositions,omitempty"`
+	LastDirectAccounts  map[string]types.AccountSnapshot       `json:"lastDirectAccounts,omitempty"`
+	LastDirectPositions map[string][]types.Position            `json:"lastDirectPositions,omitempty"`
+	PaperAccount        types.AccountSnapshot                  `json:"paperAccount"`
+	PaperPositions      map[string]types.Position              `json:"paperPositions"`
+	Orders              []types.Order                          `json:"orders"`
+	EquityHistory       []types.EquityPoint                    `json:"equityHistory"`
+	CustomScripts       []types.CustomScript                   `json:"customScripts"`
+	Bots                []types.BotInstance                    `json:"bots"`
+	SmartOrders         []types.SmartOrder                     `json:"smartOrders,omitempty"`
+	WebhookToken        string                                 `json:"webhookToken,omitempty"`
+	AuditEvents         []types.AuditEvent                     `json:"auditEvents"`
+	Preferences         UserPreferences                        `json:"preferences"`
 }
 
 type WatchlistItem struct {
@@ -147,9 +151,11 @@ func defaultState() PersistedState {
 			TimeoutSeconds: 18,
 			MinConfidence:  0.65,
 		},
-		BrokerProfiles:    make(map[string]types.BrokerProfile),
-		LiveSyncAccounts:  make(map[string]types.AccountSnapshot),
-		LiveSyncPositions: make(map[string]map[string]types.Position),
+		BrokerProfiles:      make(map[string]types.BrokerProfile),
+		LiveSyncAccounts:    make(map[string]types.AccountSnapshot),
+		LiveSyncPositions:   make(map[string]map[string]types.Position),
+		LastDirectAccounts:  make(map[string]types.AccountSnapshot),
+		LastDirectPositions: make(map[string][]types.Position),
 		PaperAccount: types.AccountSnapshot{
 			BrokerID:      "paper",
 			BrokerName:    "全市场高仿真托管模拟盘 (A股T+1 / 美股 / 外汇 / 币圈)",
@@ -200,6 +206,62 @@ func (s *Store) RotateWebhookToken() string {
 		st.WebhookToken = tok
 	})
 	return tok
+}
+
+// CacheDirectPortfolio updates the last verified real-broker account & positions snapshot in memory immediately
+// and flushes to disk whenever holdings/equity change or at least 20s elapsed, so OTA restarts during closed
+// market hours ALWAYS restore the user's real logged-in portfolio instead of falling back to paper simulation.
+func (s *Store) CacheDirectPortfolio(brokerID string, acct *types.AccountSnapshot, positions []types.Position) {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" || bid == "paper" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.LastDirectAccounts == nil {
+		s.state.LastDirectAccounts = make(map[string]types.AccountSnapshot)
+	}
+	if s.state.LastDirectPositions == nil {
+		s.state.LastDirectPositions = make(map[string][]types.Position)
+	}
+	shouldFlush := false
+	now := time.Now().UTC().Unix()
+	if acct != nil && (acct.Equity > 0 || acct.Cash > 0) {
+		cp := *acct
+		cp.BrokerID = bid
+		if cp.UpdatedAt <= 0 {
+			cp.UpdatedAt = now
+		}
+		prev, existed := s.state.LastDirectAccounts[bid]
+		if !existed || math.Abs(prev.Equity-cp.Equity) > 0.01 || math.Abs(prev.Cash-cp.Cash) > 0.01 || now-prev.UpdatedAt >= 20 {
+			shouldFlush = true
+		}
+		s.state.LastDirectAccounts[bid] = cp
+	}
+	if positions != nil {
+		cpPos := make([]types.Position, len(positions))
+		for i := range positions {
+			cpPos[i] = positions[i]
+			if cpPos[i].BrokerID == "" {
+				cpPos[i].BrokerID = bid
+			}
+		}
+		prevPos, existed := s.state.LastDirectPositions[bid]
+		if !existed || len(prevPos) != len(cpPos) {
+			shouldFlush = true
+		} else {
+			for i := range cpPos {
+				if prevPos[i].Symbol != cpPos[i].Symbol || math.Abs(prevPos[i].Quantity-cpPos[i].Quantity) > 1e-8 {
+					shouldFlush = true
+					break
+				}
+			}
+		}
+		s.state.LastDirectPositions[bid] = cpPos
+	}
+	if shouldFlush {
+		_ = s.saveLocked()
+	}
 }
 
 func (s *Store) Snapshot() PersistedState {
@@ -306,6 +368,12 @@ func (s *Store) loadFromPath(path string) error {
 	if st.LiveSyncPositions == nil {
 		st.LiveSyncPositions = make(map[string]map[string]types.Position)
 	}
+	if st.LastDirectAccounts == nil {
+		st.LastDirectAccounts = make(map[string]types.AccountSnapshot)
+	}
+	if st.LastDirectPositions == nil {
+		st.LastDirectPositions = make(map[string][]types.Position)
+	}
 	if st.SmartOrders == nil {
 		st.SmartOrders = []types.SmartOrder{}
 	}
@@ -320,6 +388,26 @@ func (s *Store) loadFromPath(path string) error {
 	}
 	if st.Preferences.RiskProfile == "" {
 		st.Preferences.RiskProfile = "balanced"
+	}
+	// Heal any missing/zero RiskConfig fields when migrating from early versions
+	defRisk := defaultState().RiskConfig
+	if st.RiskConfig.MaxSingleOrderPct <= 0 {
+		st.RiskConfig.MaxSingleOrderPct = defRisk.MaxSingleOrderPct
+	}
+	if st.RiskConfig.MaxSymbolExposurePct <= 0 {
+		st.RiskConfig.MaxSymbolExposurePct = defRisk.MaxSymbolExposurePct
+	}
+	if st.RiskConfig.MaxDailyLossPct <= 0 {
+		st.RiskConfig.MaxDailyLossPct = defRisk.MaxDailyLossPct
+	}
+	if st.RiskConfig.MaxDrawdownPct <= 0 {
+		st.RiskConfig.MaxDrawdownPct = defRisk.MaxDrawdownPct
+	}
+	if st.RiskConfig.MaxPriceDeviationPct <= 0 {
+		st.RiskConfig.MaxPriceDeviationPct = defRisk.MaxPriceDeviationPct
+	}
+	if st.RiskConfig.MaxOrdersPerMinute <= 0 {
+		st.RiskConfig.MaxOrdersPerMinute = defRisk.MaxOrdersPerMinute
 	}
 	s.state = st
 	return nil

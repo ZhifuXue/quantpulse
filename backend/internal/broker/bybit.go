@@ -104,6 +104,17 @@ func (b *BybitAdapter) UpdateProfile(prof types.BrokerProfile) {
 	if prof.Mode != "" {
 		b.profile.Mode = prof.Mode
 	}
+	if prof.AccountID != "" {
+		b.profile.AccountID = prof.AccountID
+	}
+	if len(prof.Meta) > 0 {
+		if b.profile.Meta == nil {
+			b.profile.Meta = make(map[string]string, len(prof.Meta))
+		}
+		for k, v := range prof.Meta {
+			b.profile.Meta[k] = v
+		}
+	}
 	if prof.Endpoint != "" {
 		b.profile.Endpoint = strings.TrimRight(prof.Endpoint, "/")
 	} else {

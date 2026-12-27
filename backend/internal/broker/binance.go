@@ -120,6 +120,17 @@ func (b *BinanceAdapter) UpdateProfile(prof types.BrokerProfile) {
 	if prof.Mode != "" {
 		b.profile.Mode = prof.Mode
 	}
+	if prof.AccountID != "" {
+		b.profile.AccountID = prof.AccountID
+	}
+	if len(prof.Meta) > 0 {
+		if b.profile.Meta == nil {
+			b.profile.Meta = make(map[string]string, len(prof.Meta))
+		}
+		for k, v := range prof.Meta {
+			b.profile.Meta[k] = v
+		}
+	}
 	if prof.Endpoint != "" {
 		b.profile.Endpoint = strings.TrimRight(prof.Endpoint, "/")
 	} else {
@@ -143,6 +154,13 @@ func (b *BinanceAdapter) Profile() types.BrokerProfile {
 	p.HasAPIKey = b.vault.Has("broker.binance.apiKey")
 	p.APIKeyMasked = b.vault.Masked("broker.binance.apiKey")
 	p.HasSecret = b.vault.Has("broker.binance.apiSecret")
+	if len(b.profile.Meta) > 0 {
+		cp := make(map[string]string, len(b.profile.Meta))
+		for k, v := range b.profile.Meta {
+			cp[k] = v
+		}
+		p.Meta = cp
+	}
 	return p
 }
 

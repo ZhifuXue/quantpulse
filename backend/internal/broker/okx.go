@@ -96,6 +96,17 @@ func (o *OKXAdapter) UpdateProfile(prof types.BrokerProfile) {
 	if prof.Mode != "" {
 		o.profile.Mode = prof.Mode
 	}
+	if prof.AccountID != "" {
+		o.profile.AccountID = prof.AccountID
+	}
+	if len(prof.Meta) > 0 {
+		if o.profile.Meta == nil {
+			o.profile.Meta = make(map[string]string, len(prof.Meta))
+		}
+		for k, v := range prof.Meta {
+			o.profile.Meta[k] = v
+		}
+	}
 	if prof.Endpoint != "" {
 		o.profile.Endpoint = strings.TrimRight(prof.Endpoint, "/")
 		o.baseURL = o.profile.Endpoint
@@ -114,6 +125,13 @@ func (o *OKXAdapter) Profile() types.BrokerProfile {
 	p.APIKeyMasked = o.vault.Masked("broker.okx.apiKey")
 	p.HasSecret = o.vault.Has("broker.okx.apiSecret")
 	p.HasPassphrase = o.vault.Has("broker.okx.passphrase")
+	if len(o.profile.Meta) > 0 {
+		cp := make(map[string]string, len(o.profile.Meta))
+		for k, v := range o.profile.Meta {
+			cp[k] = v
+		}
+		p.Meta = cp
+	}
 	return p
 }
 

@@ -311,12 +311,15 @@ type BotInstance struct {
 	LastAIDecision *AIDecision `json:"lastAiDecision,omitempty"`
 	LastPrice         float64     `json:"lastPrice"`
 	TrailingStopPrice float64     `json:"trailingStopPrice,omitempty"`
+	StoppedDay        string      `json:"stoppedDay,omitempty"`
+	LastOrderAt       int64       `json:"lastOrderAt,omitempty"`
+	LastOrderSide     Side        `json:"lastOrderSide,omitempty"`
 	CyclesRun         int64       `json:"cyclesRun"`
-	TradesExecuted int64       `json:"tradesExecuted"`
-	RealizedPnL    float64     `json:"realizedPnl"`
-	LastRunAt      int64       `json:"lastRunAt"`
-	CreatedAt      int64       `json:"createdAt"`
-	LastError      string      `json:"lastError,omitempty"`
+	TradesExecuted    int64       `json:"tradesExecuted"`
+	RealizedPnL       float64     `json:"realizedPnl"`
+	LastRunAt         int64       `json:"lastRunAt"`
+	CreatedAt         int64       `json:"createdAt"`
+	LastError         string      `json:"lastError,omitempty"`
 }
 
 // AuditEvent records every security, risk, order, AI, and system event.

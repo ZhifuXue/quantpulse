@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"quantpulse/internal/ai"
@@ -35,9 +36,15 @@ type Daemon struct {
 	stoppedDay      map[string]string     // botID -> YYYY-MM-DD (CST) when stopped out, prevents same-day revenge-trading
 	lastOrderAt     map[string]int64      // botID -> unix sec of last submitted live order (prevents duplicate order while broker fills!)
 	lastOrderSide   map[string]types.Side // botID -> side of last submitted live order
-	stopCh          chan struct{}
-	stopOnce        sync.Once
-	onEvent         func(topic string, payload any)
+
+	opMu      sync.Mutex
+	opCond    *sync.Cond
+	activeOps int
+	stopping  atomic.Bool
+
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	onEvent  func(topic string, payload any)
 }
 
 func NewDaemon(
@@ -64,16 +71,72 @@ func NewDaemon(
 		stopCh:          make(chan struct{}),
 		onEvent:         onEvent,
 	}
+	d.opCond = sync.NewCond(&d.opMu)
+
 	snap := st.Snapshot()
 	for i := range snap.Bots {
 		b := snap.Bots[i]
+		if b.Market == "" && b.Symbol != "" {
+			b.Market = market.ClassifySymbol(b.Symbol)
+		}
+		if b.PollIntervalSec <= 0 {
+			b.PollIntervalSec = strategy.ProfileForMarket(b.Market).RecommendedPollSec
+		}
+		if b.StoppedDay != "" {
+			d.stoppedDay[b.ID] = b.StoppedDay
+		}
+		if b.LastOrderAt > 0 {
+			d.lastOrderAt[b.ID] = b.LastOrderAt
+			d.lastOrderSide[b.ID] = b.LastOrderSide
+		}
 		d.bots[b.ID] = &b
+	}
+	// Cross-check recent live orders in state.json so even an abrupt OS power loss right after an order
+	// restores the exact duplicate-order cooldown on reboot!
+	for _, o := range snap.Orders {
+		if o.BotID == "" || strings.EqualFold(o.BrokerID, "paper") {
+			continue
+		}
+		if o.Status == types.OrderRejected || o.Status == types.OrderCanceled {
+			continue
+		}
+		if o.CreatedAt > d.lastOrderAt[o.BotID] {
+			d.lastOrderAt[o.BotID] = o.CreatedAt
+			d.lastOrderSide[o.BotID] = o.Side
+			if b, ok := d.bots[o.BotID]; ok {
+				b.LastOrderAt = o.CreatedAt
+				b.LastOrderSide = o.Side
+			}
+		}
 	}
 	return d
 }
 
+func (d *Daemon) tryBeginOp() bool {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	if d.stopping.Load() {
+		return false
+	}
+	d.activeOps++
+	return true
+}
+
+func (d *Daemon) endOp() {
+	d.opMu.Lock()
+	d.activeOps--
+	if d.activeOps <= 0 && d.opCond != nil {
+		d.opCond.Broadcast()
+	}
+	d.opMu.Unlock()
+}
+
 func (d *Daemon) Start() {
+	if !d.tryBeginOp() {
+		return
+	}
 	go func() {
+		defer d.endOp()
 		// Immediate startup wake-up after 1.5s so persisted running trading tasks resume cleanly right after restart/update
 		select {
 		case <-time.After(1500 * time.Millisecond):
@@ -109,9 +172,28 @@ func (d *Daemon) Start() {
 	}()
 }
 
+// Stop halts new bot passes and waits up to 5s for any in-flight broker order execution to finish
+// committing its fill, TrailingStopPrice, and order log to state.json before OTA restart/shutdown!
 func (d *Daemon) Stop() {
 	d.stopOnce.Do(func() {
+		d.opMu.Lock()
+		d.stopping.Store(true)
+		d.opMu.Unlock()
 		close(d.stopCh)
+
+		done := make(chan struct{})
+		go func() {
+			d.opMu.Lock()
+			for d.activeOps > 0 {
+				d.opCond.Wait()
+			}
+			d.opMu.Unlock()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
 	})
 }
 
@@ -569,14 +651,19 @@ func (d *Daemon) recordLiveOrder(botID, brokerID string, side types.Side) {
 	if strings.EqualFold(brokerID, "paper") {
 		return
 	}
+	now := time.Now().UTC().Unix()
 	d.mu.Lock()
-	d.lastOrderAt[botID] = time.Now().UTC().Unix()
+	d.lastOrderAt[botID] = now
 	d.lastOrderSide[botID] = side
+	if cur, ok := d.bots[botID]; ok {
+		cur.LastOrderAt = now
+		cur.LastOrderSide = side
+	}
 	d.mu.Unlock()
 }
 
 func (d *Daemon) canExecuteBotOrder(botID string) bool {
-	if d.guardian.Config().KillSwitchActive {
+	if d.stopping.Load() || d.guardian.Config().KillSwitchActive {
 		return false
 	}
 	d.mu.RLock()
@@ -588,6 +675,17 @@ func (d *Daemon) canExecuteBotOrder(botID string) bool {
 
 // RunBotOnce executes one deterministic quant (+ optional AI) decision and guarded execution cycle for a bot.
 func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstance, error) {
+	if !d.tryBeginOp() {
+		d.mu.RLock()
+		var cp types.BotInstance
+		if b, ok := d.bots[botID]; ok {
+			cp = *b
+		}
+		d.mu.RUnlock()
+		return cp, nil
+	}
+	defer d.endOp()
+
 	d.mu.Lock()
 	bPtr, ok := d.bots[botID]
 	if !ok {
@@ -608,8 +706,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		d.mu.Unlock()
 	}()
 
-	if d.guardian.Config().KillSwitchActive {
-		return bot, fmt.Errorf("emergency kill-switch active")
+	if d.stopping.Load() || d.guardian.Config().KillSwitchActive {
+		return bot, fmt.Errorf("emergency kill-switch or shutdown active")
 	}
 
 	// Determine exchange trading session FIRST so closed-market planning NEVER triggers desktop broker reconnects or focus stealing!
@@ -653,8 +751,11 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		d.recordBotErr(botID, "未找到对应交易账户，请检查账户设置")
 		return bot, err
 	}
+	liveAccountFetched := false
 	acct, err := ad.GetAccount(ctx)
-	if err != nil && !isPaper {
+	if err == nil {
+		liveAccountFetched = true
+	} else if !isPaper {
 		if elevErr, isElev := broker.AsElevationRequired(err); isElev {
 			d.recordBotErr(botID, elevErr.Reason)
 			if d.onEvent != nil {
@@ -673,6 +774,9 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				d.onEvent("brokers", d.brokers.ListProfiles())
 			}
 			acct, err = ad.GetAccount(ctx)
+			if err == nil {
+				liveAccountFetched = true
+			}
 		}
 	}
 	if err != nil {
@@ -689,8 +793,12 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			return bot, err
 		}
 		if isClosedLive {
-			// When market is closed and desktop client isn't open yet, still build the next-open plan silently using bot.AllocatedCash
-			acct = types.AccountSnapshot{BrokerID: bot.BrokerID, Equity: bot.AllocatedCash, BuyingPower: bot.AllocatedCash}
+			// When market is closed and desktop client isn't open yet, use persisted real account equity when available
+			if cachedAcct, hasCached := d.store.Snapshot().LastDirectAccounts[strings.ToLower(bot.BrokerID)]; hasCached && cachedAcct.Equity > 0 {
+				acct = cachedAcct
+			} else {
+				acct = types.AccountSnapshot{BrokerID: bot.BrokerID, Equity: bot.AllocatedCash, BuyingPower: bot.AllocatedCash}
+			}
 		} else {
 			d.recordBotErr(botID, "券商接口暂时离线，软件正在后台自动重连（请保持券商客户端处于登录状态）")
 			return bot, err
@@ -700,7 +808,15 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	var availQty float64
 	var avgCost float64
 	botCanon := market.CanonicalSymbol(bot.Symbol, bot.Market)
-	if positions, perr := ad.GetPositions(ctx); perr == nil {
+	positions, perr := ad.GetPositions(ctx)
+	if perr != nil && isClosedLive && !isPaper {
+		positions = d.store.Snapshot().LastDirectPositions[strings.ToLower(bot.BrokerID)]
+		perr = nil
+	}
+	if perr == nil {
+		if liveAccountFetched && !isPaper && ad.Profile().Mode != "live_sync" {
+			d.brokers.CacheLivePortfolio(bot.BrokerID, &acct, positions)
+		}
 		for _, p := range positions {
 			if market.CanonicalSymbol(p.Symbol, p.Market) == botCanon {
 				curQty = p.Quantity
@@ -762,13 +878,15 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				if oerr == nil {
 					d.recordLiveOrder(botID, bot.BrokerID, types.SideSell)
 					now := time.Now().UTC()
+					dayKey := market.CurrentTradingDayKey(now)
 					d.mu.Lock()
-					d.stoppedDay[botID] = market.CurrentTradingDayKey(now)
+					d.stoppedDay[botID] = dayKey
 					if cur, exists := d.bots[botID]; exists {
 						cur.CyclesRun++
 						cur.TradesExecuted++
 						cur.LastRunAt = now.Unix()
 						cur.LastPrice = lastPrice
+						cur.StoppedDay = dayKey
 						// Only clear trailing stop once confirmed filled (keep protecting if live broker only accepted OrderSubmitted!)
 						if ord.Status == types.OrderFilled || ord.FilledQty >= sellQty-1e-6 {
 							cur.TrailingStopPrice = 0
@@ -782,12 +900,17 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					}
 					d.mu.Unlock()
 					d.persistBots()
+					freshAcct, aerr := ad.GetAccount(ctx)
+					freshPos, fperr := ad.GetPositions(ctx)
+					if !isPaper && aerr == nil && ad.Profile().Mode != "live_sync" {
+						d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
+					}
 					if d.onEvent != nil {
 						d.onEvent("bots", d.ListBots())
-						if freshAcct, aerr := ad.GetAccount(ctx); aerr == nil {
+						if aerr == nil {
 							d.onEvent("account", freshAcct)
 						}
-						if freshPos, perr := ad.GetPositions(ctx); perr == nil {
+						if fperr == nil {
 							d.onEvent("positions", freshPos)
 						}
 						d.onEvent("orders", d.store.Snapshot().Orders)
@@ -815,13 +938,15 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			if oerr == nil {
 				d.recordLiveOrder(botID, bot.BrokerID, types.SideBuy)
 				now := time.Now().UTC()
+				dayKey := market.CurrentTradingDayKey(now)
 				d.mu.Lock()
-				d.stoppedDay[botID] = market.CurrentTradingDayKey(now)
+				d.stoppedDay[botID] = dayKey
 				if cur, exists := d.bots[botID]; exists {
 					cur.CyclesRun++
 					cur.TradesExecuted++
 					cur.LastRunAt = now.Unix()
 					cur.LastPrice = lastPrice
+					cur.StoppedDay = dayKey
 					if ord.Status == types.OrderFilled || ord.FilledQty >= -curQty-1e-6 {
 						cur.TrailingStopPrice = 0
 					} else {
@@ -834,12 +959,17 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				}
 				d.mu.Unlock()
 				d.persistBots()
+				freshAcct, aerr := ad.GetAccount(ctx)
+				freshPos, fperr := ad.GetPositions(ctx)
+				if !isPaper && aerr == nil && ad.Profile().Mode != "live_sync" {
+					d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
+				}
 				if d.onEvent != nil {
 					d.onEvent("bots", d.ListBots())
-					if freshAcct, aerr := ad.GetAccount(ctx); aerr == nil {
+					if aerr == nil {
 						d.onEvent("account", freshAcct)
 					}
-					if freshPos, perr := ad.GetPositions(ctx); perr == nil {
+					if fperr == nil {
 						d.onEvent("positions", freshPos)
 					}
 					d.onEvent("orders", d.store.Snapshot().Orders)
@@ -1308,17 +1438,24 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	d.mu.Unlock()
 	d.persistBots()
 
-	if d.onEvent != nil {
-		d.onEvent("bots", d.ListBots())
-		if executed {
-			if freshAcct, aerr := ad.GetAccount(ctx); aerr == nil {
+	if executed {
+		freshAcct, aerr := ad.GetAccount(ctx)
+		freshPos, fperr := ad.GetPositions(ctx)
+		if !isPaper && aerr == nil && ad.Profile().Mode != "live_sync" {
+			d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
+		}
+		if d.onEvent != nil {
+			d.onEvent("bots", d.ListBots())
+			if aerr == nil {
 				d.onEvent("account", freshAcct)
 			}
-			if freshPos, perr := ad.GetPositions(ctx); perr == nil {
+			if fperr == nil {
 				d.onEvent("positions", freshPos)
 			}
 			d.onEvent("orders", d.store.Snapshot().Orders)
 		}
+	} else if d.onEvent != nil {
+		d.onEvent("bots", d.ListBots())
 	}
 	return bot, nil
 }

@@ -725,19 +725,44 @@ func (r *Registry) OneClickConnect(ctx context.Context, req OneClickConnectReque
 		return OneClickConnectResponse{}, err
 	}
 
+	var resp OneClickConnectResponse
 	switch id {
 	case "ths", "tencent":
-		return r.oneClickConnectCN(ctx, id, ad, req)
+		resp, err = r.oneClickConnectCN(ctx, id, ad, req)
 	case "mt4", "mt5":
-		return r.oneClickConnectMT(ctx, id, ad, req)
+		resp, err = r.oneClickConnectMT(ctx, id, ad, req)
 	case "binance", "okx", "bybit", "alpaca":
-		return r.oneClickConnectRestAPI(ctx, id, ad, req)
+		resp, err = r.oneClickConnectRestAPI(ctx, id, ad, req)
 	default:
 		prof := ad.Profile()
 		return OneClickConnectResponse{
 			OK: true, Connected: true, ModeUsed: prof.Mode, Message: "内置模拟盘已就绪", Broker: prof, Brokers: r.ListProfiles(),
 		}, nil
 	}
+	if err != nil {
+		return resp, err
+	}
+	if resp.Connected && id != "paper" {
+		if resp.ModeUsed != "live_sync" {
+			pos := resp.Positions
+			if pos == nil {
+				pctx, pcancel := context.WithTimeout(ctx, 4*time.Second)
+				if fetched, perr := ad.GetPositions(pctx); perr == nil {
+					pos = fetched
+					resp.Positions = fetched
+				}
+				pcancel()
+			}
+			if resp.Account != nil {
+				enriched := r.EnrichLiveAccountMetrics(id, *resp.Account)
+				resp.Account = &enriched
+			}
+			r.CacheLivePortfolio(id, resp.Account, pos)
+		}
+		resp.Broker = r.PersistAdapterState(id)
+		resp.Brokers = r.ListProfiles()
+	}
+	return resp, nil
 }
 
 func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter, req OneClickConnectRequest) (OneClickConnectResponse, error) {
@@ -1209,7 +1234,7 @@ func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
 		return false
 	}
 	prof := ad.Profile()
-	if prof.Mode == "paper" || prof.Mode == "live_sync" || prof.Mode == "" {
+	if !IsDirectExternalBroker(prof) {
 		return false
 	}
 
@@ -1259,17 +1284,21 @@ func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
 			return false
 		}
 		if _, _, terr := ad.TestConnectivity(rctx); terr == nil {
+			r.PersistAdapterState(id)
 			return true
 		}
 		// Auto-discover local proxy if overseas connection dropped due to proxy port change
 		if autoPx := AutoDetectLocalProxy(rctx, prof.Endpoint); autoPx != "" && autoPx != prof.ProxyURL {
 			_, _ = r.Configure(id, BrokerUpdatePayload{
-				Enabled:  true,
-				Mode:     prof.Mode,
-				Endpoint: prof.Endpoint,
-				ProxyURL: autoPx,
+				Enabled:   true,
+				Mode:      prof.Mode,
+				Endpoint:  prof.Endpoint,
+				ProxyURL:  autoPx,
+				AccountID: prof.AccountID,
+				Meta:      prof.Meta,
 			})
 			if _, _, terr2 := ad.TestConnectivity(rctx); terr2 == nil {
+				r.PersistAdapterState(id)
 				r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("全自动看门狗已切换代理并重连 %s", strings.ToUpper(id)), autoPx)
 				return true
 			}
