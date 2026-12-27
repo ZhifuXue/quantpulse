@@ -168,13 +168,21 @@ func canonicalFusionSymbol(sym string, mkt types.MarketClass) string {
 func cnLimitUpPct(symbol string) float64 {
 	low := strings.ToLower(strings.TrimSpace(symbol))
 	switch {
-	case strings.HasPrefix(low, "sz300"), strings.HasPrefix(low, "sz301"), strings.HasPrefix(low, "sh688"):
+	case strings.HasPrefix(low, "sz300"), strings.HasPrefix(low, "sz301"),
+		strings.HasPrefix(low, "sh688"), strings.HasPrefix(low, "sh689"),
+		strings.HasPrefix(low, "sh588"), strings.HasPrefix(low, "sz159915"), strings.HasPrefix(low, "sz159949"):
 		return 0.20
 	case strings.HasPrefix(low, "bj"):
 		return 0.30
 	default:
 		return 0.10
 	}
+}
+
+func isCNBroadETF(symbol string) bool {
+	low := strings.ToLower(strings.TrimSpace(symbol))
+	return strings.HasPrefix(low, "sh51") || strings.HasPrefix(low, "sh56") ||
+		strings.HasPrefix(low, "sh58") || strings.HasPrefix(low, "sz15")
 }
 
 func archetypeShortLabel(a SymbolArchetype) string {
@@ -268,6 +276,34 @@ func buildFlagshipFusionSpecs() map[string]SymbolFusionSpec {
 			ERMin: 0.20, EntropyCap: 0.96, WhaleMin: 0.02, SkewMin: 0.98, SpringRSI3: 18.5,
 			MinStopFloor: 0.024, BaseATRStopMult: 3.5, RatchetMidMult: 2.30, RatchetTightMult: 1.25,
 			TargetDownVol: 0.34, EnableTrendReentry: true, AllowShortWaterfall: false, AllowCapitulationBounce: true,
+		}))
+	add(makeSpec("sz159915", "创业板ETF", types.MarketCNStock, ArchetypeCNGrowthT1, "1d",
+		[]string{"convex", "whale", "low_dd_spring"}, SymbolFusionSpec{
+			FastHMA: 20, SlowHMA: 46, MidEMA: 50, MacroEMA: 110,
+			ERMin: 0.21, EntropyCap: 0.96, WhaleMin: 0.02, SkewMin: 1.00, SpringRSI3: 18.0,
+			MinStopFloor: 0.028, BaseATRStopMult: 3.6, RatchetMidMult: 2.30, RatchetTightMult: 1.25,
+			TargetDownVol: 0.38, EnableTrendReentry: true, AllowShortWaterfall: false, AllowCapitulationBounce: true,
+		}))
+	add(makeSpec("sh588000", "科创50ETF", types.MarketCNStock, ArchetypeCNGrowthT1, "1d",
+		[]string{"aggr_alpha", "whale", "squeeze"}, SymbolFusionSpec{
+			FastHMA: 18, SlowHMA: 44, MidEMA: 50, MacroEMA: 110,
+			ERMin: 0.21, EntropyCap: 0.96, WhaleMin: 0.02, SkewMin: 0.98, SpringRSI3: 17.5,
+			MinStopFloor: 0.028, BaseATRStopMult: 3.6, RatchetMidMult: 2.30, RatchetTightMult: 1.25,
+			TargetDownVol: 0.38, EnableTrendReentry: true, AllowShortWaterfall: false, AllowCapitulationBounce: true,
+		}))
+	add(makeSpec("sh510500", "中证500ETF", types.MarketCNStock, ArchetypeCNBluechipT1, "1d",
+		[]string{"convex", "whale", "aggr_alpha"}, SymbolFusionSpec{
+			FastHMA: 20, SlowHMA: 46, MidEMA: 50, MacroEMA: 110,
+			ERMin: 0.20, EntropyCap: 0.96, WhaleMin: 0.02, SkewMin: 1.00, SpringRSI3: 18.5,
+			MinStopFloor: 0.025, BaseATRStopMult: 3.5, RatchetMidMult: 2.30, RatchetTightMult: 1.25,
+			TargetDownVol: 0.35, EnableTrendReentry: true, AllowShortWaterfall: false, AllowCapitulationBounce: true,
+		}))
+	add(makeSpec("sh518880", "黄金ETF", types.MarketCNStock, ArchetypeCNBluechipT1, "1d",
+		[]string{"whale", "convex", "aggr_alpha"}, SymbolFusionSpec{
+			FastHMA: 22, SlowHMA: 52, MidEMA: 50, MacroEMA: 115,
+			ERMin: 0.19, EntropyCap: 0.95, WhaleMin: 0.025, SkewMin: 1.04, SpringRSI3: 18.0,
+			MinStopFloor: 0.018, BaseATRStopMult: 3.2, RatchetMidMult: 2.35, RatchetTightMult: 1.30,
+			TargetDownVol: 0.30, EnableTrendReentry: true, AllowShortWaterfall: false, AllowCapitulationBounce: true,
 		}))
 	add(makeSpec("sz000858", "五粮液", types.MarketCNStock, ArchetypeCNBluechipT1, "1d",
 		[]string{"convex", "aggr_alpha", "low_dd_spring"}, SymbolFusionSpec{
@@ -484,6 +520,16 @@ func ResolveSymbolFusionSpec(symbol, displayName string, mkt types.MarketClass, 
 	low := strings.ToLower(canon)
 	switch mkt {
 	case types.MarketCNStock:
+		isCNETF := strings.HasPrefix(low, "sh51") || strings.HasPrefix(low, "sh56") || strings.HasPrefix(low, "sh58") || strings.HasPrefix(low, "sz15")
+		if isCNETF {
+			return makeSpec(canon, displayName, mkt, ArchetypeCNBluechipT1, "1d",
+				[]string{"aggr_alpha", "whale", "convex"}, SymbolFusionSpec{
+					FastHMA: 20, SlowHMA: 46, MidEMA: 50, MacroEMA: 110,
+					ERMin: 0.20, EntropyCap: 0.96, WhaleMin: 0.02, SkewMin: 1.00, SpringRSI3: 18.0,
+					MinStopFloor: 0.025, BaseATRStopMult: 3.5, RatchetMidMult: 2.30, RatchetTightMult: 1.25,
+					TargetDownVol: 0.36, EnableTrendReentry: true, AllowShortWaterfall: false, AllowCapitulationBounce: true,
+				})
+		}
 		if avgATR < 0.019 || fDimVal > 1.56 {
 			return makeSpec(canon, displayName, mkt, ArchetypeCNDividendT1, "1d",
 				[]string{"sweep", "low_dd_spring", "whale"}, SymbolFusionSpec{
@@ -1130,7 +1176,7 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 	cur := bars[n-1]
 	prev := bars[n-2]
 	price := cur.Close
-	clv := barCLV(cur)
+	clv := barCLVWithPrev(cur, prev)
 
 	closes := indicators.Closes(bars)
 	ema20 := indicators.EMA(closes, 20)
@@ -1170,7 +1216,7 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 	crisisWaterfall := price < ema110[n-1]*0.96 && ema50[n-1] < ema110[n-1]*0.995 && ema110[n-1] < ema110[lag] && dVol > uVol*1.15
 	vSqueezeClimax := ((ema50[n-1]-price)/atrVal > 3.8 || rsi4[n-1] < 16) && cur.Close > prev.High && clv >= 0.64
 
-	// A-share ±10%/±20%/±30% limit-up microstructure protection
+	// A-share ±10%/±20%/±30% limit-up & overheated spike chase protection (prevents T+1 trap!)
 	if spec.Market == types.MarketCNStock && prev.Close > 0 {
 		limitPct := cnLimitUpPct(spec.Symbol)
 		gain := (cur.Close - prev.Close) / prev.Close
@@ -1192,6 +1238,25 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 				Regime:       "FUSION_CN_NO_CHASE_LIMITUP",
 				Reason:       fmt.Sprintf("%s 涨停封板拒追防炸板陷阱 (涨幅%+.2f%%)", spec.Symbol, gain*100),
 			}
+		}
+		if curWeight <= 0.01 && gain >= limitPct*0.72 && rsi14[n-1] > 76 && (price-ema20[n-1])/atrVal > 2.6 {
+			return types.Signal{
+				Action:       "HOLD",
+				TargetWeight: 0,
+				Confidence:   0.84,
+				Regime:       "FUSION_CN_NO_CHASE_OVERBOUGHT",
+				Reason:       fmt.Sprintf("%s 短线过热防追高护盾（涨幅%+.2f%% 且 RSI=%.1f、偏离均线>2.6ATR），等待回踩再买防 T+1 被套", spec.Symbol, gain*100, rsi14[n-1]),
+			}
+		}
+	}
+	// Conservative Capital-Preservation Shield: stay 100% cash on flat entries during confirmed macro bear slumps (zero knife-catching!)
+	if riskLevel <= 45 && math.Abs(curWeight) <= 0.01 && isBearSlump && !spec.AllowShortWaterfall {
+		return types.Signal{
+			Action:       "HOLD",
+			TargetWeight: 0,
+			Confidence:   0.86,
+			Regime:       "FUSION_CONSERVATIVE_BEAR_SHIELD",
+			Reason:       fmt.Sprintf("%s 稳健保本护盾：当前处于弱势空头趋势（低于长期均线），空仓避险绝不盲目抄底", spec.Symbol),
 		}
 	}
 
@@ -1232,8 +1297,8 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 			}
 		}
 
-		// Bear-Slump Phoenix Active Long: harvest crisply into SMA5/EMA13 with 5-bar trough stop (long-only non-HK deep bear only)
-		if isBearSlump && price < ema50[n-1]*0.96 && spec.Market != types.MarketForex && spec.Market != types.MarketHKStock && !spec.AllowShortWaterfall {
+		// Bear-Slump Phoenix Active Long: harvest crisply into SMA5/EMA13 with 5-bar trough stop (long-only non-HK non-broad-ETF deep bear only)
+		if isBearSlump && price < ema50[n-1]*0.96 && spec.Market != types.MarketForex && spec.Market != types.MarketHKStock && !isCNBroadETF(spec.Symbol) && !spec.AllowShortWaterfall {
 			phx := evalSpecialistBearPhoenix(spec, bars, riskLevel, curWeight)
 			if phx.Action == "CLOSE" {
 				return types.Signal{
@@ -1402,8 +1467,16 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 			}
 		}
 		shortHoldW := 0.0
+		eligibleShortW := 0.0
 		bestSL := 0.0
+		leadCanShort := leadID != "low_dd_spring" && leadID != "cn_t1_shield" && leadID != "bear_phoenix"
 		for i, s := range sigs {
+			gid := stack[i]
+			// Long-only specialists default to HOLD when short; exclude them from short-exit voting!
+			if gid == "low_dd_spring" || gid == "cn_t1_shield" || gid == "bear_phoenix" {
+				continue
+			}
+			eligibleShortW += weights[i]
 			if s.Action == "HOLD" || s.Action == "SHORT" {
 				shortHoldW += weights[i]
 				if s.StopLossPct > 0 && (bestSL == 0 || s.StopLossPct < bestSL) {
@@ -1411,9 +1484,12 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 				}
 			}
 		}
-		if leadSig.Action == "HOLD" || leadSig.Action == "SHORT" || shortHoldW >= 0.48 {
+		if eligibleShortW > 0 {
+			shortHoldW = shortHoldW / eligibleShortW
+		}
+		if (leadCanShort && (leadSig.Action == "HOLD" || leadSig.Action == "SHORT")) || shortHoldW >= 0.48 {
 			sl := leadSig.StopLossPct
-			if sl <= 0 {
+			if !leadCanShort || sl <= 0 {
 				sl = bestSL
 			}
 			if sl <= 0 {
@@ -1429,7 +1505,8 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 	vetoBearBullTrapLong := false
 	if isBearSlump && spec.Market != types.MarketForex {
 		if !spec.AllowShortWaterfall {
-			if spec.Market != types.MarketHKStock {
+			// Broad CN index ETFs (sh51/56/58, sz15) trend in multi-year waves: skip dead-cat knife-catching during structural bear slumps!
+			if spec.Market != types.MarketHKStock && !isCNBroadETF(spec.Symbol) {
 				phx := evalSpecialistBearPhoenix(spec, bars, riskLevel, 0)
 				if phx.Action == "BUY" {
 					return types.Signal{
@@ -1442,13 +1519,13 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 					}
 				}
 			}
-			if rsi14[n-1] > 56 || (price-ema20[n-1])/atrVal > 1.35 {
+			if isCNBroadETF(spec.Symbol) || rsi14[n-1] > 56 || (price-ema20[n-1])/atrVal > 1.35 {
 				return types.Signal{
 					Action:       "HOLD",
 					TargetWeight: 0,
 					Confidence:   0.65,
 					Regime:       "FUSION_BEAR_TRAP_VETO",
-					Reason:       fmt.Sprintf("%s 熊市拦截诱多反抽追高 (RSI14=%.1f)", spec.Symbol, rsi14[n-1]),
+					Reason:       fmt.Sprintf("%s 熊市趋势避险拦截诱多反抽 (RSI14=%.1f)", spec.Symbol, rsi14[n-1]),
 				}
 			}
 		} else {

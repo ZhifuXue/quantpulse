@@ -6,6 +6,7 @@ interface Props {
   open: boolean;
   updater: UpdaterStatus;
   onUpdaterChanged: (u: UpdaterStatus) => void;
+  onPrivilegeRequired?: (reason: string, target?: string, autoTrigger?: boolean) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -26,12 +27,14 @@ export const UpdatePromptModal: React.FC<Props> = ({
   open,
   updater,
   onUpdaterChanged,
+  onPrivilegeRequired,
   onClose,
   onNotify,
 }) => {
   const [checking, setChecking] = useState(false);
   const [stage, setStage] = useState<'idle' | 'downloading' | 'applying' | 'restarting' | 'error'>('idle');
   const [errMsg, setErrMsg] = useState('');
+  const [needsElev, setNeedsElev] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const pollRef = useRef<number | null>(null);
   const autoAppliedRef = useRef(false);
@@ -63,6 +66,7 @@ export const UpdatePromptModal: React.FC<Props> = ({
     if (!open) {
       stopPolling();
       autoAppliedRef.current = false;
+      setNeedsElev(false);
       if (stage === 'error') {
         setStage('idle');
         setErrMsg('');
@@ -73,6 +77,7 @@ export const UpdatePromptModal: React.FC<Props> = ({
     if (updater.downloadState === 'downloading') {
       setStage('downloading');
       setErrMsg('');
+      setNeedsElev(false);
       startPolling();
       return;
     }
@@ -96,6 +101,7 @@ export const UpdatePromptModal: React.FC<Props> = ({
     if (open && updater.downloadState === 'downloading' && stage === 'idle') {
       setStage('downloading');
       setErrMsg('');
+      setNeedsElev(false);
       return;
     }
     if (stage !== 'downloading') return;
@@ -118,6 +124,18 @@ export const UpdatePromptModal: React.FC<Props> = ({
       api
         .applyUpdate(false)
         .then((res) => {
+          const elevFlag = Boolean(res.needsElevation || res.result?.needsElevation);
+          if (!res.ok || !res.result?.ok) {
+            setStage('error');
+            const msg = res.elevationReason || res.result?.elevationReason || res.result?.message || res.error || '更新安装需要管理员权限或未能完成替换，请重试。';
+            setErrMsg(msg);
+            setNeedsElev(elevFlag);
+            if (elevFlag) {
+              onPrivilegeRequired?.(msg, '系统程序目录原地更新', false);
+            }
+            return;
+          }
+          setNeedsElev(false);
           setStage('restarting');
           setStatusMsg(res.result.message || '正在自动重启进入新版本，请稍候 3 秒...');
           onNotify('正在为您原地更新并重启，持仓与设置 100% 保留');
@@ -127,26 +145,33 @@ export const UpdatePromptModal: React.FC<Props> = ({
           setErrMsg(e instanceof Error ? e.message : String(e));
         });
     }
-  }, [updater.downloadState, updater.downloadError, stage, onNotify, open]);
+  }, [updater.downloadState, updater.downloadError, stage, onNotify, onPrivilegeRequired, open]);
 
-  // If user is viewing in a browser tab during restart, auto-reload cleanly once the new version boots up
+  // If user is viewing in a browser tab during restart, auto-reload cleanly only once the old process actually went down OR the new version/commit is confirmed online
   useEffect(() => {
     if (stage !== 'restarting') return;
     let sawDown = false;
-    const startedAt = Date.now();
+    const oldVer = updater.localVersion;
+    const oldCommit = updater.localCommit;
     const timer = window.setInterval(async () => {
       try {
         const r = await fetch('/api/health', { cache: 'no-store' });
-        if (r.ok && (sawDown || Date.now() - startedAt > 4500)) {
-          window.clearInterval(timer);
-          window.location.reload();
+        if (r.ok) {
+          const payload = (await r.json().catch(() => null)) as { version?: string; commit?: string } | null;
+          const verChanged =
+            Boolean(payload?.version && payload.version !== oldVer) ||
+            Boolean(payload?.commit && oldCommit && payload.commit !== oldCommit);
+          if (sawDown || verChanged) {
+            window.clearInterval(timer);
+            window.location.reload();
+          }
         }
       } catch {
         sawDown = true;
       }
     }, 1200);
     return () => window.clearInterval(timer);
-  }, [stage]);
+  }, [stage, updater.localVersion, updater.localCommit]);
 
   if (!open) return null;
 
@@ -220,8 +245,11 @@ export const UpdatePromptModal: React.FC<Props> = ({
   const rawPct =
     updater.totalBytes > 0 && updater.downloadedBytes > 0
       ? Math.min(99, Math.max(1, Math.round((updater.downloadedBytes * 100) / updater.totalBytes)))
-      : updater.progressPct || 0;
-  const pct = stage === 'downloading' ? (isVerifying ? 99 : Math.max(0, Math.min(100, rawPct))) : 100;
+      : Number.isFinite(updater.progressPct)
+        ? updater.progressPct
+        : 0;
+  const safeRawPct = Number.isFinite(rawPct) ? rawPct : 0;
+  const pct = stage === 'downloading' ? (isVerifying ? 99 : Math.max(0, Math.min(100, safeRawPct))) : 100;
   const speedText = formatSpeed(updater.downloadSpeedBps);
   const directPkgUrl =
     (updater.recommendedKey && updater.latestManifest?.packages?.[updater.recommendedKey]?.url) ||
@@ -448,6 +476,17 @@ export const UpdatePromptModal: React.FC<Props> = ({
               <button type="button" className="qp-btn" onClick={onClose}>
                 稍后提醒
               </button>
+              {needsElev && onPrivilegeRequired && (
+                <button
+                  type="button"
+                  id="btn-modal-update-elevate"
+                  className="qp-btn"
+                  style={{ borderColor: 'var(--amber)', color: 'var(--amber)', fontWeight: 650 }}
+                  onClick={() => onPrivilegeRequired(errMsg || '更新程序目录需要系统管理员权限', '系统程序目录原地更新', true)}
+                >
+                  🛡️ 申请管理员权限
+                </button>
+              )}
               <button
                 type="button"
                 id="btn-modal-oneclick-update"

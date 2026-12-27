@@ -70,10 +70,23 @@ func (a *AlpacaAdapter) UpdateProfile(prof types.BrokerProfile) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.profile.Enabled = prof.Enabled
-	a.profile.Mode = prof.Mode
+	if prof.Mode != "" {
+		a.profile.Mode = prof.Mode
+	}
+	if prof.AccountID != "" {
+		a.profile.AccountID = prof.AccountID
+	}
+	if prof.Meta != nil {
+		if a.profile.Meta == nil {
+			a.profile.Meta = make(map[string]string, len(prof.Meta))
+		}
+		for k, v := range prof.Meta {
+			a.profile.Meta[k] = v
+		}
+	}
 	if prof.Endpoint != "" {
 		a.profile.Endpoint = strings.TrimRight(prof.Endpoint, "/")
-	} else if prof.Mode == "live" {
+	} else if a.profile.Mode == "live" {
 		a.profile.Endpoint = "https://api.alpaca.markets"
 	} else {
 		a.profile.Endpoint = "https://paper-api.alpaca.markets"
@@ -142,8 +155,8 @@ func (a *AlpacaAdapter) TestConnectivity(ctx context.Context) (int64, string, er
 		return 0, "", err
 	}
 	lat := time.Since(start).Milliseconds()
-	msg := fmt.Sprintf("Alpaca 美股账户 (%s) 鉴权连通正常，延迟 %dms", a.profile.Mode, lat)
 	a.mu.Lock()
+	msg := fmt.Sprintf("Alpaca 美股账户 (%s) 鉴权连通正常，延迟 %dms", a.profile.Mode, lat)
 	a.profile.Connected = true
 	a.profile.LatencyMs = lat
 	a.profile.LastCheckAt = time.Now().UTC().Unix()
@@ -175,10 +188,14 @@ func (a *AlpacaAdapter) GetAccount(ctx context.Context) (types.AccountSnapshot, 
 	if lastEq > 0 {
 		todayPct = today / lastEq * 100
 	}
+	a.mu.RLock()
+	name := a.profile.Name
+	mode := a.profile.Mode
+	a.mu.RUnlock()
 	return types.AccountSnapshot{
 		BrokerID:      "alpaca",
-		BrokerName:    a.profile.Name,
-		Mode:          a.profile.Mode,
+		BrokerName:    name,
+		Mode:          mode,
 		Currency:      "USD",
 		InitialEquity: lastEq,
 		Cash:          cash,
@@ -233,8 +250,18 @@ func (a *AlpacaAdapter) GetPositions(ctx context.Context) ([]types.Position, err
 	return out, nil
 }
 
+func normalizeAlpacaSymbol(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "us") && len(s) > 2 && s[2] >= 'A' && s[2] <= 'Z' {
+		s = s[2:]
+	}
+	up := strings.ToUpper(s)
+	up = strings.TrimPrefix(up, "US.")
+	return up
+}
+
 func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ float64) (types.Order, error) {
-	sym := strings.ToUpper(strings.TrimPrefix(strings.TrimPrefix(req.Symbol, "us"), "US"))
+	sym := normalizeAlpacaSymbol(req.Symbol)
 	now := time.Now().UTC().Unix()
 	if req.DryRun {
 		return types.Order{

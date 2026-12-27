@@ -13,7 +13,7 @@ import (
 type NativeWin32BrokerInfo struct {
 	Found         bool   `json:"found"`
 	WindowTitle   string `json:"windowTitle"`
-	ClientKind    string `json:"clientKind"` // ths_xiadan | qmt_running | login_dialog | unsupported_tdx
+	ClientKind    string `json:"clientKind"` // ths_xiadan | tdx_win32 | modern_broker_ui | qmt_running | ptrade_running | login_dialog | unsupported_tdx
 	ReadyForTrade bool   `json:"readyForTrade"`
 	ExePath       string `json:"exePath,omitempty"`
 	ProcessName   string `json:"processName,omitempty"`
@@ -22,6 +22,10 @@ type NativeWin32BrokerInfo struct {
 }
 
 func DetectNativeWin32Broker() NativeWin32BrokerInfo {
+	return NativeWin32BrokerInfo{Found: false}
+}
+
+func DetectNativeWin32BrokerFor(_ string) NativeWin32BrokerInfo {
 	return NativeWin32BrokerInfo{Found: false}
 }
 
@@ -40,5 +44,9 @@ func NativeWin32CancelOrder(_ context.Context, _, _, _ string) error {
 }
 
 func TriggerNativeBrokerTradePanel() bool {
+	return false
+}
+
+func TriggerNativeBrokerTradePanelFor(_ string) bool {
 	return false
 }

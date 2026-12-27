@@ -312,6 +312,9 @@ func TestParallelMirrorRacingProgressAndCancel(t *testing.T) {
 		if !strings.Contains(sc, "Start-Process") {
 			t.Fatalf("%s script must explicitly verify/relaunch app via Start-Process", name)
 		}
+		if !strings.Contains(sc, "Unblock-File") || !strings.Contains(sc, "--elevated-handoff") || !strings.Contains(sc, "/api/health") {
+			t.Fatalf("%s script must unblock Mark-of-the-Web, pass --elevated-handoff, and verify /api/health", name)
+		}
 	}
 	if !strings.Contains(winPortPS, "ROLLBACK") || !strings.Contains(winPortPS, "$NewPath") {
 		t.Fatalf("portable PowerShell updater must stage in same directory and roll back on failure")
@@ -342,7 +345,7 @@ func TestParallelMirrorRacingProgressAndCancel(t *testing.T) {
 		t.Fatalf("user Applications install must stay in place, got %q", got)
 	}
 	macScript := buildMacApplyScript("/Users/alice/.quantpulse/updates/QuantPulse-Mac-1.2.0.zip", "/Applications/QuantPulse.app", 99999)
-	for _, must := range []string{"chmod +x", "lsregister -f", "rolling back", "open -a"} {
+	for _, must := range []string{"chmod +x", "lsregister -f", "rolling back", "open -n", "--elevated-handoff", "/api/health"} {
 		if !strings.Contains(macScript, must) {
 			t.Fatalf("macOS apply script missing %q", must)
 		}

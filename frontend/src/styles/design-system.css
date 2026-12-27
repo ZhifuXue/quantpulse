@@ -15,8 +15,8 @@
   --border-strong: #d1d8e5;
 
   --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #7c8aa0;
+  --text-secondary: #3f4f63;
+  --text-muted: #52627a;
 
   --accent: #1d5bff;
   --accent-hover: #1448d6;
@@ -33,7 +33,7 @@
   --danger: #dc2626;
   --danger-soft: #fef2f2;
   --danger-border: rgba(220, 38, 38, 0.28);
-  --emerald: #059669;
+  --emerald: #047857;
   --emerald-soft: #ecfdf5;
   --emerald-border: #a7f3d0;
 
@@ -59,24 +59,24 @@
   --border-strong: #324056;
 
   --text-primary: #f1f5f9;
-  --text-secondary: #9fb0c7;
-  --text-muted: #6c7f99;
+  --text-secondary: #b4c3d6;
+  --text-muted: #8ea3be;
 
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --accent-border: rgba(59, 130, 246, 0.34);
+  --accent: #4f8eff;
+  --accent-hover: #3b82f6;
+  --accent-soft: rgba(79, 142, 255, 0.16);
+  --accent-border: rgba(79, 142, 255, 0.38);
 
-  --positive-soft: rgba(239, 68, 68, 0.14);
-  --negative-soft: rgba(16, 185, 129, 0.14);
-  --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.14);
-  --danger: #f87171;
-  --danger-soft: rgba(239, 68, 68, 0.16);
-  --danger-border: rgba(248, 113, 113, 0.38);
+  --positive-soft: rgba(239, 68, 68, 0.16);
+  --negative-soft: rgba(16, 185, 129, 0.16);
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.16);
+  --danger: #fca5a5;
+  --danger-soft: rgba(239, 68, 68, 0.18);
+  --danger-border: rgba(252, 165, 165, 0.42);
   --emerald: #34d399;
-  --emerald-soft: rgba(16, 185, 129, 0.14);
-  --emerald-border: rgba(52, 211, 153, 0.36);
+  --emerald-soft: rgba(16, 185, 129, 0.16);
+  --emerald-border: rgba(52, 211, 153, 0.38);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.32);
@@ -1947,3 +1947,287 @@ details.qp-drawer[open] > summary::before {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ===== v1.5.1 Global Account Switcher, Risk Profile Lever, Next-Open Trading Plan & Responsive Terminal ===== */
+
+/* Always-visible Global Account Switcher Pill in Header */
+.qp-acct-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  max-width: 100%;
+}
+.qp-acct-switcher:hover,
+.qp-acct-switcher:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.qp-acct-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.qp-acct-dot.live {
+  background: var(--emerald);
+  box-shadow: 0 0 0 3px var(--emerald-soft);
+}
+.qp-acct-dot.paper {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.qp-acct-prefix {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.qp-acct-select {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  outline: none;
+  cursor: pointer;
+  padding: 0 4px 0 0;
+  max-width: 210px;
+  text-overflow: ellipsis;
+}
+.qp-acct-select option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.pf-hero-acct-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.78);
+  white-space: nowrap;
+}
+
+/* Homepage 3-Position Risk-Profile Lever */
+.pf-risk-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  margin-bottom: 14px;
+}
+.pf-risk-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pf-risk-meta-line {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+.pf-risk-lever {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+.pf-risk-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1.5px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.pf-risk-opt:hover:not(:disabled) {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.pf-risk-opt:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.pf-risk-opt-title {
+  font-size: 13.5px;
+  font-weight: 750;
+  color: var(--text-primary);
+}
+.pf-risk-opt-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.pf-risk-opt.active {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+.pf-risk-opt.conservative.active {
+  border-color: var(--emerald);
+  background: var(--emerald-soft);
+}
+.pf-risk-opt.conservative.active .pf-risk-opt-title {
+  color: var(--emerald);
+}
+.pf-risk-opt.balanced.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pf-risk-opt.balanced.active .pf-risk-opt-title {
+  color: var(--accent);
+}
+.pf-risk-opt.aggressive.active {
+  border-color: var(--positive);
+  background: var(--positive-soft);
+}
+.pf-risk-opt.aggressive.active .pf-risk-opt-title {
+  color: var(--positive);
+}
+
+/* Next-Open / Live Automatic Trading Plan Card & 4 Anti-Loss Capital Shields */
+.pf-plan-card {
+  border-color: var(--accent-border);
+  background:
+    radial-gradient(520px 140px at 95% 0%, var(--accent-soft), transparent 72%),
+    var(--bg-surface);
+}
+.pf-plan-guards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 14px;
+}
+.pf-guard-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--emerald);
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+}
+.pf-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.pf-plan-item {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.14s ease;
+}
+.pf-plan-item:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-hover);
+}
+.pf-plan-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.pf-plan-prices {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.pf-plan-kv {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.pf-plan-kv.stop {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+.pf-plan-kv.lock {
+  color: var(--emerald);
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+}
+.pf-plan-reason {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.pf-plan-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px dashed var(--border-strong);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+/* Responsive TradeTerminal Grid (zero horizontal clipping on compact screens) */
+.qp-terminal-grid {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr) 278px;
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 1120px) {
+  .qp-terminal-grid {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+  .qp-terminal-grid > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 820px) {
+  .qp-terminal-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pf-risk-lever {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .qp-acct-prefix {
+    display: none;
+  }
+}
+

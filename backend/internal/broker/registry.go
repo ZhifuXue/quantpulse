@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"quantpulse/internal/market"
 	"quantpulse/internal/risk"
@@ -157,19 +158,13 @@ func (r *Registry) Configure(id string, p BrokerUpdatePayload) (types.BrokerProf
 	switch ad := a.(type) {
 	case *BinanceAdapter:
 		ad.UpdateProfile(prof)
-		if prof.ProxyURL != "" {
-			r.router.CryptoFX.SetProxy(prof.ProxyURL)
-		}
+		r.router.CryptoFX.SetProxy(prof.ProxyURL)
 	case *OKXAdapter:
 		ad.UpdateProfile(prof)
-		if prof.ProxyURL != "" {
-			r.router.CryptoFX.SetProxy(prof.ProxyURL)
-		}
+		r.router.CryptoFX.SetProxy(prof.ProxyURL)
 	case *BybitAdapter:
 		ad.UpdateProfile(prof)
-		if prof.ProxyURL != "" {
-			r.router.CryptoFX.SetProxy(prof.ProxyURL)
-		}
+		r.router.CryptoFX.SetProxy(prof.ProxyURL)
 	case *AlpacaAdapter:
 		ad.UpdateProfile(prof)
 	case *LocalBridgeAdapter:
@@ -185,6 +180,59 @@ func (r *Registry) Configure(id string, p BrokerUpdatePayload) (types.BrokerProf
 	})
 	r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("已更新交易接口配置：%s (%s)", updated.Name, updated.Mode), "")
 	return updated, nil
+}
+
+// EnrichLiveAccountMetrics tracks persistent per-broker PeakEquity & CST day-start equity so Guardian
+// daily-loss and max-drawdown circuit breakers actively protect EVERY live broker (Binance/OKX/Bybit/Alpaca/THS/MT4/MT5)!
+func (r *Registry) EnrichLiveAccountMetrics(brokerID string, acct types.AccountSnapshot) types.AccountSnapshot {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" || bid == "paper" || acct.Equity <= 0 {
+		return acct
+	}
+	todayKey := market.CurrentTradingDayKey(time.Now().UTC())
+	var peak, dayStart float64
+	_ = r.store.Update(func(st *store.PersistedState) {
+		if st.BrokerPeakEquity == nil {
+			st.BrokerPeakEquity = make(map[string]float64)
+		}
+		if st.BrokerDayStart == nil {
+			st.BrokerDayStart = make(map[string]float64)
+		}
+		if st.BrokerDayKey != todayKey {
+			st.BrokerDayKey = todayKey
+			st.BrokerDayStart = make(map[string]float64)
+		}
+		peak = st.BrokerPeakEquity[bid]
+		if acct.PeakEquity > peak {
+			peak = acct.PeakEquity
+		}
+		if acct.Equity > peak {
+			peak = acct.Equity
+		}
+		st.BrokerPeakEquity[bid] = peak
+
+		dayStart = st.BrokerDayStart[bid]
+		if dayStart <= 0 {
+			if acct.InitialEquity > 0 && bid == "alpaca" {
+				dayStart = acct.InitialEquity
+			} else {
+				dayStart = acct.Equity
+			}
+			st.BrokerDayStart[bid] = dayStart
+		}
+	})
+	acct.PeakEquity = peak
+	if peak > 0 && acct.Equity < peak {
+		dd := (peak - acct.Equity) / peak * 100.0
+		if dd > acct.DrawdownPct {
+			acct.DrawdownPct = dd
+		}
+	}
+	if dayStart > 0 && acct.TodayPnLPct == 0 && acct.TodayPnL == 0 {
+		acct.TodayPnL = acct.Equity - dayStart
+		acct.TodayPnLPct = (acct.TodayPnL / dayStart) * 100.0
+	}
+	return acct
 }
 
 // ExecuteGuardedOrder runs non-bypassable Pre-Trade Risk Guardian validation BEFORE submitting to any broker.
@@ -209,7 +257,31 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 		preferredSrc = req.BrokerID
 	}
 	q, _ := r.router.GetQuote(ctx, req.Symbol, preferredSrc)
+	// CRITICAL SAFETY: NEVER submit real-broker orders using synthetic offline_sim fallback quotes!
+	// Automated bots (BotID != "") and any order without an explicit reference price (req.Price <= 0)
+	// must fail closed when live market data is unavailable.
+	if !strings.EqualFold(req.BrokerID, "paper") && q.Source == "offline_sim" && (req.Price <= 0 || strings.TrimSpace(req.BotID) != "") {
+		reason := fmt.Sprintf("实时行情源暂不可用（%s 返回离线仿真价），已拒绝向实盘账户提交委托", req.Symbol)
+		res := types.RiskCheckResult{Allowed: false, RejectCode: "MARKET_DATA_OFFLINE", RejectReason: reason}
+		r.store.AppendAudit("RISK", "RISK", fmt.Sprintf("拦截离线假价发单 %s %s", req.Side, req.Symbol), reason)
+		return types.Order{
+			BrokerID:     req.BrokerID,
+			Symbol:       req.Symbol,
+			Market:       req.Market,
+			Side:         req.Side,
+			Type:         req.Type,
+			Quantity:     req.Quantity,
+			Price:        req.Price,
+			Status:       types.OrderRejected,
+			ErrorMessage: reason,
+			CreatedAt:    types.NowUnix(),
+			UpdatedAt:    types.NowUnix(),
+		}, res, fmt.Errorf("MARKET_DATA_OFFLINE: %s", reason)
+	}
 	lastPrice := q.Price
+	if q.Source == "offline_sim" && req.Price > 0 {
+		lastPrice = req.Price
+	}
 	if lastPrice <= 0 {
 		lastPrice = req.Price
 	}
@@ -218,13 +290,13 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 	if err != nil {
 		return types.Order{}, types.RiskCheckResult{RejectCode: "ACCOUNT_FETCH_ERROR", RejectReason: err.Error()}, err
 	}
+	acct = r.EnrichLiveAccountMetrics(req.BrokerID, acct)
 
 	var curPos *types.Position
 	if positions, perr := adapter.GetPositions(ctx); perr == nil {
-		reqCanon := CanonicalFXSymbol(req.Symbol)
+		reqCanon := market.CanonicalSymbol(req.Symbol, req.Market)
 		for i := range positions {
-			if strings.EqualFold(positions[i].Symbol, req.Symbol) ||
-				(req.Market == types.MarketForex && reqCanon != "" && CanonicalFXSymbol(positions[i].Symbol) == reqCanon) {
+			if market.CanonicalSymbol(positions[i].Symbol, positions[i].Market) == reqCanon {
 				cp := positions[i]
 				curPos = &cp
 				break
@@ -232,7 +304,7 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 		}
 	}
 
-	if req.Market == types.MarketCNStock && req.Type == types.OrderLimit && req.Price > 0 && q.PrevClose > 0 {
+	if req.Market == types.MarketCNStock && req.Type == types.OrderLimit && req.Price > 0 && q.PrevClose > 0 && q.Source != "offline_sim" {
 		if ok, _, _, reason := risk.CheckCNPriceLimit(req.Symbol, req.Price, q.PrevClose); !ok {
 			res := types.RiskCheckResult{Allowed: false, RejectCode: "RISK_CN_PRICE_LIMIT", RejectReason: reason}
 			r.store.AppendAudit("RISK", "RISK", fmt.Sprintf("风控拦截 %s %s %.0f (RISK_CN_PRICE_LIMIT)", req.Side, req.Symbol, req.Quantity), reason)

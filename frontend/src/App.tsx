@@ -1,7 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, connectLiveSocket } from './lib/api';
-import { formatBotSignal } from './lib/plainText';
-import type { AccountSnapshot, BootstrapData, Position, Quote, UpdaterStatus } from './types/quant';
+import { api, connectLiveSocket, extractElevationError } from './lib/api';
+import { formatBotSignal, formatBrokerShortName } from './lib/plainText';
+import type {
+  AccountSnapshot,
+  BootstrapData,
+  BotInstance,
+  Position,
+  PrivilegePromptPayload,
+  Quote,
+  RiskConfig,
+  TradingPlanSnapshot,
+  UpdaterStatus,
+  UserPreferences,
+  WatchlistItem,
+} from './types/quant';
 import { CommandCenter } from './components/CommandCenter';
 import { SmartAutopilotWizard } from './components/SmartAutopilotWizard';
 import { TradeTerminal } from './components/TradeTerminal';
@@ -10,6 +22,7 @@ import { ScriptStudio } from './components/ScriptStudio';
 import { BrokersAndAI } from './components/BrokersAndAI';
 import { RiskAndUpdates } from './components/RiskAndUpdates';
 import { UpdatePromptModal } from './components/UpdatePromptModal';
+import { PrivilegeModal } from './components/PrivilegeModal';
 
 type TabKey = 'overview' | 'autopilot' | 'terminal' | 'brokers' | 'strategies' | 'scripts' | 'risk';
 
@@ -97,16 +110,31 @@ const NAV_ITEMS: NavDef[] = [
 export default function App() {
   const [data, setData] = useState<BootstrapData | null>(null);
   const [activeBrokerId, setActiveBrokerId] = useState<string>('paper');
+  const [tradingPlan, setTradingPlan] = useState<TradingPlanSnapshot | null>(null);
+  const [planLoading, setPlanLoading] = useState(false);
+  const [riskChanging, setRiskChanging] = useState(false);
+  const [killSwitchBusy, setKillSwitchBusy] = useState(false);
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [tab, setTab] = useState<TabKey>('overview');
   const [toast, setToast] = useState<string>('');
   const [wsLive, setWsLive] = useState(true);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [privilegeModal, setPrivilegeModal] = useState<{
+    open: boolean;
+    reason: string;
+    target?: string;
+    autoTrigger?: boolean;
+  }>({ open: false, reason: '' });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const promptedBuildRef = useRef<string>('');
-  const paperSnapshotRef = useRef<{ account: AccountSnapshot; positions: Position[] } | null>(null);
+  const sessionAutoElevateRef = useRef<boolean>(false);
+  const paperSnapshotRef = useRef<{ account: AccountSnapshot; positions: Position[]; equityHistory: BootstrapData['equityHistory'] } | null>(null);
   const activeBrokerRef = useRef<string>('paper');
   const lastWsAccountBrokerRef = useRef<string>('paper');
+  const planReqIdRef = useRef<number>(0);
+  const switchReqIdRef = useRef<number>(0);
+  const prefBrokerRef = useRef<string>('paper');
+  const wasWsDisconnectedRef = useRef<boolean>(false);
 
   useEffect(() => {
     activeBrokerRef.current = activeBrokerId;
@@ -116,7 +144,40 @@ export default function App() {
     setToast(msg);
     window.setTimeout(() => {
       setToast((cur) => (cur === msg ? '' : cur));
-    }, 4200);
+    }, 4800);
+  }, []);
+
+  const refreshTradingPlan = useCallback(async (brokerId?: string, riskProfile?: string) => {
+    const bid = brokerId || activeBrokerRef.current || 'paper';
+    const reqId = ++planReqIdRef.current;
+    setPlanLoading(true);
+    try {
+      const res = await api.getTradingPlan(bid, riskProfile || '');
+      if (planReqIdRef.current === reqId && res.ok && res.plan) {
+        setTradingPlan(res.plan);
+      }
+    } catch {
+      // keep previous plan snapshot if transient timeout
+    } finally {
+      if (planReqIdRef.current === reqId) {
+        setPlanLoading(false);
+      }
+    }
+  }, []);
+
+  const openPrivilegeModal = useCallback((reason: string, target?: string, autoTrigger = false) => {
+    const shouldAuto = Boolean(autoTrigger && !sessionAutoElevateRef.current);
+    if (shouldAuto) {
+      sessionAutoElevateRef.current = true;
+    }
+    setPrivilegeModal({
+      open: true,
+      reason:
+        reason ||
+        '检测到券商交易客户端正在以 Windows 管理员身份运行，需向您申请管理员权限才能自动读取持仓并代为下单。',
+      target,
+      autoTrigger: shouldAuto,
+    });
   }, []);
 
   // Automatically pop up the update dialog whenever a newer build is detected (per session, never permanently muted!)
@@ -130,17 +191,25 @@ export default function App() {
 
   const loadBootstrap = useCallback(async () => {
     const boot = await api.bootstrap();
-    paperSnapshotRef.current = { account: boot.account, positions: boot.positions };
+    paperSnapshotRef.current = {
+      account: boot.account,
+      positions: boot.positions,
+      equityHistory: boot.equityHistory || [],
+    };
     const prefBroker = boot.preferences.defaultBroker || 'paper';
+    prefBrokerRef.current = prefBroker;
     let initialAcct = boot.account;
     let initialPos = boot.positions;
+    let initialEqHist = boot.equityHistory || [];
     let resolvedBroker = 'paper';
+    let fellBackFromReal = false;
 
     if (prefBroker && prefBroker !== 'paper') {
       const cached = boot.liveSyncPortfolios?.[prefBroker];
       if (cached && cached.account) {
         initialAcct = cached.account;
         initialPos = cached.positions || [];
+        initialEqHist = [];
         resolvedBroker = prefBroker;
       } else {
         try {
@@ -148,19 +217,26 @@ export default function App() {
           if (pf.ok && pf.account) {
             initialAcct = pf.account;
             initialPos = pf.positions || [];
+            initialEqHist = pf.equityHistory || [];
             resolvedBroker = prefBroker;
+          } else {
+            fellBackFromReal = true;
           }
         } catch {
-          // fallback cleanly to paper if external client offline
+          fellBackFromReal = true;
         }
       }
     }
 
+    activeBrokerRef.current = resolvedBroker;
     setActiveBrokerId(resolvedBroker);
-    setData({ ...boot, account: initialAcct, positions: initialPos });
+    setData({ ...boot, account: initialAcct, positions: initialPos, equityHistory: initialEqHist });
     document.documentElement.setAttribute('data-theme', boot.preferences.theme || 'light');
     document.documentElement.setAttribute('data-color-scheme', boot.preferences.colorScheme || 'cn_red_up');
     maybeAutoPopupUpdate(boot.updater);
+    if (fellBackFromReal) {
+      notify('上次使用的实盘客户端当前未在线，已先打开免费模拟盘视图（开盘或重连后自动恢复）');
+    }
 
     const quoteSyms = Array.from(
       new Set([...boot.watchlist.map((w) => w.symbol), ...initialPos.map((p) => p.symbol)].filter(Boolean))
@@ -169,7 +245,8 @@ export default function App() {
       .getQuotes(quoteSyms)
       .then((qRes) => setQuotes(qRes.quotes || []))
       .catch(() => {});
-  }, [maybeAutoPopupUpdate]);
+    refreshTradingPlan(resolvedBroker, boot.preferences.riskProfile || '').catch(() => {});
+  }, [maybeAutoPopupUpdate, notify, refreshTradingPlan]);
 
   useEffect(() => {
     loadBootstrap().catch((e) => notify(`启动失败: ${e.message}`));
@@ -204,80 +281,185 @@ export default function App() {
   }, [maybeAutoPopupUpdate]);
 
   useEffect(() => {
-    const stop = connectLiveSocket((topic, payload) => {
-      setWsLive(true);
-      const curActiveBroker = activeBrokerRef.current;
-      if (topic === 'quotes' && Array.isArray(payload)) {
-        setQuotes(payload as Quote[]);
-      } else if (topic === 'account' && payload) {
-        const incoming = payload as AccountSnapshot;
-        if (incoming.brokerId) {
+    const stop = connectLiveSocket(
+      (topic, payload) => {
+        setWsLive(true);
+        const curActiveBroker = activeBrokerRef.current;
+        if (topic === 'quotes' && Array.isArray(payload)) {
+          setQuotes(payload as Quote[]);
+        } else if (topic === 'account' && payload) {
+          const incoming = payload as AccountSnapshot;
+          if (!incoming.brokerId) return;
           lastWsAccountBrokerRef.current = incoming.brokerId;
-        }
-        if (incoming.brokerId === 'paper' && paperSnapshotRef.current) {
-          paperSnapshotRef.current = { ...paperSnapshotRef.current, account: incoming };
-        }
-        setData((prev) => {
-          if (!prev) return prev;
-          if (incoming.brokerId && incoming.brokerId !== curActiveBroker && prev.account.brokerId === curActiveBroker) {
-            return prev;
+          if (incoming.brokerId === 'paper' && paperSnapshotRef.current) {
+            paperSnapshotRef.current = { ...paperSnapshotRef.current, account: incoming };
           }
-          return { ...prev, account: incoming };
-        });
-      } else if (topic === 'positions' && Array.isArray(payload)) {
-        const incomingPos = payload as Position[];
-        const posBroker = incomingPos[0]?.brokerId || lastWsAccountBrokerRef.current;
-        if (posBroker === 'paper' && paperSnapshotRef.current) {
-          paperSnapshotRef.current = { ...paperSnapshotRef.current, positions: incomingPos };
-        }
-        setData((prev) => {
-          if (!prev) return prev;
-          if (posBroker && posBroker !== curActiveBroker) {
-            return prev;
+          if (incoming.brokerId.toLowerCase() !== curActiveBroker.toLowerCase()) {
+            return;
           }
-          return { ...prev, positions: incomingPos };
-        });
-      } else if (topic === 'bots' && Array.isArray(payload)) {
-        setData((prev) => (prev ? { ...prev, bots: payload as BootstrapData['bots'] } : prev));
-      } else if (topic === 'smartOrders' && Array.isArray(payload)) {
-        setData((prev) => (prev ? { ...prev, smartOrders: payload as BootstrapData['smartOrders'] } : prev));
-      } else if (topic === 'orders' && Array.isArray(payload)) {
-        setData((prev) => (prev ? { ...prev, orders: payload as BootstrapData['orders'] } : prev));
-      } else if (topic === 'updater' && payload) {
-        const upd = payload as UpdaterStatus;
-        setData((prev) => (prev ? { ...prev, updater: upd } : prev));
-        maybeAutoPopupUpdate(upd);
-      } else if (topic === 'envScan' && payload) {
-        setData((prev) => (prev ? { ...prev, envScan: payload as BootstrapData['envScan'] } : prev));
-      } else if (topic === 'brokers' && Array.isArray(payload)) {
-        setData((prev) => (prev ? { ...prev, brokers: payload as BootstrapData['brokers'] } : prev));
-      } else if (topic === 'loginWatch' && payload) {
-        const lw = payload as BootstrapData['loginWatch'];
-        setData((prev) => {
-          if (!prev) return prev;
+          setData((prev) => (prev ? { ...prev, account: incoming } : prev));
+        } else if (topic === 'positions' && Array.isArray(payload)) {
+          const incomingPos = payload as Position[];
+          const posBroker = incomingPos[0]?.brokerId || lastWsAccountBrokerRef.current;
+          if (posBroker === 'paper' && paperSnapshotRef.current) {
+            paperSnapshotRef.current = { ...paperSnapshotRef.current, positions: incomingPos };
+          }
+          if (posBroker && posBroker.toLowerCase() !== curActiveBroker.toLowerCase()) {
+            return;
+          }
+          setData((prev) => (prev ? { ...prev, positions: incomingPos } : prev));
+        } else if (topic === 'bots' && Array.isArray(payload)) {
+          setData((prev) => (prev ? { ...prev, bots: payload as BotInstance[] } : prev));
+        } else if (topic === 'watchlist' && Array.isArray(payload)) {
+          setData((prev) => (prev ? { ...prev, watchlist: payload as WatchlistItem[] } : prev));
+        } else if (topic === 'risk' && payload) {
+          setData((prev) => (prev ? { ...prev, risk: payload as RiskConfig } : prev));
+        } else if (topic === 'preferences' && payload) {
+          const nextPref = payload as UserPreferences;
+          if (nextPref.defaultBroker) {
+            prefBrokerRef.current = nextPref.defaultBroker;
+          }
+          setData((prev) => (prev ? { ...prev, preferences: nextPref } : prev));
+        } else if (topic === 'tradingPlan' && payload) {
+          const incomingPlan = payload as TradingPlanSnapshot;
+          if (!incomingPlan.brokerId || incomingPlan.brokerId.toLowerCase() === curActiveBroker.toLowerCase()) {
+            setTradingPlan(incomingPlan);
+          }
+        } else if (topic === 'smartOrders' && Array.isArray(payload)) {
+          setData((prev) => (prev ? { ...prev, smartOrders: payload as BootstrapData['smartOrders'] } : prev));
+        } else if (topic === 'orders' && Array.isArray(payload)) {
+          setData((prev) => (prev ? { ...prev, orders: payload as BootstrapData['orders'] } : prev));
+        } else if (topic === 'updater' && payload) {
+          const upd = payload as UpdaterStatus;
+          setData((prev) => (prev ? { ...prev, updater: upd } : prev));
+          maybeAutoPopupUpdate(upd);
+        } else if (topic === 'envScan' && payload) {
+          setData((prev) => (prev ? { ...prev, envScan: payload as BootstrapData['envScan'] } : prev));
+        } else if (topic === 'brokers' && Array.isArray(payload)) {
+          const nextBrokers = payload as BootstrapData['brokers'];
+          setData((prev) => (prev ? { ...prev, brokers: nextBrokers } : prev));
+          // Side effect safely OUTSIDE setData updater: auto-restore preferred real broker when it reconnects
+          const prefBid = prefBrokerRef.current;
+          if (
+            prefBid &&
+            prefBid !== 'paper' &&
+            activeBrokerRef.current === 'paper' &&
+            nextBrokers.some((b) => b.id === prefBid && b.connected)
+          ) {
+            const reqId = ++switchReqIdRef.current;
+            api
+              .getPortfolio(prefBid)
+              .then((pf) => {
+                if (switchReqIdRef.current !== reqId) return;
+                if (pf.ok && pf.account) {
+                  activeBrokerRef.current = prefBid;
+                  setActiveBrokerId(prefBid);
+                  setData((cur) =>
+                    cur
+                      ? {
+                          ...cur,
+                          account: pf.account,
+                          positions: pf.positions || [],
+                          equityHistory: pf.equityHistory || [],
+                          orders: [
+                            ...(pf.orders || []),
+                            ...cur.orders.filter((o) => (o.brokerId || 'paper') !== prefBid),
+                          ],
+                        }
+                      : cur
+                  );
+                  refreshTradingPlan(prefBid).catch(() => {});
+                }
+              })
+              .catch(() => {});
+          }
+        } else if (topic === 'privilegeRequired' && payload) {
+          const p = payload as PrivilegePromptPayload;
+          if (p.privilege) {
+            setData((prev) => (prev ? { ...prev, privilege: p.privilege } : prev));
+          }
+          const activeSource =
+            p.source === 'smart_connect' ||
+            p.source === 'one_click_connect' ||
+            p.source === 'order' ||
+            p.source === 'cancel_order' ||
+            p.source === 'close_position';
+          openPrivilegeModal(p.reason, p.target, activeSource);
+        } else if (topic === 'autopilotActivated' && payload) {
+          const ap = payload as { brokerId?: string; allBots?: BotInstance[]; message?: string };
+          if (Array.isArray(ap.allBots)) {
+            setData((prev) => (prev ? { ...prev, bots: ap.allBots as BotInstance[] } : prev));
+          }
+          if (ap.message) {
+            notify(ap.message);
+          }
+          refreshTradingPlan(ap.brokerId || activeBrokerRef.current).catch(() => {});
+        } else if (topic === 'loginWatch' && payload) {
+          const lw = payload as BootstrapData['loginWatch'];
+          if (lw?.needsElevation) {
+            openPrivilegeModal(lw.elevationReason || lw.message, lw.elevatedTarget || lw.brokerLabel, false);
+          }
           if (lw?.phase === 'connected' && lw.account) {
             const nextBid = lw.brokerId || 'ths';
             activeBrokerRef.current = nextBid;
+            prefBrokerRef.current = nextBid;
             setActiveBrokerId(nextBid);
-            notify(lw.message || '已自动接管券商实盘接口！');
-            return {
-              ...prev,
-              loginWatch: lw,
-              account: lw.account,
-              positions: lw.positions ?? [],
-              preferences: { ...prev.preferences, defaultBroker: nextBid },
-            };
+            setData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    loginWatch: lw,
+                    account: lw.account as AccountSnapshot,
+                    positions: lw.positions ?? [],
+                    equityHistory: [],
+                    preferences: { ...prev.preferences, defaultBroker: nextBid },
+                  }
+                : prev
+            );
+            notify(lw.autopilotMessage || lw.message || '已自动接管券商实盘接口！');
+            refreshTradingPlan(nextBid).catch(() => {});
+          } else {
+            setData((prev) => (prev ? { ...prev, loginWatch: lw } : prev));
           }
-          return { ...prev, loginWatch: lw };
-        });
+        }
+      },
+      (connected) => {
+        setWsLive(connected);
+        if (!connected) {
+          wasWsDisconnectedRef.current = true;
+        } else if (wasWsDisconnectedRef.current) {
+          wasWsDisconnectedRef.current = false;
+          // Resync active account & trading plan cleanly after WS reconnection
+          const curBid = activeBrokerRef.current || 'paper';
+          api
+            .getPortfolio(curBid)
+            .then((pf) => {
+              if (activeBrokerRef.current !== curBid || !pf.ok || !pf.account) return;
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      account: pf.account,
+                      positions: pf.positions || [],
+                      equityHistory: pf.equityHistory ?? prev.equityHistory,
+                    }
+                  : prev
+              );
+            })
+            .catch(() => {});
+          refreshTradingPlan(curBid).catch(() => {});
+        }
       }
-    });
+    );
     return stop;
-  }, [maybeAutoPopupUpdate, notify]);
+  }, [maybeAutoPopupUpdate, notify, openPrivilegeModal, refreshTradingPlan]);
 
   const handleSwitchAccount = async (brokerId: string) => {
+    const reqId = ++switchReqIdRef.current;
     // 0ms instant switch from cached snapshot first, then refresh live in background
     let switchedLocally = false;
+    activeBrokerRef.current = brokerId;
+    prefBrokerRef.current = brokerId;
     if (brokerId === 'paper' && paperSnapshotRef.current) {
       const snap = paperSnapshotRef.current;
       setActiveBrokerId('paper');
@@ -287,6 +469,7 @@ export default function App() {
               ...prev,
               account: snap.account,
               positions: snap.positions,
+              equityHistory: snap.equityHistory,
               preferences: { ...prev.preferences, defaultBroker: 'paper' },
             }
           : prev
@@ -301,6 +484,7 @@ export default function App() {
               ...prev,
               account: cached.account,
               positions: cached.positions || [],
+              equityHistory: [],
               preferences: { ...prev.preferences, defaultBroker: brokerId },
             }
           : prev
@@ -308,11 +492,20 @@ export default function App() {
       switchedLocally = true;
     }
 
+    refreshTradingPlan(brokerId).catch(() => {});
+
     try {
       const pf = await api.getPortfolio(brokerId);
+      if (switchReqIdRef.current !== reqId) return;
       if (brokerId === 'paper') {
-        paperSnapshotRef.current = { account: pf.account, positions: pf.positions || [] };
+        paperSnapshotRef.current = {
+          account: pf.account,
+          positions: pf.positions || [],
+          equityHistory: pf.equityHistory || paperSnapshotRef.current?.equityHistory || [],
+        };
       }
+      activeBrokerRef.current = brokerId;
+      prefBrokerRef.current = brokerId;
       setActiveBrokerId(brokerId);
       setData((prev) =>
         prev
@@ -320,7 +513,15 @@ export default function App() {
               ...prev,
               account: pf.account,
               positions: pf.positions || [],
-              orders: pf.orders || prev.orders,
+              equityHistory: pf.equityHistory ?? (brokerId === 'paper' ? prev.equityHistory : []),
+              orders: pf.orders
+                ? [
+                    ...pf.orders,
+                    ...prev.orders.filter(
+                      (o) => (o.brokerId || 'paper').toLowerCase() !== brokerId.toLowerCase()
+                    ),
+                  ]
+                : prev.orders,
               liveSyncPortfolios:
                 brokerId !== 'paper'
                   ? { ...(prev.liveSyncPortfolios || {}), [brokerId]: { account: pf.account, positions: pf.positions || [] } }
@@ -331,9 +532,38 @@ export default function App() {
       );
       api.savePreferences({ defaultBroker: brokerId }).catch(() => {});
     } catch (e: unknown) {
+      if (switchReqIdRef.current !== reqId) return;
       if (!switchedLocally) {
         notify(`切换账户失败：${e instanceof Error ? e.message : String(e)}`);
       }
+    }
+  };
+
+  const handleChangeRiskProfile = async (profile: 'conservative' | 'balanced' | 'aggressive') => {
+    if (riskChanging) return;
+    setRiskChanging(true);
+    try {
+      const res = await api.setRiskProfile(profile, activeBrokerRef.current);
+      if (res.ok) {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                preferences: res.preferences || { ...prev.preferences, riskProfile: profile },
+                risk: res.risk || prev.risk,
+                bots: res.bots || prev.bots,
+              }
+            : prev
+        );
+        if (res.plan) {
+          setTradingPlan(res.plan);
+        }
+        notify(res.message || '已切换交易风险风格，防亏护盾与托管参数已实时生效');
+      }
+    } catch (e: unknown) {
+      notify(`切换风格失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setRiskChanging(false);
     }
   };
 
@@ -341,7 +571,7 @@ export default function App() {
     if (!data) return;
     const next = data.preferences.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
-    setData({ ...data, preferences: { ...data.preferences, theme: next } });
+    setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, theme: next } } : prev));
     await api.savePreferences({ theme: next }).catch(() => {});
   };
 
@@ -349,14 +579,14 @@ export default function App() {
     if (!data) return;
     const next = data.preferences.colorScheme === 'cn_red_up' ? 'intl_green_up' : 'cn_red_up';
     document.documentElement.setAttribute('data-color-scheme', next);
-    setData({ ...data, preferences: { ...data.preferences, colorScheme: next } });
+    setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, colorScheme: next } } : prev));
     await api.savePreferences({ colorScheme: next }).catch(() => {});
   };
 
   const setUIMode = async (next: 'beginner' | 'pro') => {
     if (!data) return;
     document.documentElement.setAttribute('data-ui-mode', next);
-    setData({ ...data, preferences: { ...data.preferences, uiMode: next } });
+    setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, uiMode: next } } : prev));
     if (next === 'beginner' && (tab === 'scripts' || tab === 'strategies')) {
       setTab('overview');
     }
@@ -365,14 +595,18 @@ export default function App() {
   };
 
   const handleToggleKillSwitch = async () => {
-    if (!data) return;
+    if (!data || killSwitchBusy) return;
+    setKillSwitchBusy(true);
     try {
       const next = !data.risk.killSwitchActive;
       const res = await api.setKillSwitch(next);
       setData((prev) => (prev ? { ...prev, risk: res.risk, bots: res.bots } : prev));
+      refreshTradingPlan(activeBrokerRef.current).catch(() => {});
       notify(next ? '已全部暂停！所有自动策略均已停止下单' : '已解除暂停保护，可以正常交易');
     } catch (e: unknown) {
       notify(`操作失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setKillSwitchBusy(false);
     }
   };
 
@@ -380,6 +614,7 @@ export default function App() {
     try {
       const res = await api.createBot(payload);
       setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
+      refreshTradingPlan(activeBrokerRef.current).catch(() => {});
       notify(`已开启自动盯盘：${res.bot.displayName || res.bot.symbol}`);
     } catch (e: unknown) {
       notify(`启动失败: ${e instanceof Error ? e.message : String(e)}`);
@@ -400,8 +635,28 @@ export default function App() {
   }
 
   const uiMode: 'beginner' | 'pro' = data.preferences.uiMode === 'pro' ? 'pro' : 'beginner';
+  const riskProfile: 'conservative' | 'balanced' | 'aggressive' =
+    data.preferences.riskProfile === 'conservative'
+      ? 'conservative'
+      : data.preferences.riskProfile === 'aggressive'
+        ? 'aggressive'
+        : 'balanced';
   const visibleNavItems = NAV_ITEMS.filter((item) => !item.proOnly || uiMode === 'pro');
-  const runningCount = data.bots.filter((b) => b.status === 'running').length;
+  const runningCount = data.bots.filter(
+    (b) => b.status === 'running' && (b.brokerId || 'paper').toLowerCase() === activeBrokerId.toLowerCase()
+  ).length;
+  const connectedRealBrokers = data.brokers.filter(
+    (b) =>
+      b.id !== 'paper' &&
+      b.connected &&
+      (b.mode === 'bridge' ||
+        b.mode === 'native_win32' ||
+        b.mode === 'live' ||
+        b.mode === 'testnet' ||
+        b.mode === 'futures' ||
+        b.mode === 'futures_testnet' ||
+        b.mode === 'live_sync')
+  );
   const pageTitle =
     tab === 'risk'
       ? '安全保护与版本管理'
@@ -465,14 +720,64 @@ export default function App() {
 
       {/* Main Workspace */}
       <div className="qp-main">
-        {/* Ultra-Clean Top Header: Title + Update Button + Emergency Stop + Settings Menu */}
+        {/* Ultra-Clean Top Header: Title + Always-Visible Global Account Switcher + Update + Emergency Stop + Settings */}
         <header className="qp-header">
           <div className="qp-header-left">
             <h1 className="qp-page-title">{pageTitle}</h1>
+            <div className="qp-acct-switcher" title="随时切换模拟盘或不同券商实盘账户">
+              <span className={`qp-acct-dot ${activeBrokerId !== 'paper' ? 'live' : 'paper'}`} />
+              <span className="qp-acct-prefix">切换账户</span>
+              <select
+                id="select-global-account"
+                aria-label="切换交易账户"
+                className="qp-acct-select"
+                value={activeBrokerId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__add_broker__') {
+                    setTab('brokers');
+                    return;
+                  }
+                  handleSwitchAccount(val);
+                }}
+              >
+                {connectedRealBrokers.map((rb) => (
+                  <option key={rb.id} value={rb.id}>
+                    🟢 {rb.meta?.brokerLabel ? `${rb.meta.brokerLabel}实盘` : formatBrokerShortName(rb.id, data.brokers)}
+                  </option>
+                ))}
+                <option value="paper">🧪 免费模拟盘</option>
+                <option value="__add_broker__">➕ 登录/添加其他券商账户...</option>
+              </select>
+            </div>
             {data.risk.killSwitchActive && <span className="qp-tag red">已暂停全部下单</span>}
           </div>
 
           <div className="qp-header-right">
+            {!data.privilege?.isAdmin && data.envScan?.needsElevation && (
+              <button
+                type="button"
+                id="btn-header-elevate"
+                className="qp-btn qp-btn-sm"
+                style={{
+                  borderColor: 'var(--amber)',
+                  background: 'var(--amber-soft)',
+                  color: 'var(--amber)',
+                  fontWeight: 700,
+                }}
+                onClick={() =>
+                  openPrivilegeModal(
+                    data.envScan?.elevationReason ||
+                      '检测到券商交易客户端正在以 Windows 管理员身份运行，点击向系统申请管理员权限即可自动接管。',
+                    data.envScan?.elevatedTarget,
+                    true
+                  )
+                }
+              >
+                🛡️ 申请管理员权限
+              </button>
+            )}
+
             <button
               type="button"
               id="btn-header-update"
@@ -493,9 +798,10 @@ export default function App() {
               type="button"
               id="btn-kill-switch"
               className={`qp-btn qp-btn-sm qp-btn-danger ${data.risk.killSwitchActive ? 'armed' : ''}`}
+              disabled={killSwitchBusy}
               onClick={handleToggleKillSwitch}
             >
-              {data.risk.killSwitchActive ? '恢复自动交易' : '紧急全部停止'}
+              {killSwitchBusy ? '处理中...' : data.risk.killSwitchActive ? '恢复自动交易' : '紧急全部停止'}
             </button>
 
             <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
@@ -587,17 +893,25 @@ export default function App() {
               watchlist={data.watchlist}
               brokers={data.brokers}
               risk={data.risk}
+              riskProfile={riskProfile}
+              riskChanging={riskChanging}
+              tradingPlan={tradingPlan}
+              planLoading={planLoading}
+              marketSession={data.marketSession}
               theme={data.preferences.theme}
               uiMode={uiMode}
               onSwitchAccount={handleSwitchAccount}
+              onChangeRiskProfile={handleChangeRiskProfile}
+              onRefreshPlan={() => refreshTradingPlan(activeBrokerId, riskProfile)}
               onOpenSymbol={(sym) => {
-                setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });
+                setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, activeSymbol: sym } } : prev));
                 setTab('terminal');
               }}
               onBotAction={async (id, action) => {
                 try {
                   const res = await api.botAction(id, action);
                   setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
+                  refreshTradingPlan(activeBrokerId, riskProfile).catch(() => {});
                   if (action === 'run_once') {
                     notify(`已刷新策略状态：${formatBotSignal(res.bot.lastSignal)}`);
                   } else {
@@ -611,6 +925,7 @@ export default function App() {
                 try {
                   const res = await api.deleteBot(id);
                   setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
+                  refreshTradingPlan(activeBrokerId, riskProfile).catch(() => {});
                   notify('已结束并移除该条量化策略');
                 } catch (e: unknown) {
                   notify(`移除失败：${e instanceof Error ? e.message : String(e)}`);
@@ -618,9 +933,10 @@ export default function App() {
               }}
               onStopAllBots={async (deleteAll = false) => {
                 try {
-                  const res = await api.stopAllBots(deleteAll);
+                  const res = await api.stopAllBots(deleteAll, activeBrokerId);
                   setData((prev) => (prev ? { ...prev, bots: res.bots } : prev));
-                  notify(deleteAll ? '已结束并清空全部量化策略' : '已暂停全部量化策略（仍可随时手动买卖）');
+                  refreshTradingPlan(activeBrokerId, riskProfile).catch(() => {});
+                  notify(deleteAll ? '已结束并清空当前账户的全部量化策略' : '已暂停当前账户的全部量化策略（仍可随时手动买卖）');
                 } catch (e: unknown) {
                   notify(`操作失败：${e instanceof Error ? e.message : String(e)}`);
                 }
@@ -643,8 +959,12 @@ export default function App() {
                         }
                       : prev
                   );
-                  if (res.account?.brokerId === 'paper' && res.positions) {
-                    paperSnapshotRef.current = { account: res.account, positions: res.positions };
+                  if (res.account?.brokerId === 'paper' && res.positions && paperSnapshotRef.current) {
+                    paperSnapshotRef.current = {
+                      ...paperSnapshotRef.current,
+                      account: res.account,
+                      positions: res.positions,
+                    };
                   }
                   notify(
                     res.pausedBots && res.pausedBots > 0
@@ -652,6 +972,10 @@ export default function App() {
                       : '✅ 平仓卖出委托已提交'
                   );
                 } catch (e: unknown) {
+                  const elev = extractElevationError(e);
+                  if (elev) {
+                    openPrivilegeModal(elev.reason, elev.target, true);
+                  }
                   notify(`平仓提示：${e instanceof Error ? e.message : String(e)}`);
                 }
               }}
@@ -669,6 +993,10 @@ export default function App() {
                   setData((prev) => (prev ? { ...prev, orders: res.orders } : prev));
                   notify('✅ 已撤销该笔订单');
                 } catch (e: unknown) {
+                  const elev = extractElevationError(e);
+                  if (elev) {
+                    openPrivilegeModal(elev.reason, elev.target, true);
+                  }
                   notify(`撤单提示：${e instanceof Error ? e.message : String(e)}`);
                 }
               }}
@@ -684,6 +1012,7 @@ export default function App() {
               brokers={data.brokers}
               account={data.account}
               activeBrokerId={activeBrokerId}
+              initialRiskProfile={riskProfile}
               smartOrders={data.smartOrders || []}
               webhookToken={data.webhookToken || ''}
               killSwitchActive={data.risk.killSwitchActive}
@@ -691,10 +1020,15 @@ export default function App() {
                 const targetBid = account?.brokerId || activeBrokerRef.current;
                 if (targetBid && targetBid !== activeBrokerRef.current) {
                   activeBrokerRef.current = targetBid;
+                  prefBrokerRef.current = targetBid;
                   setActiveBrokerId(targetBid);
                 }
-                if (targetBid === 'paper' && account && positions) {
-                  paperSnapshotRef.current = { account, positions };
+                if (targetBid === 'paper' && account && positions && paperSnapshotRef.current) {
+                  paperSnapshotRef.current = {
+                    ...paperSnapshotRef.current,
+                    account,
+                    positions,
+                  };
                 }
                 setData((prev) =>
                   prev
@@ -712,13 +1046,14 @@ export default function App() {
                     : prev
                 );
                 notify(msg);
+                refreshTradingPlan(targetBid).catch(() => {});
                 setTab('overview');
               }}
               onSmartOrdersChanged={(smartOrders) => setData((prev) => (prev ? { ...prev, smartOrders } : prev))}
               onWebhookTokenChanged={(webhookToken) => setData((prev) => (prev ? { ...prev, webhookToken } : prev))}
               onNotify={notify}
               onOpenSymbol={(sym) => {
-                setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });
+                setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, activeSymbol: sym } } : prev));
                 setTab('terminal');
               }}
               onOpenConnectWizard={() => setTab('brokers')}
@@ -735,26 +1070,31 @@ export default function App() {
               account={data.account}
               positions={data.positions}
               orders={data.orders}
+              killSwitchActive={data.risk.killSwitchActive}
               theme={data.preferences.theme}
               colorScheme={data.preferences.colorScheme}
               uiMode={uiMode}
               onSelectSymbol={(sym) => {
-                setData({ ...data, preferences: { ...data.preferences, activeSymbol: sym } });
+                setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, activeSymbol: sym } } : prev));
                 api.savePreferences({ activeSymbol: sym }).catch(() => {});
               }}
               onSelectInterval={(iv) => {
-                setData({ ...data, preferences: { ...data.preferences, activeInterval: iv } });
+                setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, activeInterval: iv } } : prev));
                 api.savePreferences({ activeInterval: iv }).catch(() => {});
               }}
-              onWatchlistChanged={(watchlist) => setData({ ...data, watchlist })}
+              onWatchlistChanged={(watchlist) => setData((prev) => (prev ? { ...prev, watchlist } : prev))}
               onOrderSuccess={async (acct, positions) => {
                 try {
                   const curBid = activeBrokerRef.current;
                   const pf = await api.getPortfolio(curBid);
-                  if (acct?.brokerId === 'paper' && positions) {
-                    paperSnapshotRef.current = { account: acct, positions };
-                  } else if (curBid === 'paper' && pf.account && pf.positions) {
-                    paperSnapshotRef.current = { account: pf.account, positions: pf.positions };
+                  if (acct?.brokerId === 'paper' && positions && paperSnapshotRef.current) {
+                    paperSnapshotRef.current = { ...paperSnapshotRef.current, account: acct, positions };
+                  } else if (curBid === 'paper' && pf.account && pf.positions && paperSnapshotRef.current) {
+                    paperSnapshotRef.current = {
+                      ...paperSnapshotRef.current,
+                      account: pf.account,
+                      positions: pf.positions,
+                    };
                   }
                   const sameBroker = !acct?.brokerId || acct.brokerId === curBid;
                   setData((prev) =>
@@ -763,14 +1103,23 @@ export default function App() {
                           ...prev,
                           account: sameBroker ? acct || pf.account : pf.account,
                           positions: sameBroker ? positions || pf.positions : pf.positions,
-                          orders: pf.orders,
+                          orders: pf.orders
+                            ? [
+                                ...pf.orders,
+                                ...prev.orders.filter(
+                                  (o) => (o.brokerId || 'paper').toLowerCase() !== curBid.toLowerCase()
+                                ),
+                              ]
+                            : prev.orders,
                         }
                       : prev
                   );
+                  refreshTradingPlan(curBid).catch(() => {});
                 } catch (e: unknown) {
                   notify(`刷新持仓提示：${e instanceof Error ? e.message : String(e)}`);
                 }
               }}
+              onPrivilegeRequired={openPrivilegeModal}
               onNotify={notify}
             />
           )}
@@ -794,7 +1143,7 @@ export default function App() {
               marketPresets={data.marketPresets}
               watchlist={data.watchlist}
               theme={data.preferences.theme}
-              onScriptsChanged={(scripts) => setData({ ...data, scripts })}
+              onScriptsChanged={(scripts) => setData((prev) => (prev ? { ...prev, scripts } : prev))}
               onDeployBot={handleDeployBot}
               onNotify={notify}
             />
@@ -807,6 +1156,7 @@ export default function App() {
               initialBridges={data.bridges}
               envScan={data.envScan}
               loginWatch={data.loginWatch}
+              privilege={data.privilege}
               liveSyncPortfolios={data.liveSyncPortfolios}
               quotes={quotes}
               watchlist={data.watchlist}
@@ -814,28 +1164,46 @@ export default function App() {
               aiProviders={data.aiProviders}
               uiMode={uiMode}
               onBrokersChanged={(brokers) => setData((prev) => (prev ? { ...prev, brokers } : prev))}
-              onAccountConnected={(account, positions, watchlist) => {
+              onAccountConnected={(account, positions, watchlist, autopilotBots) => {
                 const bid = account.brokerId || 'ths';
                 const nextPos = positions ?? [];
                 activeBrokerRef.current = bid;
+                prefBrokerRef.current = bid;
                 setActiveBrokerId(bid);
-                setData((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        account,
-                        positions: nextPos,
-                        watchlist: watchlist ?? prev.watchlist,
-                        liveSyncPortfolios:
-                          bid !== 'paper'
-                            ? { ...(prev.liveSyncPortfolios || {}), [bid]: { account, positions: nextPos } }
-                            : prev.liveSyncPortfolios,
-                        preferences: { ...prev.preferences, defaultBroker: bid },
-                      }
-                    : prev
-                );
+                setData((prev) => {
+                  if (!prev) return prev;
+                  let nextBots = prev.bots.map((b) =>
+                    bid !== 'paper' && (b.brokerId || 'paper') === 'paper' && b.status === 'running'
+                      ? { ...b, status: 'paused', lastReason: '已切换到真实券商账户，自动暂停模拟盘策略' }
+                      : b
+                  );
+                  if (autopilotBots && autopilotBots.length > 0) {
+                    const replacedKeys = new Set(
+                      autopilotBots.map((b) => `${b.brokerId.toLowerCase()}:${b.symbol.toLowerCase()}`)
+                    );
+                    nextBots = [
+                      ...nextBots.filter((b) => !replacedKeys.has(`${b.brokerId.toLowerCase()}:${b.symbol.toLowerCase()}`)),
+                      ...autopilotBots,
+                    ];
+                  }
+                  return {
+                    ...prev,
+                    account,
+                    positions: nextPos,
+                    equityHistory: bid === 'paper' ? prev.equityHistory : [],
+                    watchlist: watchlist ?? prev.watchlist,
+                    bots: nextBots,
+                    liveSyncPortfolios:
+                      bid !== 'paper'
+                        ? { ...(prev.liveSyncPortfolios || {}), [bid]: { account, positions: nextPos } }
+                        : prev.liveSyncPortfolios,
+                    preferences: { ...prev.preferences, defaultBroker: bid },
+                  };
+                });
                 api.savePreferences({ defaultBroker: bid }).catch(() => {});
+                refreshTradingPlan(bid).catch(() => {});
               }}
+              onPrivilegeRequired={openPrivilegeModal}
               onSwitchToAccount={async (bid) => {
                 await handleSwitchAccount(bid);
                 setTab('overview');
@@ -851,26 +1219,29 @@ export default function App() {
               risk={data.risk}
               auditEvents={data.auditEvents}
               updater={data.updater}
-              onRiskChanged={(risk) => setData({ ...data, risk })}
-              onUpdaterChanged={(updater) => setData({ ...data, updater })}
+              onRiskChanged={(risk) => setData((prev) => (prev ? { ...prev, risk } : prev))}
+              onUpdaterChanged={(updater) => setData((prev) => (prev ? { ...prev, updater } : prev))}
               onOpenUpdateModal={() => setUpdateModalOpen(true)}
               onPaperReset={async () => {
                 try {
                   const res = await api.resetPaper(1000000);
                   activeBrokerRef.current = 'paper';
+                  prefBrokerRef.current = 'paper';
                   setActiveBrokerId('paper');
-                  paperSnapshotRef.current = { account: res.account, positions: [] };
+                  paperSnapshotRef.current = { account: res.account, positions: [], equityHistory: [] };
                   setData((prev) =>
                     prev
                       ? {
                           ...prev,
                           account: res.account,
                           positions: [],
+                          equityHistory: [],
                           preferences: { ...prev.preferences, defaultBroker: 'paper' },
                         }
                       : prev
                   );
                   api.savePreferences({ defaultBroker: 'paper' }).catch(() => {});
+                  refreshTradingPlan('paper').catch(() => {});
                   notify('免费模拟盘已重置为 ¥1,000,000');
                 } catch (e: unknown) {
                   notify(`重置模拟盘失败：${e instanceof Error ? e.message : String(e)}`);
@@ -887,7 +1258,19 @@ export default function App() {
         open={updateModalOpen}
         updater={data.updater}
         onUpdaterChanged={(updater) => setData((prev) => (prev ? { ...prev, updater } : prev))}
+        onPrivilegeRequired={openPrivilegeModal}
         onClose={handleCloseUpdateModal}
+        onNotify={notify}
+      />
+
+      {/* Explicit Zero-Silent OS Administrator Privilege Request Modal */}
+      <PrivilegeModal
+        open={privilegeModal.open}
+        reason={privilegeModal.reason}
+        target={privilegeModal.target}
+        privilege={data.privilege}
+        autoTrigger={privilegeModal.autoTrigger}
+        onClose={() => setPrivilegeModal((prev) => ({ ...prev, open: false, autoTrigger: false }))}
         onNotify={notify}
       />
 

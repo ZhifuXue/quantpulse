@@ -1,0 +1,493 @@
+package autopilot
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"quantpulse/internal/indicators"
+	"quantpulse/internal/market"
+	"quantpulse/internal/strategy"
+	"quantpulse/internal/types"
+)
+
+// TradingPlanItem describes the exact next-open / live autonomous trading plan for one managed symbol.
+type TradingPlanItem struct {
+	Symbol          string            `json:"symbol"`
+	DisplayName     string            `json:"displayName"`
+	Market          types.MarketClass `json:"market"`
+	BotID           string            `json:"botId,omitempty"`
+	BotStatus       string            `json:"botStatus"`
+	HeldQty         float64           `json:"heldQty"`
+	AvgCost         float64           `json:"avgCost"`
+	CurrentPrice    float64           `json:"currentPrice"`
+	PlannedAction   string            `json:"plannedAction"` // BUY | SELL | HOLD_PROFIT | PROTECT_CASH
+	ActionLabel     string            `json:"actionLabel"`
+	PlannedBudget   float64           `json:"plannedBudget"`
+	PlannedQty      float64           `json:"plannedQty"`
+	MaxBuyPrice     float64           `json:"maxBuyPrice,omitempty"`
+	StopLossPrice   float64           `json:"stopLossPrice,omitempty"`
+	BreakevenPrice  float64           `json:"breakevenPrice,omitempty"`
+	TakeProfitPrice float64           `json:"takeProfitPrice,omitempty"`
+	Confidence      float64           `json:"confidence"`
+	PlainReason     string            `json:"plainReason"`
+}
+
+// TradingPlanSnapshot is the complete transparent next-open / live trading plan shown on the Homepage.
+type TradingPlanSnapshot struct {
+	BrokerID         string                   `json:"brokerId"`
+	RiskProfile      string                   `json:"riskProfile"`
+	RiskProfileLabel string                   `json:"riskProfileLabel"`
+	MarketSession    market.MarketSessionInfo `json:"marketSession"`
+	AutoOpenArmed    bool                     `json:"autoOpenArmed"`
+	RunningBotsCount int                      `json:"runningBotsCount"`
+	Summary          string                   `json:"summary"`
+	CapitalGuards    []string                 `json:"capitalGuards"`
+	Items            []TradingPlanItem        `json:"items"`
+	GeneratedAt      int64                    `json:"generatedAt"`
+}
+
+// RiskProfileParams maps conservative / balanced / aggressive to exact riskLevel, equity deployment %,
+// hard per-position stop floor, and breakeven profit-lock threshold.
+func RiskProfileParams(profile string) (label string, riskLevel int, deployPct float64, hardStopPct float64, breakevenTriggerPct float64) {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "conservative":
+		return "稳健保本型", 35, 0.45, 0.035, 0.025
+	case "balanced":
+		return "均衡成长型", 65, 0.68, 0.055, 0.032
+	default:
+		return "进取猛攻型", 88, 0.86, 0.075, 0.038
+	}
+}
+
+func hardStopForRiskLevel(riskLevel int) (hardStopPct float64, breakevenTriggerPct float64) {
+	switch {
+	case riskLevel <= 45:
+		return 0.035, 0.025
+	case riskLevel <= 72:
+		return 0.055, 0.032
+	default:
+		return 0.075, 0.038
+	}
+}
+
+// computeCapitalShieldStop returns the strictest protective stop-loss price combining:
+//  1. Hard capital floor relative to real AvgCost (never lets a small loss snowball into a deep trap)
+//  2. Tiered Breakeven & Profit-Lock Ratchet (+2.5~3.8% => lock cost+0.3%, +8% => lock 55% profit, +15% => lock 72% profit)
+//  3. Existing trailing stop ratchet (strictly monotonic upward for longs!)
+func computeCapitalShieldStop(avgCost, lastPrice, existingStop, strategySLPct float64, riskLevel int) (stopPrice float64, tierNote string) {
+	return computeCapitalShieldStopForMarket(avgCost, lastPrice, existingStop, strategySLPct, riskLevel, types.MarketCNStock)
+}
+
+func computeCapitalShieldStopForMarket(avgCost, lastPrice, existingStop, strategySLPct float64, riskLevel int, mkt types.MarketClass) (stopPrice float64, tierNote string) {
+	if lastPrice <= 0 {
+		return existingStop, ""
+	}
+	hardStopPct, beTrigger := hardStopForRiskLevel(riskLevel)
+	stopPrice = existingStop
+
+	if strategySLPct > 0 && strategySLPct < 0.25 {
+		cand := lastPrice * (1.0 - strategySLPct)
+		if cand > stopPrice {
+			stopPrice = cand
+		}
+	}
+
+	if avgCost > 0 {
+		hardFloor := avgCost * (1.0 - hardStopPct)
+		if hardFloor > stopPrice {
+			stopPrice = hardFloor
+			tierNote = fmt.Sprintf("硬止损保护 (-%.1f%%)", hardStopPct*100)
+		}
+		beBuffer := 1.003 // Covers round-trip fees + stamp duty for CN/US/Crypto/FX
+		if mkt == types.MarketHKStock {
+			beBuffer = 1.005 // Covers HK double-sided 0.1% stamp duty + levy + commission
+		}
+		gainPct := (lastPrice - avgCost) / avgCost
+		if gainPct >= 0.15 {
+			lock := avgCost + (lastPrice-avgCost)*0.72
+			if lock > stopPrice {
+				stopPrice = lock
+				tierNote = "高盈锁利 72% 利润"
+			}
+		} else if gainPct >= 0.08 {
+			lock := avgCost + (lastPrice-avgCost)*0.55
+			if lock > stopPrice {
+				stopPrice = lock
+				tierNote = "移动止盈锁 55% 利润"
+			}
+		} else if gainPct >= beTrigger {
+			lock := avgCost * beBuffer
+			if lock > stopPrice {
+				stopPrice = lock
+				tierNote = "已触发保本护盾（绝不倒亏）"
+			}
+		}
+	}
+	return stopPrice, tierNote
+}
+
+func roundPlanQty(mkt types.MarketClass, raw float64) float64 {
+	if raw <= 0 {
+		return 0
+	}
+	switch mkt {
+	case types.MarketCNStock:
+		return math.Floor(raw/100.0) * 100.0
+	case types.MarketHKStock:
+		if raw >= 100 {
+			return math.Floor(raw/100.0) * 100.0
+		}
+		return math.Floor(raw)
+	case types.MarketUSStock:
+		return math.Floor(raw)
+	default:
+		return math.Round(raw*10000) / 10000
+	}
+}
+
+// BuildTradingPlan constructs a live, real-data next-open / intraday trading plan for the active broker
+// so the user always sees EXACTLY what QuantPulse will buy/sell/protect when the market opens.
+func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile string) TradingPlanSnapshot {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" {
+		bid = "paper"
+	}
+	if strings.TrimSpace(riskProfile) == "" {
+		riskProfile = d.store.Snapshot().Preferences.RiskProfile
+		if riskProfile == "" {
+			riskProfile = "balanced"
+		}
+	}
+	profLabel, profRiskLvl, deployPct, hardStopPct, beTrigger := RiskProfileParams(riskProfile)
+	killActive := d.guardian.Config().KillSwitchActive
+
+	// Collect bots strictly for this brokerID (zero paper/live mixing!)
+	allBots := d.ListBots()
+	var brokerBots []types.BotInstance
+	runningCount := 0
+	for _, b := range allBots {
+		if !strings.EqualFold(b.BrokerID, bid) {
+			continue
+		}
+		brokerBots = append(brokerBots, b)
+		if b.Status == "running" {
+			runningCount++
+		}
+	}
+	sort.Slice(brokerBots, func(i, j int) bool {
+		if brokerBots[i].Status != brokerBots[j].Status {
+			return brokerBots[i].Status == "running"
+		}
+		return brokerBots[i].Symbol < brokerBots[j].Symbol
+	})
+
+	// Fetch active broker snapshot & holdings
+	var acct types.AccountSnapshot
+	var positions []types.Position
+	if ad, err := d.brokers.Get(bid); err == nil {
+		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		if a, aerr := ad.GetAccount(pctx); aerr == nil {
+			acct = a
+		}
+		if pos, perr := ad.GetPositions(pctx); perr == nil {
+			positions = pos
+		}
+		cancel()
+	}
+	posMap := make(map[string]types.Position, len(positions))
+	for _, p := range positions {
+		if math.Abs(p.Quantity) > 1e-8 {
+			posMap[market.CanonicalSymbol(p.Symbol, p.Market)] = p
+		}
+	}
+
+	// Determine primary market session (from active bots or broker default)
+	primaryMkt := market.PrimaryMarketForBroker(bid)
+	if len(brokerBots) > 0 {
+		primaryMkt = brokerBots[0].Market
+	} else if len(positions) > 0 {
+		primaryMkt = positions[0].Market
+	}
+	sess := market.MarketSessionNow(primaryMkt)
+
+	// Build candidate list: all bots for this broker + any real holdings not yet covered by a bot
+	type planTarget struct {
+		bot *types.BotInstance
+		pos *types.Position
+		sym string
+		nam string
+		mkt types.MarketClass
+	}
+	var targets []planTarget
+	seen := make(map[string]bool)
+	for i := range brokerBots {
+		b := brokerBots[i]
+		k := market.CanonicalSymbol(b.Symbol, b.Market)
+		seen[k] = true
+		var pPtr *types.Position
+		if p, ok := posMap[k]; ok {
+			cp := p
+			pPtr = &cp
+		}
+		targets = append(targets, planTarget{bot: &b, pos: pPtr, sym: b.Symbol, nam: b.DisplayName, mkt: b.Market})
+	}
+	for _, p := range positions {
+		if math.Abs(p.Quantity) <= 1e-8 {
+			continue
+		}
+		k := market.CanonicalSymbol(p.Symbol, p.Market)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		cp := p
+		targets = append(targets, planTarget{pos: &cp, sym: p.Symbol, nam: p.DisplayName, mkt: p.Market})
+	}
+
+	equity := acct.Equity
+	if equity <= 0 {
+		equity = acct.Cash
+	}
+	if equity <= 0 && bid == "paper" {
+		equity = 100000
+	}
+
+	items := make([]TradingPlanItem, 0, len(targets))
+	preferredSrc := ""
+	if bid == "tencent" || bid == "ths" || bid == "binance" || bid == "okx" {
+		preferredSrc = bid
+	}
+
+	for _, tg := range targets {
+		item := TradingPlanItem{
+			Symbol:      tg.sym,
+			DisplayName: tg.nam,
+			Market:      tg.mkt,
+			BotStatus:   "unmanaged",
+		}
+		if item.DisplayName == "" {
+			item.DisplayName = tg.sym
+		}
+		var riskLvl = profRiskLvl
+		var budget = math.Round((equity * deployPct) / math.Max(1, float64(len(targets))))
+		var existingStop float64
+		var interval = strategy.ProfileForMarket(tg.mkt).OptimalInterval
+		if tg.bot != nil {
+			item.BotID = tg.bot.ID
+			item.BotStatus = tg.bot.Status
+			riskLvl = tg.bot.RiskLevel
+			if tg.bot.AllocatedCash > 0 {
+				if equity > 0 {
+					budget = math.Min(tg.bot.AllocatedCash, equity)
+				} else {
+					budget = tg.bot.AllocatedCash
+				}
+			}
+			existingStop = tg.bot.TrailingStopPrice
+			if tg.bot.Interval != "" {
+				interval = tg.bot.Interval
+			}
+		}
+		if tg.pos != nil {
+			item.HeldQty = tg.pos.Quantity
+			item.AvgCost = tg.pos.AvgCost
+			if tg.pos.CurrentPrice > 0 {
+				item.CurrentPrice = tg.pos.CurrentPrice
+			}
+		}
+
+		// Pull latest real K-lines (240 bars to match live daemon EMA110/135 warmup!) + quote cleanly
+		kctx, kcancel := context.WithTimeout(ctx, 4*time.Second)
+		bars, _, berr := d.router.GetKlines(kctx, tg.sym, interval, 240, preferredSrc)
+		q, _ := d.router.GetQuote(kctx, tg.sym, preferredSrc)
+		kcancel()
+
+		price := q.Price
+		if price <= 0 && len(bars) > 0 {
+			price = bars[len(bars)-1].Close
+		}
+		if price <= 0 {
+			price = item.CurrentPrice
+		}
+		if price <= 0 && item.AvgCost > 0 {
+			price = item.AvgCost
+		}
+		item.CurrentPrice = price
+		if q.DisplayName != "" && (item.DisplayName == "" || item.DisplayName == item.Symbol) {
+			item.DisplayName = q.DisplayName
+		}
+
+		curWeight := 0.0
+		if budget > 0 && price > 0 && item.HeldQty > 0 {
+			curWeight = (item.HeldQty * price) / budget
+		}
+
+		var sig types.Signal
+		if berr == nil && len(bars) >= 35 {
+			var evalBot types.BotInstance
+			if tg.bot != nil {
+				evalBot = *tg.bot
+			} else {
+				evalBot = types.BotInstance{
+					Symbol:      tg.sym,
+					DisplayName: item.DisplayName,
+					Market:      tg.mkt,
+					StrategyID:  "symbol_apex_fusion",
+					RiskLevel:   riskLvl,
+				}
+			}
+			s, serr := d.evaluateStrategy(ctx, evalBot, bars, curWeight)
+			if serr == nil {
+				sig = strategy.ApplyExtremeRiskGovernor(s, riskLvl, curWeight, acct.DrawdownPct)
+			}
+		}
+
+		slPct := sig.StopLossPct
+		if slPct <= 0 {
+			slPct = hardStopPct
+		}
+		if slPct > hardStopPct*1.35 {
+			slPct = hardStopPct * 1.35
+		}
+
+		// Compute clear prices & plain-Chinese next-open execution plan
+		openPrefix := "盘中实时监测"
+		if !sess.IsOpen {
+			openPrefix = fmt.Sprintf("%s自动执行", sess.NextOpenLabel)
+		}
+
+		item.Confidence = sig.Confidence
+		if item.Confidence <= 0 {
+			item.Confidence = 0.72
+		}
+
+		switch {
+		case item.HeldQty > 1e-8 && (sig.Action == "CLOSE" || sig.Action == "SELL"):
+			item.PlannedAction = "SELL"
+			item.ActionLabel = "🔴 计划止盈/止损卖出"
+			item.PlannedQty = item.HeldQty
+			item.PlannedBudget = math.Round(item.HeldQty * price)
+			stopPx, _ := computeCapitalShieldStopForMarket(item.AvgCost, price, existingStop, 0, riskLvl, tg.mkt)
+			item.StopLossPrice = stopPx
+			item.PlainReason = fmt.Sprintf("%s：触发离场信号（%s），将自动卖出 %.0f 股锁定收益并防范回撤。", openPrefix, plainSignalText(sig.Reason), item.HeldQty)
+
+		case item.HeldQty > 1e-8:
+			item.PlannedAction = "HOLD_PROFIT"
+			item.ActionLabel = "🛡️ 持仓移动止盈保护"
+			stopPx, tierNote := computeCapitalShieldStopForMarket(item.AvgCost, price, existingStop, 0, riskLvl, tg.mkt)
+			item.StopLossPrice = stopPx
+			if item.AvgCost > 0 {
+				item.BreakevenPrice = item.AvgCost * (1.0 + beTrigger)
+				item.TakeProfitPrice = item.AvgCost * 1.12
+			} else if price > 0 {
+				item.TakeProfitPrice = price * 1.10
+			}
+			extra := ""
+			if tierNote != "" {
+				extra = "（" + tierNote + "）"
+			}
+			item.PlainReason = fmt.Sprintf("%s：继续持有 %.0f 股，严守保护止损线 %.3f%s；跌破立即自动平仓止损，上涨自动抬高止盈线锁利润。",
+				openPrefix, item.HeldQty, stopPx, extra)
+
+		case sig.Action == "BUY" && price > 0:
+			targetW := math.Min(0.92, math.Max(0.15, sig.TargetWeight))
+			planAmt := math.Min(budget*targetW, math.Max(acct.BuyingPower*0.95, 0))
+			if planAmt <= 0 {
+				planAmt = budget * targetW
+			}
+			qty := roundPlanQty(tg.mkt, planAmt/price)
+			maxChase := price * 1.038 // Never chase > +3.8% opening gap!
+			stopPx := price * (1.0 - math.Min(slPct, hardStopPct))
+			tpPx := price * 1.10
+			bePx := price * (1.0 + beTrigger)
+
+			if qty <= 0 && tg.mkt == types.MarketCNStock {
+				item.PlannedAction = "PROTECT_CASH"
+				item.ActionLabel = "🧊 资金不足1手 · 暂观望"
+				item.PlainReason = fmt.Sprintf("当前可用资金不足买入 100 股（约需 ¥%.0f），不会勉强下单。", price*100)
+			} else {
+				item.PlannedAction = "BUY"
+				item.ActionLabel = "🟢 计划开盘逢低买入"
+				item.PlannedBudget = math.Round(qty * price)
+				item.PlannedQty = qty
+				item.MaxBuyPrice = maxChase
+				item.StopLossPrice = stopPx
+				item.BreakevenPrice = bePx
+				item.TakeProfitPrice = tpPx
+				item.PlainReason = fmt.Sprintf("%s：多因子共振买点（%s），若开盘价不高于 %.3f（防高开追套）自动买入 %.0f 股（约 ¥%.0f），同步挂载硬止损 %.3f 与涨超 +%.1f%% 自动保本锁。",
+					openPrefix, plainSignalText(sig.Reason), maxChase, qty, qty*price, stopPx, beTrigger*100)
+			}
+
+		default:
+			item.PlannedAction = "PROTECT_CASH"
+			item.ActionLabel = "🧊 空仓避险 · 等待高胜率买点"
+			item.PlannedBudget = math.Round(budget)
+			if len(bars) >= 20 && price > 0 {
+				closes := indicators.Closes(bars)
+				ema20 := indicators.EMA(closes, 20)
+				if len(ema20) > 0 && ema20[len(ema20)-1] > 0 {
+					item.MaxBuyPrice = ema20[len(ema20)-1]
+				}
+			}
+			why := plainSignalText(sig.Reason)
+			if why == "" {
+				why = "趋势未确认或震荡噪音偏高"
+			}
+			item.PlainReason = fmt.Sprintf("%s：为保本金暂不盲目追买（%s），开盘后持续每 15 秒扫描，仅在量价放量共振且不追高时自动建仓。", openPrefix, why)
+		}
+
+		items = append(items, item)
+	}
+
+	armed := runningCount > 0 && !killActive
+	var summary string
+	if killActive {
+		summary = "⚠️ 当前处于「紧急全部停止」保护状态，不会自动下单；解除暂停后即按计划执行。"
+	} else if !sess.IsOpen {
+		if armed {
+			summary = fmt.Sprintf("🌙 %s，%s瞬间将自动唤醒重连并按下方 %d 只标的计划全自动执行（已开启 4 道防亏本金护盾，保持电脑开机即可）。",
+				sess.StatusLabel, sess.NextOpenLabel, runningCount)
+		} else {
+			summary = fmt.Sprintf("🌙 %s，%s。点上方策略「继续运行」或「一键自动炒股」即可预约开盘自动交易。", sess.StatusLabel, sess.NextOpenLabel)
+		}
+	} else if armed {
+		summary = fmt.Sprintf("🟢 %s，%d 个全自动策略正在按【%s】实时盯盘买卖，4 道防亏护盾全开。", sess.StatusLabel, runningCount, profLabel)
+	} else {
+		summary = fmt.Sprintf("🟢 %s，当前无运行中托管策略。", sess.StatusLabel)
+	}
+
+	guards := []string{
+		fmt.Sprintf("单票硬止损底线 -%.1f%%（绝不深套）", hardStopPct*100),
+		fmt.Sprintf("浮盈达 +%.1f%% 自动上移保本线（绝不倒亏）", beTrigger*100),
+		"A股高开超 +4.2% 自动拒追（防 T+1 日内被套）",
+		"同股当日止损后自动冷静停买（防反复打脸）",
+	}
+
+	return TradingPlanSnapshot{
+		BrokerID:         bid,
+		RiskProfile:      riskProfile,
+		RiskProfileLabel: profLabel,
+		MarketSession:    sess,
+		AutoOpenArmed:    armed,
+		RunningBotsCount: runningCount,
+		Summary:          summary,
+		CapitalGuards:    guards,
+		Items:            items,
+		GeneratedAt:      time.Now().UTC().Unix(),
+	}
+}
+
+func plainSignalText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "多专家融合信号确认"
+	}
+	if len([]rune(s)) > 48 {
+		return string([]rune(s)[:48]) + "..."
+	}
+	return s
+}

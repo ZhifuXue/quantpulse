@@ -78,6 +78,11 @@ func (s *Server) handleSmartOrderAction(w http.ResponseWriter, r *http.Request) 
 
 // handleWebhookConfig returns or rotates the per-install TradingView / TDX external signal Webhook secret token.
 func (s *Server) handleWebhookConfig(w http.ResponseWriter, r *http.Request) {
+	host := strings.TrimSpace(r.Host)
+	if host == "" {
+		host = "127.0.0.1:18890"
+	}
+	endpoint := "http://" + host + "/api/webhook/signal"
 	switch r.Method {
 	case http.MethodGet:
 		snap := s.Store.Snapshot()
@@ -88,7 +93,7 @@ func (s *Server) handleWebhookConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"webhookToken": tok,
-			"endpoint":     "http://127.0.0.1:18890/api/webhook/signal",
+			"endpoint":     endpoint,
 		})
 	case http.MethodPost:
 		tok := s.Store.RotateWebhookToken()
@@ -96,11 +101,15 @@ func (s *Server) handleWebhookConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"webhookToken": tok,
-			"endpoint":     "http://127.0.0.1:18890/api/webhook/signal",
+			"endpoint":     endpoint,
 		})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "GET or POST required")
 	}
+}
+
+func isBadWebhookNum(v float64) bool {
+	return math.IsNaN(v) || math.IsInf(v, 0) || v < 0
 }
 
 // handleWebhookSignal accepts authenticated TradingView Pine Script / 同花顺 / 通达信 / Python webhook JSON alerts
@@ -130,6 +139,11 @@ func (s *Server) handleWebhookSignal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "JSON 格式解析失败: "+err.Error())
 		return
 	}
+	if isBadWebhookNum(payload.Quantity) || isBadWebhookNum(payload.Amount) || isBadWebhookNum(payload.Price) ||
+		isBadWebhookNum(payload.StopLoss) || isBadWebhookNum(payload.TakeProfit) {
+		writeErr(w, http.StatusBadRequest, "委托数量、金额或价格包含非法数值（不能为负数或 NaN/Inf）")
+		return
+	}
 
 	snap := s.Store.Snapshot()
 	expected := snap.WebhookToken
@@ -156,10 +170,8 @@ func (s *Server) handleWebhookSignal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "缺少标的代码 symbol / ticker")
 		return
 	}
-	brokerID := strings.TrimSpace(payload.BrokerID)
-	if brokerID == "" {
-		brokerID = snap.Preferences.DefaultBroker
-	}
+	// Safety: require explicit brokerId for real-broker execution; omitted brokerId safely defaults to paper
+	brokerID := strings.ToLower(strings.TrimSpace(payload.BrokerID))
 	if brokerID == "" {
 		brokerID = "paper"
 	}
@@ -191,9 +203,10 @@ func (s *Server) handleWebhookSignal(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadGateway, "查询持仓失败: "+err.Error())
 			return
 		}
+		targetCanon := market.CanonicalSymbol(sym, mkt)
 		var found *types.Position
 		for i := range positions {
-			if strings.EqualFold(positions[i].Symbol, sym) {
+			if market.CanonicalSymbol(positions[i].Symbol, positions[i].Market) == targetCanon {
 				cp := positions[i]
 				found = &cp
 				break
@@ -203,16 +216,23 @@ func (s *Server) handleWebhookSignal(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "当前无该标的持仓，已忽略平仓信号"})
 			return
 		}
+		sym = found.Symbol
+		mkt = found.Market
+		avail := math.Abs(found.Quantity)
 		if found.Quantity > 0 {
 			side = types.SideSell
+			if mkt == types.MarketCNStock && s.Guardian.Config().EnforceCN_TPlus1 {
+				avail = found.AvailableQty
+				if avail <= 0 {
+					writeErr(w, http.StatusUnprocessableEntity, "A 股 T+1 规则：该股今日新买入（可卖 0 股），明日开盘即可卖出")
+					return
+				}
+			}
 		} else {
 			side = types.SideBuy
 		}
-		if qty <= 0 {
-			qty = math.Abs(found.Quantity)
-			if mkt == types.MarketCNStock && found.AvailableQty > 0 {
-				qty = found.AvailableQty
-			}
+		if qty <= 0 || qty > avail {
+			qty = avail
 		}
 	default:
 		writeErr(w, http.StatusBadRequest, "无效的信号指令 action（支持 buy / sell / close）")
@@ -222,7 +242,7 @@ func (s *Server) handleWebhookSignal(w http.ResponseWriter, r *http.Request) {
 	if qty <= 0 && payload.Amount > 0 {
 		px := payload.Price
 		if px <= 0 {
-			if q, err := s.Router.GetQuote(r.Context(), sym, ""); err == nil && q.Price > 0 {
+			if q, err := s.Router.GetQuote(r.Context(), sym, ""); err == nil && q.Price > 0 && (brokerID == "paper" || q.Source != "offline_sim") {
 				px = q.Price
 			}
 		}
@@ -273,21 +293,36 @@ func (s *Server) handleWebhookSignal(w http.ResponseWriter, r *http.Request) {
 
 	var acct types.AccountSnapshot
 	var positions []types.Position
+	hasAcct := false
+	hasPos := false
 	if ad, aerr := s.Brokers.Get(brokerID); aerr == nil {
-		acct, _ = ad.GetAccount(r.Context())
-		positions, _ = ad.GetPositions(r.Context())
+		if a, err := ad.GetAccount(r.Context()); err == nil {
+			acct = a
+			hasAcct = true
+		}
+		if ps, err := ad.GetPositions(r.Context()); err == nil {
+			positions = ps
+			hasPos = true
+		}
 	}
 	s.Broadcast("orders", s.Store.Snapshot().Orders)
-	if acct.BrokerID != "" {
+	if hasAcct && acct.BrokerID != "" {
 		s.Broadcast("account", acct)
+	}
+	if hasPos {
 		s.Broadcast("positions", positions)
 	}
 	s.Store.AppendAudit("TRADE", "ORDER", fmt.Sprintf("外部 Webhook 自动下单成功：%s %s %.4f", side, sym, ord.Quantity), reason)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"order":     ord,
-		"risk":      riskRes,
-		"account":   acct,
-		"positions": positions,
-	})
+	resp := map[string]any{
+		"ok":    true,
+		"order": ord,
+		"risk":  riskRes,
+	}
+	if hasAcct {
+		resp["account"] = acct
+	}
+	if hasPos {
+		resp["positions"] = positions
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

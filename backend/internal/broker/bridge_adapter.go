@@ -275,15 +275,18 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 		}
 		msg := fmt.Sprintf("免翻墙直连成功！同花顺/国内行情通道延迟 %dms（%s %.2f）", lat, q.DisplayName, q.Price)
 		if mode == "native_win32" {
-			info := DetectNativeWin32Broker()
+			info := DetectNativeWin32BrokerFor(label)
 			if info.Found {
 				if acct, pos, nerr := NativeWin32ReadPortfolio(ctx, a.id, label); nerr == nil {
 					msg += fmt.Sprintf(" + 原生免Python直连已接管【%s】（总资产 ¥%.2f · %d 只实盘持仓）", info.WindowTitle, acct.Equity, len(pos))
 				} else {
+					if _, isElev := AsElevationRequired(nerr); isElev {
+						return lat, "", nerr
+					}
 					msg += fmt.Sprintf("（已发现窗口 %s，刷新资金失败：%v）", info.WindowTitle, nerr)
 				}
 			} else {
-				msg += "（未检测到运行中的同花顺/券商下单端窗口，请先打开并登录同花顺电脑版或券商客户端）"
+				msg += "（未检测到运行中的券商交易端窗口，请先打开并登录您的券商客户端或免费同花顺电脑版）"
 			}
 		} else if mode == "bridge" {
 			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
@@ -472,11 +475,15 @@ func (a *LocalBridgeAdapter) PlaceOrder(ctx context.Context, req types.OrderRequ
 		return NativeWin32PlaceOrder(ctx, a.id, req, refPrice)
 	}
 
-	raw, err := a.bridgeRequest(ctx, http.MethodPost, "/order", req)
+	reqCopy := req
+	if reqCopy.Price <= 0 && refPrice > 0 {
+		reqCopy.Price = refPrice
+	}
+	raw, err := a.bridgeRequest(ctx, http.MethodPost, "/order", reqCopy)
 	if err != nil {
 		if a.id == "mt4" || a.id == "mt5" {
 			if dir, ready := FindActiveMTCommonDir(a.id, commonDir); ready {
-				return PlaceMTOrderViaFile(ctx, a.id, dir, req)
+				return PlaceMTOrderViaFile(ctx, a.id, dir, reqCopy)
 			}
 		}
 		return types.Order{}, fmt.Errorf("%s 桥接下单失败: %w", strings.ToUpper(a.id), err)

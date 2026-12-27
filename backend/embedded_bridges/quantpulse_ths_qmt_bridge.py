@@ -201,6 +201,28 @@ def auto_detect_qmt_account(userdata_mini: str, trader=None) -> str:
     return ""
 
 
+def _win_get_foreground():
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def _win_restore_foreground(hwnd: int):
+    if os.name != "nt" or not hwnd:
+        return
+    try:
+        import ctypes
+        cur = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        if cur != hwnd:
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
 class CNBridgeBackend:
     def __init__(self, mode: str, qmt_path: str, account_id: str, xiadan_path: str, broker_name: str = ""):
         self.lock = threading.Lock()
@@ -212,6 +234,11 @@ class CNBridgeBackend:
         self.trader = None
         self.acc = None
         self._last_reconnect_at = 0.0
+        self._gui_acct_cache = None
+        self._gui_acct_at = 0.0
+        self._gui_pos_cache = None
+        self._gui_pos_at = 0.0
+        self._gui_cache_ttl = 180.0
 
         resolved_qmt = inject_xtquant_from_qmt_path(qmt_path) if qmt_path else ""
         if not resolved_qmt and mode in ("auto", "qmt"):
@@ -343,8 +370,15 @@ class CNBridgeBackend:
                     "initialEquity": float(asset.total_asset),
                     "peakEquity": float(asset.total_asset),
                 }
-            bal = self.trader.balance
-            return {
+            now_ts = time.time()
+            if self._gui_acct_cache is not None and (now_ts - self._gui_acct_at) < self._gui_cache_ttl:
+                return dict(self._gui_acct_cache)
+            prev_fg = _win_get_foreground()
+            try:
+                bal = self.trader.balance
+            finally:
+                _win_restore_foreground(prev_fg)
+            snap = {
                 "currency": "CNY",
                 "brokerLabel": self.broker_name,
                 "cash": float(bal.get("可用金额", 0)),
@@ -352,6 +386,9 @@ class CNBridgeBackend:
                 "marketValue": float(bal.get("股票市值", 0)),
                 "buyingPower": float(bal.get("可用金额", 0)),
             }
+            self._gui_acct_cache = snap
+            self._gui_acct_at = now_ts
+            return dict(snap)
 
     def positions(self):
         with self.lock:
@@ -363,7 +400,7 @@ class CNBridgeBackend:
                     if vol <= 0:
                         continue
                     code = p.stock_code.split(".")[0]
-                    prefix = "sh" if p.stock_code.endswith(".SH") else "sz"
+                    prefix = "bj" if p.stock_code.endswith(".BJ") else ("sh" if p.stock_code.endswith(".SH") else "sz")
                     mv = float(getattr(p, "market_value", 0) or 0)
                     cost = float(getattr(p, "open_price", 0) or 0)
                     cur_px = mv / vol if vol > 0 else cost
@@ -379,12 +416,20 @@ class CNBridgeBackend:
                         "unrealizedPnl": (cur_px - cost) * vol,
                     })
             else:
-                for p in (self.trader.position or []):
+                now_ts = time.time()
+                if self._gui_pos_cache is not None and (now_ts - self._gui_pos_at) < self._gui_cache_ttl:
+                    return list(self._gui_pos_cache)
+                prev_fg = _win_get_foreground()
+                try:
+                    raw_pos = self.trader.position or []
+                finally:
+                    _win_restore_foreground(prev_fg)
+                for p in raw_pos:
                     code = str(p.get("证券代码", ""))
                     vol = float(p.get("股票余额", 0) or 0)
                     if not code or vol <= 0:
                         continue
-                    prefix = "sh" if code.startswith(("6", "5")) else "sz"
+                    prefix = "bj" if code.startswith(("43", "83", "87", "88", "92")) else ("sh" if code.startswith(("6", "5")) else "sz")
                     cost = float(p.get("成本价", 0) or 0)
                     cur_px = float(p.get("市价", 0) or 0)
                     mv = float(p.get("市值", 0) or (vol * cur_px))
@@ -399,6 +444,8 @@ class CNBridgeBackend:
                         "marketValue": mv,
                         "unrealizedPnl": (cur_px - cost) * vol,
                     })
+                self._gui_pos_cache = list(out)
+                self._gui_pos_at = now_ts
             return out
 
     def orders(self):
@@ -408,7 +455,7 @@ class CNBridgeBackend:
                 self._ensure_qmt_alive()
                 for o in (self.trader.query_stock_orders(self.acc) or []):
                     code = o.stock_code.split(".")[0]
-                    prefix = "sh" if o.stock_code.endswith(".SH") else "sz"
+                    prefix = "bj" if o.stock_code.endswith(".BJ") else ("sh" if o.stock_code.endswith(".SH") else "sz")
                     out.append({
                         "id": str(getattr(o, "order_id", "")),
                         "symbol": prefix + code,
@@ -428,7 +475,7 @@ class CNBridgeBackend:
                 self._ensure_qmt_alive()
                 for t in (self.trader.query_stock_trades(self.acc) or []):
                     code = t.stock_code.split(".")[0]
-                    prefix = "sh" if t.stock_code.endswith(".SH") else "sz"
+                    prefix = "bj" if t.stock_code.endswith(".BJ") else ("sh" if t.stock_code.endswith(".SH") else "sz")
                     out.append({
                         "tradeId": str(getattr(t, "traded_id", "")),
                         "orderId": str(getattr(t, "order_id", "")),
@@ -443,7 +490,7 @@ class CNBridgeBackend:
                     code = str(t.get("证券代码", ""))
                     if not code:
                         continue
-                    prefix = "sh" if code.startswith(("6", "5")) else "sz"
+                    prefix = "bj" if code.startswith(("43", "83", "87", "88", "92")) else ("sh" if code.startswith(("6", "5")) else "sz")
                     out.append({
                         "tradeId": str(t.get("成交编号", "")),
                         "orderId": str(t.get("合同编号", "")),
@@ -460,17 +507,20 @@ class CNBridgeBackend:
             code6 = sym[-6:]
             side = payload["side"].upper()
             order_type = str(payload.get("type") or "MARKET").upper()
-            raw_qty = int(round(float(payload["quantity"])))
+            raw_qty = int(float(payload["quantity"]))
             if side == "BUY":
                 qty = (raw_qty // 100) * 100
                 if qty < 100:
                     raise RuntimeError("A股买入委托数量必须至少为 100 股（1 手）")
             else:
-                # A-share odd-lot sell rule: allow selling < 100 or exact odd-lot quantity (e.g. 150 shares)
+                # A-share odd-lot sell rule: floor fractional shares (never round UP!)
                 qty = raw_qty
                 if qty <= 0:
                     raise RuntimeError("A股卖出数量必须大于 0")
             price = float(payload.get("price") or 0.0)
+            px_digits = 3 if code6.startswith(("15", "16", "18", "50", "51", "52", "56", "58")) else 2
+            if price > 0:
+                price = round(price, px_digits)
             if self.mode == "qmt":
                 self._ensure_qmt_alive()
                 from xtquant import xtconstant
@@ -502,14 +552,24 @@ class CNBridgeBackend:
             # Desktop universal/ths unattended order with aggressive 0.5% marketable limit on MARKET orders
             exec_px = price
             if order_type == "MARKET" and exec_px > 0:
-                px_digits = 3 if code6.startswith(("15", "16", "18", "50", "51", "52", "56", "58")) else 2
                 exec_px = round(exec_px * (1.005 if side == "BUY" else 0.995), px_digits)
-            if side == "BUY":
-                res = self.trader.buy(code6, price=exec_px, amount=qty)
-            else:
-                res = self.trader.sell(code6, price=exec_px, amount=qty)
+            if exec_px <= 0:
+                raise RuntimeError("桌面客户端下单缺少有效委托价格，已拒绝发单")
+            prev_fg = _win_get_foreground()
+            try:
+                if side == "BUY":
+                    res = self.trader.buy(code6, price=exec_px, amount=qty)
+                else:
+                    res = self.trader.sell(code6, price=exec_px, amount=qty)
+            finally:
+                self._gui_acct_at = 0.0
+                self._gui_pos_at = 0.0
+                _win_restore_foreground(prev_fg)
+            if not isinstance(res, dict) or not str(res.get("entrust_no", "")).strip():
+                err_txt = str((res or {}).get("message") or (res or {}).get("error") or res or "券商客户端未返回有效委托编号")
+                raise RuntimeError(f"桌面客户端委托未确认：{err_txt}")
             return {
-                "id": str((res or {}).get("entrust_no", int(time.time()))),
+                "id": str(res["entrust_no"]),
                 "symbol": sym,
                 "side": side,
                 "quantity": qty,
@@ -525,7 +585,13 @@ class CNBridgeBackend:
                 rc = self.trader.cancel_order_stock(self.acc, int(order_id))
                 return {"ok": rc == 0, "orderId": order_id, "code": rc}
             if hasattr(self.trader, "cancel_entrust"):
-                self.trader.cancel_entrust(order_id)
+                prev_fg = _win_get_foreground()
+                try:
+                    self.trader.cancel_entrust(order_id)
+                finally:
+                    self._gui_acct_at = 0.0
+                    self._gui_pos_at = 0.0
+                    _win_restore_foreground(prev_fg)
                 return {"ok": True, "orderId": order_id}
             return {"ok": False, "error": "当前客户端不支持撤单接口"}
 
@@ -543,7 +609,13 @@ class CNBridgeBackend:
                             canceled += 1
                 return {"ok": True, "canceled": canceled}
             if hasattr(self.trader, "cancel_all_entrusts"):
-                self.trader.cancel_all_entrusts()
+                prev_fg = _win_get_foreground()
+                try:
+                    self.trader.cancel_all_entrusts()
+                finally:
+                    self._gui_acct_at = 0.0
+                    self._gui_pos_at = 0.0
+                    _win_restore_foreground(prev_fg)
                 return {"ok": True, "canceled": -1}
             return {"ok": False, "error": "当前客户端不支持一键全撤"}
 

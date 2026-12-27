@@ -53,6 +53,9 @@ func NewEngine(st *store.Store, router *market.Router, brokers *broker.Registry,
 		if err != nil {
 			return 0, err
 		}
+		if q.Source == "offline_sim" {
+			return 0, fmt.Errorf("offline_sim quote unavailable")
+		}
 		return q.Price, nil
 	}
 	return e
@@ -298,7 +301,9 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 	nowT := e.now()
 	nowUnix := nowT.UTC().Unix()
 	cnLoc := time.FixedZone("Asia/Shanghai", 8*3600)
-	nowHHMM := nowT.In(cnLoc).Format("15:04")
+	nowBJ := nowT.In(cnLoc)
+	nowHHMM := nowBJ.Format("15:04")
+	nowDayKey := nowBJ.Format("2006-01-02")
 
 	priceCache := make(map[string]float64)
 	getPrice := func(sym string) float64 {
@@ -307,14 +312,14 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 			return px
 		}
 		px, err := fetcher(ctx, sym)
-		if err == nil && px > 0 {
+		if err == nil && px > 0 && !math.IsNaN(px) && !math.IsInf(px, 0) {
 			priceCache[k] = px
 			return px
 		}
 		return 0
 	}
 
-	changed := false
+	anyChanged := false
 	executedAny := false
 	var activeBrokerID string
 
@@ -322,16 +327,24 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 		if o.Status != "active" {
 			continue
 		}
+		// On real brokers, never fire smart orders while the target exchange is closed (paper mode allowed for unit/sandbox testing)
+		if !strings.EqualFold(o.BrokerID, "paper") && !market.MarketSessionAt(o.Market, nowT.UTC()).IsOpen {
+			continue
+		}
 		px := getPrice(o.Symbol)
 		if px <= 0 {
 			continue
 		}
 
+		orderChanged := false
 		var fire bool
 		var fireSide types.Side
 		var fireQty float64
 		var fireReason string
 		var markCompleted bool
+		var nextExecutedSlices = o.ExecutedSlices
+		var nextRunAt = o.NextRunAt
+		var nextFiredDay = o.LastFiredDay
 		updated := o
 		updated.LastPrice = px
 
@@ -340,7 +353,7 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 			if px >= o.TriggerPrice {
 				fire = true
 				fireSide = o.Side
-				fireQty = computeOrderQty(o, px)
+				fireQty = computeOrderQty(o, fireSide, px)
 				fireReason = fmt.Sprintf("条件单涨破 %.4f 触发（现价 %.4f）", o.TriggerPrice, px)
 				markCompleted = true
 			}
@@ -349,7 +362,7 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 			if px <= o.TriggerPrice {
 				fire = true
 				fireSide = o.Side
-				fireQty = computeOrderQty(o, px)
+				fireQty = computeOrderQty(o, fireSide, px)
 				fireReason = fmt.Sprintf("条件单跌破 %.4f 触发（现价 %.4f）", o.TriggerPrice, px)
 				markCompleted = true
 			}
@@ -357,7 +370,7 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 		case types.SmartTrailingTP:
 			if px > updated.PeakPrice {
 				updated.PeakPrice = px
-				changed = true
+				orderChanged = true
 			}
 			armed := o.TriggerPrice <= 0 || updated.PeakPrice >= o.TriggerPrice
 			if armed && updated.PeakPrice > 0 {
@@ -365,7 +378,7 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 				if px <= stopLine {
 					fire = true
 					fireSide = types.SideSell
-					fireQty = computeOrderQty(o, px)
+					fireQty = computeOrderQty(o, fireSide, px)
 					fireReason = fmt.Sprintf("回落止盈触发：高点 %.4f 回撤 %.2f%% 至 %.4f", updated.PeakPrice, o.TrailPct, px)
 					markCompleted = true
 				}
@@ -374,7 +387,7 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 		case types.SmartTrailingRebound:
 			if updated.PeakPrice <= 0 || px < updated.PeakPrice {
 				updated.PeakPrice = px
-				changed = true
+				orderChanged = true
 			}
 			armed := o.TriggerPrice <= 0 || updated.PeakPrice <= o.TriggerPrice
 			if armed && updated.PeakPrice > 0 {
@@ -382,7 +395,7 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 				if px >= buyLine {
 					fire = true
 					fireSide = types.SideBuy
-					fireQty = computeOrderQty(o, px)
+					fireQty = computeOrderQty(o, fireSide, px)
 					fireReason = fmt.Sprintf("反弹抄底触发：低点 %.4f 反弹 %.2f%% 至 %.4f", updated.PeakPrice, o.TrailPct, px)
 					markCompleted = true
 				}
@@ -401,17 +414,17 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 				if o.LastGridLevel < 0 {
 					updated.LastGridLevel = lvl
 					updated.LastNote = fmt.Sprintf("网格已锚定第 %d/%d 格（步长 %.4f）", lvl, o.GridCount, step)
-					changed = true
+					orderChanged = true
 				} else if lvl < o.LastGridLevel {
 					fire = true
 					fireSide = types.SideBuy
-					fireQty = computeOrderQty(o, px)
+					fireQty = computeOrderQty(o, fireSide, px)
 					fireReason = fmt.Sprintf("网格低吸：跌穿第 %d → %d 格（现价 %.4f）", o.LastGridLevel, lvl, px)
 					updated.LastGridLevel = lvl
 				} else if lvl > o.LastGridLevel {
 					fire = true
 					fireSide = types.SideSell
-					fireQty = computeOrderQty(o, px)
+					fireQty = computeOrderQty(o, fireSide, px)
 					fireReason = fmt.Sprintf("网格高抛：涨破第 %d → %d 格（现价 %.4f）", o.LastGridLevel, lvl, px)
 					updated.LastGridLevel = lvl
 				}
@@ -420,47 +433,60 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 		case types.SmartTWAP:
 			if o.ExecutedSlices >= o.Slices {
 				updated.Status = "completed"
-				changed = true
+				orderChanged = true
 			} else if nowUnix >= o.NextRunAt {
 				remSlices := o.Slices - o.ExecutedSlices
 				perSlice := o.Quantity / float64(o.Slices)
 				if o.Market == types.MarketCNStock {
-					perSlice = math.Floor(perSlice/100.0) * 100.0
-					if perSlice < 100 {
-						perSlice = 100
-					}
+					baseSlice := math.Floor(perSlice/100.0) * 100.0
 					if remSlices == 1 {
-						doneQty := perSlice * float64(o.ExecutedSlices)
+						doneQty := baseSlice * float64(o.ExecutedSlices)
 						left := o.Quantity - doneQty
-						if left >= 100 {
+						if o.Side == types.SideBuy {
 							perSlice = math.Floor(left/100.0) * 100.0
+						} else {
+							perSlice = math.Max(0, math.Floor(left))
 						}
+					} else {
+						perSlice = baseSlice
+					}
+					if perSlice <= 0 {
+						updated.LastNote = "TWAP 单批数量不足 A 股 100 股（1手），已暂停避免超额下单"
+						updated.Status = "paused"
+						updated.UpdatedAt = nowUnix
+						orderChanged = true
+						break
 					}
 				}
 				fire = true
 				fireSide = o.Side
 				fireQty = perSlice
 				fireReason = fmt.Sprintf("TWAP 算法拆单第 %d/%d 批（现价 %.4f）", o.ExecutedSlices+1, o.Slices, px)
-				updated.ExecutedSlices = o.ExecutedSlices + 1
-				updated.NextRunAt = nowUnix + int64(o.IntervalSec)
-				if updated.ExecutedSlices >= o.Slices {
+				nextExecutedSlices = o.ExecutedSlices + 1
+				nextRunAt = nowUnix + int64(o.IntervalSec)
+				if nextExecutedSlices >= o.Slices {
 					markCompleted = true
 				}
 			}
 
 		case types.SmartScheduled:
-			if nowHHMM == o.ScheduleTime {
+			if nowHHMM == o.ScheduleTime && o.LastFiredDay != nowDayKey {
 				fire = true
 				fireSide = o.Side
-				fireQty = computeOrderQty(o, px)
+				fireQty = computeOrderQty(o, fireSide, px)
 				fireReason = fmt.Sprintf("定时委托 %s 触发（现价 %.4f）", o.ScheduleTime, px)
+				nextFiredDay = nowDayKey
 				markCompleted = true
 			}
 		}
 
 		if fire && fireQty > 0 {
+			// Re-verify the smart order wasn't paused/deleted concurrently while fetching price
+			if !e.isStillActive(o.ID) {
+				continue
+			}
 			req := types.OrderRequest{
-				ClientOrderID: fmt.Sprintf("SO-%s-%d", o.ID, nowUnix),
+				ClientOrderID: fmt.Sprintf("SO-%s-%d", o.ID, time.Now().UnixNano()),
 				BrokerID:      o.BrokerID,
 				Symbol:        o.Symbol,
 				Market:        o.Market,
@@ -474,30 +500,36 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 			ord, _, err := e.brokers.ExecuteGuardedOrder(ctx, req)
 			if err != nil {
 				updated.LastNote = fmt.Sprintf("触发后被风控或通道拦截：%v", err)
-				// Grid & TWAP stay alive so transient T+1/funds checks don't kill a recurring grid; single-shot keeps retrying or reports note
+				// Grid & TWAP stay alive without advancing slice/grid state on rejection so no slice is lost
 				if o.Kind == types.SmartGrid {
-					// Revert grid anchor so it can retry cleanly once position/funds allow
 					updated.LastGridLevel = o.LastGridLevel
+				}
+				if o.Kind == types.SmartTWAP {
+					updated.NextRunAt = nowUnix + int64(o.IntervalSec)
 				}
 			} else {
 				executedAny = true
 				activeBrokerID = o.BrokerID
 				updated.TriggeredCount++
+				updated.ExecutedSlices = nextExecutedSlices
+				updated.NextRunAt = nextRunAt
+				updated.LastFiredDay = nextFiredDay
 				updated.LastNote = fmt.Sprintf("✅ %s（成交单号 %s）", fireReason, ord.ID)
 				if markCompleted {
 					updated.Status = "completed"
 				}
 			}
 			updated.UpdatedAt = nowUnix
-			changed = true
+			orderChanged = true
 		}
 
-		if changed {
-			e.saveSmartOrder(updated)
+		if orderChanged {
+			anyChanged = true
+			e.saveSmartOrderProgress(updated)
 		}
 	}
 
-	if changed {
+	if anyChanged {
 		e.emit("smartOrders", e.List())
 	}
 	if executedAny {
@@ -514,33 +546,70 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 	}
 }
 
-func (e *Engine) saveSmartOrder(updated types.SmartOrder) {
+func (e *Engine) isStillActive(id string) bool {
+	for _, cur := range e.store.Snapshot().SmartOrders {
+		if cur.ID == id {
+			return cur.Status == "active"
+		}
+	}
+	return false
+}
+
+// saveSmartOrderProgress merges only runtime progress fields so concurrent user pauses/deletes are never clobbered.
+func (e *Engine) saveSmartOrderProgress(updated types.SmartOrder) {
 	_ = e.store.Update(func(st *store.PersistedState) {
 		for i := range st.SmartOrders {
 			if st.SmartOrders[i].ID == updated.ID {
-				st.SmartOrders[i] = updated
+				if st.SmartOrders[i].Status != "active" {
+					// Preserve user pause/cancel; still record LastPrice/LastNote
+					st.SmartOrders[i].LastPrice = updated.LastPrice
+					st.SmartOrders[i].LastNote = updated.LastNote
+					return
+				}
+				st.SmartOrders[i].PeakPrice = updated.PeakPrice
+				st.SmartOrders[i].LastGridLevel = updated.LastGridLevel
+				st.SmartOrders[i].ExecutedSlices = updated.ExecutedSlices
+				st.SmartOrders[i].NextRunAt = updated.NextRunAt
+				st.SmartOrders[i].LastFiredDay = updated.LastFiredDay
+				st.SmartOrders[i].LastPrice = updated.LastPrice
+				st.SmartOrders[i].TriggeredCount = updated.TriggeredCount
+				st.SmartOrders[i].LastNote = updated.LastNote
+				st.SmartOrders[i].Status = updated.Status
+				st.SmartOrders[i].UpdatedAt = updated.UpdatedAt
 				return
 			}
 		}
 	})
 }
 
-func computeOrderQty(o types.SmartOrder, price float64) float64 {
+func computeOrderQty(o types.SmartOrder, side types.Side, price float64) float64 {
 	qty := o.Quantity
 	if qty <= 0 && o.OrderAmount > 0 && price > 0 {
 		qty = o.OrderAmount / price
 	}
-	if o.Market == types.MarketCNStock {
-		qty = math.Floor(qty/100.0) * 100.0
-		if qty < 100 && o.Side == types.SideBuy {
-			qty = 100
-		}
-	} else if o.Market == types.MarketHKStock {
-		qty = math.Max(1, math.Floor(qty))
-	} else if o.Market == types.MarketForex {
-		qty = math.Max(0.01, math.Round(qty*100.0)/100.0)
+	if qty <= 0 || math.IsNaN(qty) || math.IsInf(qty, 0) {
+		return 0
 	}
-	return qty
+	switch o.Market {
+	case types.MarketCNStock:
+		if side == types.SideBuy {
+			// Never round UP to 100 shares when budget is insufficient; return 0 so order does not overspend!
+			return math.Floor(qty/100.0) * 100.0
+		}
+		// On CN SELL: allow exact odd-lot quantity if < 100 (or exact specified qty; Guardian validates full odd-lot rule)
+		if qty < 100 {
+			return math.Floor(qty)
+		}
+		return math.Floor(qty/100.0) * 100.0
+	case types.MarketHKStock:
+		return math.Floor(qty)
+	case types.MarketUSStock:
+		return math.Floor(qty)
+	case types.MarketForex:
+		return math.Floor(qty*100.0) / 100.0
+	default:
+		return math.Floor(qty*10000.0) / 10000.0
+	}
 }
 
 func defaultSmartOrderName(o types.SmartOrder) string {

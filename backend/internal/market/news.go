@@ -264,6 +264,7 @@ func (r *Router) GetNews(ctx context.Context, symbol, displayName string, limit 
 			continue
 		}
 		seen[key] = true
+		it.URL = sanitizeNewsURL(it.URL)
 		dedup = append(dedup, it)
 	}
 	sort.SliceStable(dedup, func(i, j int) bool {
@@ -289,18 +290,46 @@ func (r *Router) GetNews(ctx context.Context, symbol, displayName string, limit 
 		srcSummary = "实时财经资讯"
 	}
 	if len(dedup) > 0 {
+		now := time.Now()
 		r.mu.Lock()
 		if r.newsCache == nil {
 			r.newsCache = make(map[string]cachedNews)
 		}
+		if len(r.newsCache) >= 128 {
+			for k, v := range r.newsCache {
+				if now.After(v.expiresAt) {
+					delete(r.newsCache, k)
+				}
+			}
+			if len(r.newsCache) >= 128 {
+				r.newsCache = make(map[string]cachedNews, 32)
+			}
+		}
 		r.newsCache[cacheKey] = cachedNews{
 			items:     dedup,
 			source:    srcSummary,
-			expiresAt: time.Now().Add(90 * time.Second),
+			expiresAt: now.Add(90 * time.Second),
 		}
 		r.mu.Unlock()
 	}
 	return dedup, srcSummary, nil
+}
+
+// sanitizeNewsURL enforces http:// or https:// links only so upstream feeds can never inject javascript: URLs.
+func sanitizeNewsURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return u
 }
 
 func uniqueStrings(in []string) []string {
@@ -327,7 +356,7 @@ func normalizeCNSymbolForNews(sym string) (qqSym, code6 string) {
 		if strings.HasPrefix(s, "6") || strings.HasPrefix(s, "5") {
 			return "sh" + s, s
 		}
-		if strings.HasPrefix(s, "8") || strings.HasPrefix(s, "4") {
+		if strings.HasPrefix(s, "8") || strings.HasPrefix(s, "4") || strings.HasPrefix(s, "9") {
 			return "bj" + s, s
 		}
 		return "sz" + s, s
@@ -353,8 +382,11 @@ func normalizeUSTickerForNews(sym string) string {
 	} else if strings.HasPrefix(s, "us") && len(s) > 2 && s[2] >= 'A' && s[2] <= 'Z' {
 		up = strings.ToUpper(s[2:])
 	}
-	if idx := strings.Index(up, "."); idx > 0 {
-		up = up[:idx]
+	for _, suf := range []string{".OQ", ".N", ".US", ".P", ".AM", ".K"} {
+		if strings.HasSuffix(up, suf) {
+			up = strings.TrimSuffix(up, suf)
+			break
+		}
 	}
 	return up
 }
@@ -720,8 +752,10 @@ func (r *Router) fetchYahooSearchNews(ctx context.Context, query, origSym string
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
 	client := newsDirectHTTP
-	if r.CryptoFX != nil && r.CryptoFX.httpClient != nil {
-		client = r.CryptoFX.httpClient
+	if r.CryptoFX != nil {
+		if cl := r.CryptoFX.Client(); cl != nil {
+			client = cl
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

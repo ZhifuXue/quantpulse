@@ -18,11 +18,13 @@ import type {
   BrokerProfile,
   EquityPoint,
   MarketClass,
+  MarketSessionInfo,
   NewsItem,
   Order,
   Position,
   Quote,
   RiskConfig,
+  TradingPlanSnapshot,
   WatchlistItem,
 } from '../types/quant';
 import { EquityChart } from './EquityChart';
@@ -38,9 +40,16 @@ interface Props {
   watchlist: WatchlistItem[];
   brokers: BrokerProfile[];
   risk: RiskConfig;
+  riskProfile: 'conservative' | 'balanced' | 'aggressive';
+  riskChanging?: boolean;
+  tradingPlan: TradingPlanSnapshot | null;
+  planLoading?: boolean;
+  marketSession?: MarketSessionInfo;
   theme: 'light' | 'dark';
   uiMode: 'beginner' | 'pro';
   onSwitchAccount: (brokerId: string) => Promise<void>;
+  onChangeRiskProfile: (profile: 'conservative' | 'balanced' | 'aggressive') => Promise<void>;
+  onRefreshPlan: () => Promise<void>;
   onOpenSymbol: (symbol: string) => void;
   onBotAction: (id: string, action: 'start' | 'pause' | 'run_once') => Promise<void>;
   onDeleteBot: (id: string) => Promise<void>;
@@ -194,6 +203,48 @@ const Donut: React.FC<{ slices: Slice[]; centerTop: string; centerBottom: string
   );
 };
 
+const RISK_PROFILES: {
+  id: 'conservative' | 'balanced' | 'aggressive';
+  emoji: string;
+  label: string;
+  shortDesc: string;
+  detail: string;
+}[] = [
+  {
+    id: 'conservative',
+    emoji: '🛡️',
+    label: '稳健保本',
+    shortDesc: '保本优先 · 低回撤',
+    detail: '目标仓位 45% · 单票硬止损 -3.5% · 浮盈 +2.5% 保本 · 日亏保护 -1.8%',
+  },
+  {
+    id: 'balanced',
+    emoji: '⚖️',
+    label: '均衡成长',
+    shortDesc: '攻守兼备 · 推荐',
+    detail: '目标仓位 68% · 单票硬止损 -5.5% · 浮盈 +3.2% 保本 · 日亏保护 -3.2%',
+  },
+  {
+    id: 'aggressive',
+    emoji: '🚀',
+    label: '进取猛攻',
+    shortDesc: '主升浪重仓 · 冲高收益',
+    detail: '目标仓位 86% · 单票硬止损 -7.5% · 浮盈 +3.8% 保本 · 日亏保护 -5.0%',
+  },
+];
+
+function formatCountdown(nextOpenAt?: number, nowSec?: number): string {
+  if (!nextOpenAt || !nowSec) return '';
+  const diff = nextOpenAt - nowSec;
+  if (diff <= 0) return '即将开盘';
+  const days = Math.floor(diff / 86400);
+  const hours = Math.floor((diff % 86400) / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  if (days > 0) return `${days}天 ${hours}小时 ${mins}分`;
+  if (hours > 0) return `${hours}小时 ${mins}分`;
+  return `${Math.max(1, mins)}分钟`;
+}
+
 export const CommandCenter: React.FC<Props> = ({
   activeBrokerId,
   account,
@@ -204,8 +255,15 @@ export const CommandCenter: React.FC<Props> = ({
   quotes,
   watchlist,
   brokers,
+  riskProfile,
+  riskChanging,
+  tradingPlan,
+  planLoading,
+  marketSession,
   theme,
   onSwitchAccount,
+  onChangeRiskProfile,
+  onRefreshPlan,
   onOpenSymbol,
   onBotAction,
   onDeleteBot,
@@ -228,6 +286,7 @@ export const CommandCenter: React.FC<Props> = ({
   const [newsItems, setNewsItems] = useState<NewsItem[]>([]);
   const [newsLoading, setNewsLoading] = useState(false);
   const newsReqIdRef = useRef<number>(0);
+  const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
   const [hideAmounts, setHideAmounts] = useState<boolean>(() => {
     try {
       return localStorage.getItem(PRIVACY_KEY) === '1';
@@ -235,6 +294,11 @@ export const CommandCenter: React.FC<Props> = ({
       return false;
     }
   });
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     try {
@@ -245,6 +309,16 @@ export const CommandCenter: React.FC<Props> = ({
   }, [hideAmounts]);
 
   const quoteMap = useMemo(() => new Map(quotes.map((q) => [q.symbol.toLowerCase(), q])), [quotes]);
+
+  // Strict Live vs. Paper account isolation: NEVER show paper simulation bots or orders when viewing a real broker!
+  const accountBots = useMemo(
+    () => bots.filter((b) => (b.brokerId || 'paper').toLowerCase() === activeBrokerId.toLowerCase()),
+    [bots, activeBrokerId]
+  );
+  const accountOrders = useMemo(
+    () => (orders || []).filter((o) => (o.brokerId || 'paper').toLowerCase() === activeBrokerId.toLowerCase()),
+    [orders, activeBrokerId]
+  );
 
   const realBrokers = brokers.filter(
     (b) =>
@@ -297,8 +371,8 @@ export const CommandCenter: React.FC<Props> = ({
     [enrichedPositions]
   );
   const runningBotSymbols = useMemo(
-    () => new Set(bots.filter((b) => b.status === 'running').map((b) => b.symbol.toLowerCase())),
-    [bots]
+    () => new Set(accountBots.filter((b) => b.status === 'running').map((b) => b.symbol.toLowerCase())),
+    [accountBots]
   );
 
   const hasLeveragedCFD = enrichedPositions.some((p) => p.market === 'FOREX');
@@ -325,7 +399,7 @@ export const CommandCenter: React.FC<Props> = ({
   const todayPnlPct = hasLiveDay ? (todayBase > 0 ? (todayPnl / todayBase) * 100 : 0) : account.todayPnlPct || 0;
 
   const positionRatio = displayEquity > 0 ? Math.min(100, (liveTotalMV / displayEquity) * 100) : 0;
-  const runningBots = bots.filter((b) => b.status === 'running').length;
+  const runningBots = accountBots.filter((b) => b.status === 'running').length;
 
   const byValue = [...enrichedPositions].sort((a, b) => b.liveMarketValue - a.liveMarketValue);
   const colorOf = new Map(byValue.map((p, i) => [`${p.brokerId}-${p.symbol}`, PALETTE[i % PALETTE.length]]));
@@ -345,7 +419,7 @@ export const CommandCenter: React.FC<Props> = ({
   if (account.cash > 0) slices.push({ key: 'cash', label: '可用现金', value: account.cash, color: CASH_COLOR });
 
   const filteredOrders = useMemo(() => {
-    const list = (orders || []).slice(0, 40);
+    const list = accountOrders.slice(0, 40);
     if (orderFilter === 'open') {
       return list.filter((o) => {
         const st = (o.status || '').toUpperCase();
@@ -356,16 +430,20 @@ export const CommandCenter: React.FC<Props> = ({
       return list.filter((o) => Boolean(o.botId || o.strategyId));
     }
     return list;
-  }, [orders, orderFilter]);
+  }, [accountOrders, orderFilter]);
 
   const openOrderCount = useMemo(
     () =>
-      (orders || []).filter((o) => {
+      accountOrders.filter((o) => {
         const st = (o.status || '').toUpperCase();
         return st === 'NEW' || st === 'SUBMITTED' || st === 'PARTIAL' || st === 'PENDING';
       }).length,
-    [orders]
+    [accountOrders]
   );
+
+  const activeSession = tradingPlan?.marketSession || marketSession;
+  const openCountdown = formatCountdown(activeSession?.nextOpenAt, nowSec);
+  const activeRiskMeta = RISK_PROFILES.find((r) => r.id === riskProfile) || RISK_PROFILES[1];
 
   const money = (v: number, sign = false) => (hideAmounts ? '****' : formatMoney(v, curCurrency, sign));
   const tone = (v: number) => (v > 0 ? 'pos' : v < 0 ? 'neg' : '');
@@ -438,6 +516,7 @@ export const CommandCenter: React.FC<Props> = ({
       <section className="pf-hero" id="card-portfolio-hero">
         <div className="pf-hero-top">
           <div className="pf-hero-acct">
+            <span className="pf-hero-acct-label">切换账户</span>
             <div className="qp-seg pf-seg">
               <button
                 type="button"
@@ -494,7 +573,7 @@ export const CommandCenter: React.FC<Props> = ({
               className="pf-ghost-btn"
               onClick={() => onJumpTab('brokers')}
             >
-              + 登录券商
+              + 换/连账户
             </button>
             <button type="button" className="pf-solid-btn" onClick={() => onJumpTab('autopilot')}>
               去自动炒股 →
@@ -555,24 +634,137 @@ export const CommandCenter: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* ───────── 2. VISUAL LIVE QUANT EXECUTION STAGE ───────── */}
+      {/* ───────── 2. NEXT-OPEN / LIVE AUTOMATIC TRADING PLAN + CAPITAL SHIELD ───────── */}
+      <section className="pf-card pf-plan-card" id="card-trading-plan">
+        <div className="pf-card-head" style={{ marginBottom: 10 }}>
+          <div>
+            <h2 className="pf-card-title" style={{ flexWrap: 'wrap' }}>
+              <span>{activeSession?.isOpen ? '📡 盘中自动交易计划' : '🌙 休市静默待机 · 下次开盘自动交易计划'}</span>
+              {activeSession && (
+                <span className={`qp-tag ${activeSession.isOpen ? 'green' : 'amber'}`}>
+                  {activeSession.statusLabel}
+                  {!activeSession.isOpen && openCountdown ? ` · 距开盘 ${openCountdown}` : ''}
+                </span>
+              )}
+              <span className={`qp-tag ${tradingPlan?.autoOpenArmed ? 'green' : 'blue'}`}>
+                {tradingPlan?.autoOpenArmed
+                  ? '🤖 已武装：开盘自动执行'
+                  : runningBots > 0
+                    ? '🤖 策略已就绪'
+                    : '⏸ 暂未开启自动执行'}
+              </span>
+            </h2>
+            <div className="pf-card-sub">
+              {tradingPlan?.summary ||
+                (activeSession && !activeSession.isOpen
+                  ? `${activeSession.statusLabel}，${activeSession.nextOpenLabel || '下次开盘'}自动唤醒执行（休市期间静默休眠，不反复巡检、绝不抢焦点）。`
+                  : '实时跟踪当前账户托管标的的买卖计划与 4 道防亏护盾，开盘期间全自动执行。')}
+            </div>
+          </div>
+          <button
+            type="button"
+            id="btn-refresh-trading-plan"
+            className="qp-btn qp-btn-sm"
+            disabled={planLoading}
+            onClick={() => onRefreshPlan()}
+          >
+            {planLoading ? '生成计划中...' : '🔄 刷新计划'}
+          </button>
+        </div>
+
+        {/* 4 Anti-Loss Capital Protection Shield Badges */}
+        <div className="pf-plan-guards">
+          {(tradingPlan?.capitalGuards && tradingPlan.capitalGuards.length > 0
+            ? tradingPlan.capitalGuards
+            : [
+                '单票硬止损底线（绝不深套）',
+                '浮盈达标自动上移保本线（绝不倒亏）',
+                'A股高开拒追 + 开盘90秒稳态护盾',
+                '同股当日止损冷静期 + 休市静默不抢焦点',
+              ]
+          ).map((g, idx) => (
+            <span key={idx} className="pf-guard-chip">
+              🛡️ {g}
+            </span>
+          ))}
+        </div>
+
+        {planLoading && !tradingPlan ? (
+          <div style={{ padding: '14px 4px', fontSize: 13, color: 'var(--text-muted)' }}>
+            正在基于最新真实行情与多专家模型生成【{accountLabel}】开盘自动交易计划...
+          </div>
+        ) : tradingPlan && tradingPlan.items && tradingPlan.items.length > 0 ? (
+          <div className="pf-plan-list">
+            {tradingPlan.items.map((item) => {
+              const badgeTone =
+                item.plannedAction === 'BUY'
+                  ? 'red'
+                  : item.plannedAction === 'SELL'
+                    ? 'green'
+                    : item.plannedAction === 'HOLD_PROFIT'
+                      ? 'blue'
+                      : '';
+              return (
+                <div key={item.symbol} className="pf-plan-item" onClick={() => onOpenSymbol(item.symbol)}>
+                  <div className="pf-plan-item-top">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 14 }}>{item.displayName}</strong>
+                      <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        {item.symbol}
+                      </span>
+                      <span className={`qp-tag ${badgeTone}`}>{item.actionLabel}</span>
+                    </div>
+                    <div className="pf-plan-prices num">
+                      <span>现价 {formatPrice(item.currentPrice)}</span>
+                      {item.maxBuyPrice && item.maxBuyPrice > 0 && item.plannedAction === 'BUY' && (
+                        <span className="pf-plan-kv">最高买价 ≤ {formatPrice(item.maxBuyPrice)}</span>
+                      )}
+                      {item.plannedQty > 0 && (item.plannedAction === 'BUY' || item.plannedAction === 'SELL') && (
+                        <span className="pf-plan-kv">计划 {item.plannedQty.toLocaleString()} 股</span>
+                      )}
+                      {item.stopLossPrice && item.stopLossPrice > 0 && (
+                        <span className="pf-plan-kv stop">🛡️ 止损 {formatPrice(item.stopLossPrice)}</span>
+                      )}
+                      {item.breakevenPrice && item.breakevenPrice > 0 && (
+                        <span className="pf-plan-kv lock">🔒 保本触发 {formatPrice(item.breakevenPrice)}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="pf-plan-reason">{item.plainReason}</div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="pf-plan-empty">
+            <span>
+              当前【{accountLabel}】还没有托管标的计划。点右侧「去自动炒股」选定标的，休市期间将自动排好下次开盘买入/止盈/止损计划，开盘后全自动执行。
+            </span>
+            <button type="button" className="qp-btn qp-btn-sm qp-btn-primary" onClick={() => onJumpTab('autopilot')}>
+              + 生成自动交易计划
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* ───────── 3. VISUAL LIVE QUANT EXECUTION STAGE + RISK PROFILE LEVER ───────── */}
       <section className="pf-card" id="card-live-quant-stage">
         <div className="pf-card-head">
           <div>
             <h2 className="pf-card-title">
               <span className={`pf-pulse-ring ${runningBots > 0 ? '' : 'paused'}`} />
-              {runningBots > 0 ? `正在自动炒股` : '自动炒股状态'}
-              <span className="pf-count">{runningBots > 0 ? `${runningBots} 个运行中` : `${bots.length} 个策略`}</span>
+              {runningBots > 0 ? `正在自动炒股（${accountLabel}）` : `自动炒股状态（${accountLabel}）`}
+              <span className="pf-count">{runningBots > 0 ? `${runningBots} 个运行中` : `${accountBots.length} 个策略`}</span>
             </h2>
             <div className="pf-card-sub">
-              {bots.length > 0
-                ? '实时展示每条量化策略的盯盘信号、仓位与止损线，随时可暂停或手动结束'
-                : '开启后这里会实时显示量化策略的自动买卖进度与持仓'}
+              {accountBots.length > 0
+                ? '仅显示当前所选账户的策略；休市时自动静默休眠，开盘瞬间自动唤醒执行'
+                : `当前【${accountLabel}】暂无托管策略；开启后将在这里实时显示信号、仓位与止损保护线`}
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            {bots.length > 0 &&
+            {accountBots.length > 0 &&
               (confirmStopAll ? (
                 <div className="pf-inline-confirm">
                   <button
@@ -614,7 +806,7 @@ export const CommandCenter: React.FC<Props> = ({
                   className="qp-btn qp-btn-sm qp-btn-danger"
                   onClick={() => setConfirmStopAll(true)}
                 >
-                  ⏹ 结束全部量化
+                  ⏹ 结束本账户量化
                 </button>
               ))}
             <button type="button" className="qp-btn qp-btn-sm qp-btn-primary" onClick={() => onJumpTab('autopilot')}>
@@ -623,13 +815,46 @@ export const CommandCenter: React.FC<Props> = ({
           </div>
         </div>
 
-        {bots.length === 0 ? (
+        {/* Sleek 3-Position Homepage Risk-Profile Lever (Conservative / Balanced / Aggressive) */}
+        <div className="pf-risk-bar" id="risk-profile-lever">
+          <div className="pf-risk-bar-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 13.5 }}>🎛️ 自动交易风险拨杆</strong>
+              <span className="pf-risk-meta-line">{activeRiskMeta.detail}</span>
+            </div>
+            {riskChanging && <span style={{ fontSize: 12, color: 'var(--accent)' }}>正在实时调整策略参数...</span>}
+          </div>
+          <div className="pf-risk-lever" role="radiogroup" aria-label="交易风险风格拨杆">
+            {RISK_PROFILES.map((rp) => {
+              const active = riskProfile === rp.id;
+              return (
+                <button
+                  key={rp.id}
+                  type="button"
+                  id={`btn-risk-${rp.id}`}
+                  role="radio"
+                  aria-checked={active}
+                  disabled={riskChanging}
+                  className={`pf-risk-opt ${rp.id} ${active ? 'active' : ''}`}
+                  onClick={() => onChangeRiskProfile(rp.id)}
+                >
+                  <span className="pf-risk-opt-title">
+                    {rp.emoji} {rp.label}
+                  </span>
+                  <span className="pf-risk-opt-sub">{rp.shortDesc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {accountBots.length === 0 ? (
           <div className="pf-strip" style={{ padding: '4px 0 0' }}>
-            <span>还没有运行中的量化策略。去「自动炒股」选好股票和仓位，点一下软件就会全自动帮您买卖。</span>
+            <span>当前【{accountLabel}】还没有运行中的量化策略。去「自动炒股」选好股票，点一下软件就会全自动帮您买卖。</span>
           </div>
         ) : (
           <div className="pf-quant-grid">
-            {bots.map((b) => {
+            {accountBots.map((b) => {
               const st = formatBotStatus(b.status);
               const pos = posBySymbol.get(b.symbol.toLowerCase());
               const q = quoteMap.get(b.symbol.toLowerCase());
@@ -1039,14 +1264,14 @@ export const CommandCenter: React.FC<Props> = ({
         )}
       </section>
 
-      {/* ───────── 4. VISUAL LIVE QUANT & MANUAL ORDERS FEED (PER-ORDER CANCEL / CLOSE) ───────── */}
+      {/* ───────── 5. VISUAL LIVE QUANT & MANUAL ORDERS FEED (PER-ORDER CANCEL / CLOSE) ───────── */}
       <section className="pf-card" id="card-live-orders">
         <div className="pf-card-head">
           <div>
             <h2 className="pf-card-title">
-              实时下单与成交记录 <span className="pf-count">{orders.length} 笔</span>
+              实时下单与成交记录（{accountLabel}） <span className="pf-count">{accountOrders.length} 笔</span>
             </h2>
-            <div className="pf-card-sub">每笔挂单可一键撤单，每笔已成交买单可单独平掉对应仓位</div>
+            <div className="pf-card-sub">仅展示当前所选账户的委托记录（实盘与模拟盘完全隔离）；每笔挂单可一键撤单，已成交买单可单独平仓</div>
           </div>
           <div className="qp-seg">
             <button
@@ -1075,7 +1300,7 @@ export const CommandCenter: React.FC<Props> = ({
 
         {filteredOrders.length === 0 ? (
           <div style={{ padding: '14px 4px', fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
-            暂无相关委托记录；量化策略下单或手动买卖后，这里会立刻实时显示
+            当前【{accountLabel}】暂无相关委托记录；量化策略下单或手动买卖后，这里会立刻实时显示
           </div>
         ) : (
           <div className="pf-orders-list">

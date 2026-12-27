@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"quantpulse/internal/types"
@@ -18,10 +19,11 @@ import (
 // CryptoFXClient fetches real-time quotes, L5 order books, and K-lines for Crypto (Binance multi-mirror + OKX)
 // and Forex / Precious Metals (XAUUSD, EURUSD, GBPUSD, USDJPY via Eastmoney/Sina direct & global mirrors).
 type CryptoFXClient struct {
-	httpClient      *http.Client
-	binanceMirrors  []string
-	okxBase         string
-	emDirectClient  *http.Client
+	mu             sync.RWMutex
+	httpClient     *http.Client
+	binanceMirrors []string
+	okxBase        string
+	emDirectClient *http.Client
 }
 
 func NewCryptoFXClient(proxyURL string) *CryptoFXClient {
@@ -36,9 +38,9 @@ func NewCryptoFXClient(proxyURL string) *CryptoFXClient {
 		}
 	}
 	directTr := &http.Transport{
-		Proxy:               nil,
-		MaxIdleConns:        16,
-		IdleConnTimeout:     60 * time.Second,
+		Proxy:           nil,
+		MaxIdleConns:    16,
+		IdleConnTimeout: 60 * time.Second,
 	}
 	return &CryptoFXClient{
 		httpClient: &http.Client{Transport: tr, Timeout: 8 * time.Second},
@@ -55,6 +57,14 @@ func NewCryptoFXClient(proxyURL string) *CryptoFXClient {
 	}
 }
 
+// Client returns the active overseas HTTP client safely under read lock.
+func (c *CryptoFXClient) Client() *http.Client {
+	c.mu.RLock()
+	cl := c.httpClient
+	c.mu.RUnlock()
+	return cl
+}
+
 func (c *CryptoFXClient) SetProxy(proxyURL string) {
 	tr := &http.Transport{
 		MaxIdleConns:        32,
@@ -66,7 +76,9 @@ func (c *CryptoFXClient) SetProxy(proxyURL string) {
 			tr.Proxy = http.ProxyURL(pu)
 		}
 	}
+	c.mu.Lock()
 	c.httpClient = &http.Client{Transport: tr, Timeout: 8 * time.Second}
+	c.mu.Unlock()
 }
 
 func NormalizeCryptoSymbol(symbol string) string {
@@ -113,7 +125,7 @@ func (c *CryptoFXClient) fetchBinanceQuote(ctx context.Context, sym string) (typ
 			lastErr = err
 			continue
 		}
-		resp, err := c.httpClient.Do(req)
+		resp, err := c.Client().Do(req)
 		if err != nil {
 			lastErr = err
 			continue
@@ -195,7 +207,7 @@ func (c *CryptoFXClient) fetchBinanceDepth(ctx context.Context, base, sym string
 	if err != nil {
 		return depthBook{}, err
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.Client().Do(req)
 	if err != nil {
 		return depthBook{}, err
 	}
@@ -232,7 +244,7 @@ func (c *CryptoFXClient) fetchOKXQuote(ctx context.Context, sym string) (types.Q
 	if err != nil {
 		return types.Quote{}, err
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.Client().Do(req)
 	if err != nil {
 		return types.Quote{}, err
 	}
@@ -344,7 +356,7 @@ func (c *CryptoFXClient) fetchBinanceKlinesPaged(ctx context.Context, base, sym,
 			}
 			return nil, err
 		}
-		resp, err := c.httpClient.Do(req)
+		resp, err := c.Client().Do(req)
 		if err != nil {
 			if len(seen) > 0 {
 				break
@@ -457,7 +469,7 @@ func (c *CryptoFXClient) fetchOKXKlines(ctx context.Context, sym, interval strin
 			}
 			return nil, err
 		}
-		resp, err := c.httpClient.Do(req)
+		resp, err := c.Client().Do(req)
 		if err != nil {
 			if len(seen) > 0 {
 				break
@@ -756,7 +768,7 @@ func (c *CryptoFXClient) fetchYahooFXKlines(ctx context.Context, yahooSymbol, in
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (QuantPulse-FX/1.0)")
 	req.Header.Set("Referer", "https://finance.yahoo.com/")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.Client().Do(req)
 	if err != nil {
 		return nil, err
 	}

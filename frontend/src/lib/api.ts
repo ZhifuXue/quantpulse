@@ -8,10 +8,12 @@ import type {
   BridgeFile,
   BrokerProfile,
   CustomScript,
+  ElevationResult,
   MultiBatchReport,
   OneClickAutopilotResponse,
   Order,
   Position,
+  PrivilegeStatus,
   Quote,
   RiskConfig,
   SearchResult,
@@ -20,6 +22,32 @@ import type {
   UserPreferences,
   WatchlistItem,
 } from '../types/quant';
+
+export class ApiError extends Error {
+  needsElevation?: boolean;
+  elevatedTarget?: string;
+  elevationReason?: string;
+  status?: number;
+
+  constructor(message: string, extras?: { needsElevation?: boolean; elevatedTarget?: string; elevationReason?: string; status?: number }) {
+    super(message);
+    this.name = 'ApiError';
+    this.needsElevation = extras?.needsElevation;
+    this.elevatedTarget = extras?.elevatedTarget;
+    this.elevationReason = extras?.elevationReason;
+    this.status = extras?.status;
+  }
+}
+
+export function extractElevationError(err: unknown): { reason: string; target?: string } | null {
+  if (err instanceof ApiError && err.needsElevation) {
+    return {
+      reason: err.elevationReason || err.message,
+      target: err.elevatedTarget,
+    };
+  }
+  return null;
+}
 
 async function request<T>(url: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -32,18 +60,42 @@ async function request<T>(url: string, opts?: RequestInit): Promise<T> {
     data = text ? (JSON.parse(text) as Record<string, unknown>) : null;
   } catch {
     if (!res.ok) {
-      throw new Error(`服务暂时无法访问 (状态码 ${res.status})`);
+      throw new ApiError(`服务暂时无法访问 (状态码 ${res.status})`, { status: res.status });
     }
     throw new Error('返回数据格式异常，请稍后重试');
   }
-  if (!res.ok && data && typeof data.error === 'string') {
-    throw new Error(data.error);
+  if (!res.ok) {
+    const errMsg =
+      data && typeof data.error === 'string' && data.error.trim()
+        ? data.error
+        : `服务请求失败 (状态码 ${res.status})`;
+    throw new ApiError(errMsg, {
+      status: res.status,
+      needsElevation: Boolean(data?.needsElevation),
+      elevatedTarget: typeof data?.elevatedTarget === 'string' ? data.elevatedTarget : undefined,
+      elevationReason: typeof data?.elevationReason === 'string' ? data.elevationReason : undefined,
+    });
   }
   return data as T;
 }
 
 export const api = {
   bootstrap: () => request<BootstrapData>('/api/bootstrap'),
+
+  getPrivilegeStatus: () =>
+    request<{
+      ok: boolean;
+      privilege: PrivilegeStatus;
+      needsElevation: boolean;
+      elevatedTarget?: string;
+      elevationReason?: string;
+    }>('/api/system/privilege'),
+
+  requestElevation: (reason: string) =>
+    request<ElevationResult>('/api/system/request-elevation', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
 
   savePreferences: (pref: Partial<UserPreferences>) =>
     request<{ ok: boolean; preferences: UserPreferences }>('/api/preferences', {
@@ -97,9 +149,13 @@ export const api = {
     }),
 
   getPortfolio: (brokerId = 'paper') =>
-    request<{ ok: boolean; account: AccountSnapshot; positions: Position[]; orders: Order[] }>(
-      `/api/portfolio?brokerId=${encodeURIComponent(brokerId)}`
-    ),
+    request<{
+      ok: boolean;
+      account: AccountSnapshot;
+      positions: Position[];
+      orders: Order[];
+      equityHistory?: import('../types/quant').EquityPoint[];
+    }>(`/api/portfolio?brokerId=${encodeURIComponent(brokerId)}`),
 
   placeOrder: (payload: Record<string, unknown>) =>
     request<{ ok: boolean; order: Order; risk: { allowed: boolean; normalizedQty: number; estimatedCost: number; warnings?: string[]; rejectReason?: string }; account?: AccountSnapshot; positions?: Position[]; orders?: Order[] }>(
@@ -232,6 +288,15 @@ export const api = {
       body: JSON.stringify({ symbol, riskProfile, capital }),
     }),
 
+  smartPickCN: (brokerId = 'paper', riskProfile = '', capital = 0, count = 3) => {
+    const qs = new URLSearchParams();
+    if (brokerId) qs.set('brokerId', brokerId);
+    if (riskProfile) qs.set('riskProfile', riskProfile);
+    if (capital > 0) qs.set('capital', String(Math.round(capital)));
+    if (count > 0) qs.set('count', String(count));
+    return request<import('../types/quant').SmartPickResponse>(`/api/autopilot/smart-pick?${qs.toString()}`);
+  },
+
   launchOneClickAutopilot: (payload: {
     symbols: string[];
     riskProfile: 'conservative' | 'balanced' | 'aggressive';
@@ -243,6 +308,26 @@ export const api = {
     request<OneClickAutopilotResponse>('/api/autopilot/one-click', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getTradingPlan: (brokerId: string, riskProfile = '') =>
+    request<{ ok: boolean; plan: import('../types/quant').TradingPlanSnapshot }>(
+      `/api/autopilot/plan?brokerId=${encodeURIComponent(brokerId)}${
+        riskProfile ? `&riskProfile=${encodeURIComponent(riskProfile)}` : ''
+      }`
+    ),
+
+  setRiskProfile: (riskProfile: 'conservative' | 'balanced' | 'aggressive', brokerId: string) =>
+    request<{
+      ok: boolean;
+      message: string;
+      preferences: UserPreferences;
+      risk: RiskConfig;
+      bots: BotInstance[];
+      plan: import('../types/quant').TradingPlanSnapshot;
+    }>('/api/autopilot/risk-profile', {
+      method: 'POST',
+      body: JSON.stringify({ riskProfile, brokerId }),
     }),
 
   saveScript: (script: Partial<CustomScript>) =>
@@ -284,10 +369,10 @@ export const api = {
       body: JSON.stringify({ id, action }),
     }),
 
-  stopAllBots: (deleteAll = false) =>
+  stopAllBots: (deleteAll = false, brokerId = '') =>
     request<{ ok: boolean; bots: BotInstance[] }>('/api/bots/stop-all', {
       method: 'POST',
-      body: JSON.stringify({ deleteAll }),
+      body: JSON.stringify({ deleteAll, brokerId }),
     }),
 
   deleteBot: (id: string) =>
@@ -367,7 +452,20 @@ export const api = {
     }),
 
   applyUpdate: (dryRun = false) =>
-    request<{ ok: boolean; result: { ok: boolean; message: string; relaunching: boolean } }>('/api/updater/apply', {
+    request<{
+      ok: boolean;
+      error?: string;
+      needsElevation?: boolean;
+      elevationReason?: string;
+      result: {
+        ok: boolean;
+        message: string;
+        relaunching: boolean;
+        needsElevation?: boolean;
+        elevationReason?: string;
+        userCancelled?: boolean;
+      };
+    }>('/api/updater/apply', {
       method: 'POST',
       body: JSON.stringify({ dryRun }),
     }),
@@ -414,7 +512,10 @@ export const api = {
     }),
 };
 
-export function connectLiveSocket(onMessage: (topic: string, data: unknown) => void): () => void {
+export function connectLiveSocket(
+  onMessage: (topic: string, data: unknown) => void,
+  onStatus?: (connected: boolean) => void
+): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
   let retryTimer: number | undefined;
@@ -423,6 +524,9 @@ export function connectLiveSocket(onMessage: (topic: string, data: unknown) => v
     if (closed) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+    ws.onopen = () => {
+      if (!closed) onStatus?.(true);
+    };
     ws.onmessage = (ev) => {
       try {
         const parsed = JSON.parse(ev.data);
@@ -433,8 +537,12 @@ export function connectLiveSocket(onMessage: (topic: string, data: unknown) => v
         // ignore malformed frames
       }
     };
+    ws.onerror = () => {
+      if (!closed) onStatus?.(false);
+    };
     ws.onclose = () => {
       if (!closed) {
+        onStatus?.(false);
         retryTimer = window.setTimeout(open, 2500);
       }
     };

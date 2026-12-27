@@ -28,15 +28,17 @@ func TestCNBrokerCatalogIncludesGuotouAndAliases(t *testing.T) {
 		t.Fatalf("expected guotou featured first, got %+v", cat[0])
 	}
 
-	for _, query := range []string{"guotou", "国投证券", "安信证券", "智远一户通", "SDIC", "Essence"} {
+	for _, query := range []string{"guotou", "国投证券", "安信证券", "国投交易", "安翼", "安睿版", "SDIC", "Essence"} {
 		got := ResolveCNBroker(query)
 		if got.ID != "guotou" {
 			t.Fatalf("ResolveCNBroker(%q) = %s (%s), want guotou", query, got.ID, got.Name)
 		}
 	}
 
-	if cms := ResolveCNBroker("招商证券"); cms.ID != "cms" {
-		t.Fatalf("ResolveCNBroker(招商证券) = %s, want cms", cms.ID)
+	for _, query := range []string{"招商证券", "智远一户通", "智远"} {
+		if cms := ResolveCNBroker(query); cms.ID != "cms" {
+			t.Fatalf("ResolveCNBroker(%q) = %s, want cms", query, cms.ID)
+		}
 	}
 	if custom := ResolveCNBroker("某地方特色证券"); custom.ID != "custom_cn" || custom.Name != "某地方特色证券" {
 		t.Fatalf("expected custom_cn fallback for unknown broker, got %+v", custom)

@@ -9,6 +9,13 @@ import (
 	"unicode/utf16"
 )
 
+// RunningBrokerProc describes a running broker process found on Windows (stub on Unix/macOS).
+type RunningBrokerProc struct {
+	ExePath  string
+	PID      uint32
+	Elevated bool
+}
+
 // EncodePSCommandUTF16LE encodes a PowerShell script as UTF-16LE Base64 (shared for cross-platform unit tests).
 func EncodePSCommandUTF16LE(script string) string {
 	u16 := utf16.Encode([]rune(script))
@@ -17,6 +24,10 @@ func EncodePSCommandUTF16LE(script string) string {
 		binary.LittleEndian.PutUint16(raw[i*2:], v)
 	}
 	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func ScanWindowsRunningBrokerDetails() []RunningBrokerProc {
+	return nil
 }
 
 func ScanWindowsRunningBrokerProcs() []string {

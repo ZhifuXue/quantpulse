@@ -19,28 +19,33 @@ import (
 
 	"quantpulse/internal/market"
 	"quantpulse/internal/store"
+	"quantpulse/internal/syspriv"
 	"quantpulse/internal/types"
 )
 
-// LocalEnvScanResult reports trading software, bridges, and proxy ports discovered on the user's machine.
+// LocalEnvScanResult reports trading software, bridges, OS admin privilege state, and proxy ports discovered on the user's machine.
 type LocalEnvScanResult struct {
-	OS                string   `json:"os"`
-	QMTDirs           []string `json:"qmtDirs"`
-	QMTPython         string   `json:"qmtPython,omitempty"`
+	OS                 string   `json:"os"`
+	IsAdmin            bool     `json:"isAdmin"`
+	NeedsElevation     bool     `json:"needsElevation,omitempty"`
+	ElevatedTarget     string   `json:"elevatedTarget,omitempty"`
+	ElevationReason    string   `json:"elevationReason,omitempty"`
+	QMTDirs            []string `json:"qmtDirs"`
+	QMTPython          string   `json:"qmtPython,omitempty"`
 	XiadanPaths        []string `json:"xiadanPaths"`
 	TDXPaths           []string `json:"tdxPaths"`
 	NativeWin32Window  string   `json:"nativeWin32Window,omitempty"`
 	DetectedBrokerName string   `json:"detectedBrokerName,omitempty"`
 	RunningBrokers     []string `json:"runningBrokers,omitempty"`
-	MT4ExpertsDirs    []string `json:"mt4ExpertsDirs"`
-	MT5ExpertsDirs    []string `json:"mt5ExpertsDirs"`
-	MT4StateReady     bool     `json:"mt4StateReady"`
-	MT5StateReady     bool     `json:"mt5StateReady"`
-	MT4CommonDir      string   `json:"mt4CommonDir,omitempty"`
-	MT5CommonDir      string   `json:"mt5CommonDir,omitempty"`
-	SystemPython      string   `json:"systemPython,omitempty"`
-	DetectedProxy     string   `json:"detectedProxy,omitempty"`
-	Summary           string   `json:"summary"`
+	MT4ExpertsDirs     []string `json:"mt4ExpertsDirs"`
+	MT5ExpertsDirs     []string `json:"mt5ExpertsDirs"`
+	MT4StateReady      bool     `json:"mt4StateReady"`
+	MT5StateReady      bool     `json:"mt5StateReady"`
+	MT4CommonDir       string   `json:"mt4CommonDir,omitempty"`
+	MT5CommonDir       string   `json:"mt5CommonDir,omitempty"`
+	SystemPython       string   `json:"systemPython,omitempty"`
+	DetectedProxy      string   `json:"detectedProxy,omitempty"`
+	Summary            string   `json:"summary"`
 }
 
 // LiveSyncHoldingInput seeds an existing real-account stock/crypto/FX position when enabling zero-plugin live_sync mode.
@@ -52,12 +57,13 @@ type LiveSyncHoldingInput struct {
 
 // OneClickConnectRequest drives the unified 30-second zero-friction real-account wizard for all 4 markets.
 type OneClickConnectRequest struct {
-	BrokerID              string                 `json:"brokerId"`               // ths | tencent | mt5 | mt4 | binance | okx | alpaca
+	BrokerID              string                 `json:"brokerId"`               // ths | tencent | mt5 | mt4 | binance | okx | bybit | alpaca
 	BrokerBrand           string                 `json:"brokerBrand,omitempty"`  // e.g. "guotou" / "国投证券（原安信证券）"
 	ConnectStyle          string                 `json:"connectStyle,omitempty"` // auto_pc | qmt | native_win32 | ths_tdx | direct_api | live_sync | native_mt | api_auto
 	Mode                  string                 `json:"mode,omitempty"`         // optional live | testnet | paper | bridge | native_win32 | live_sync
 	Endpoint              string                 `json:"endpoint,omitempty"`     // direct local/remote QMT/PTrade/broker HTTP gateway URL
 	AccountID             string                 `json:"accountId,omitempty"`
+	SilentReconnect       bool                   `json:"-"`
 	ClientPath            string                 `json:"clientPath,omitempty"`
 	CommonDir             string                 `json:"commonDir,omitempty"`
 	ProxyURL              string                 `json:"proxyUrl,omitempty"`
@@ -68,23 +74,31 @@ type OneClickConnectRequest struct {
 	Holdings              []LiveSyncHoldingInput `json:"holdings,omitempty"`
 	WebhookURL            string                 `json:"webhookUrl,omitempty"`
 	AllowLiveSyncFallback bool                   `json:"allowLiveSyncFallback,omitempty"`
+	AutoStartAutopilot    *bool                  `json:"autoStartAutopilot,omitempty"` // Default true: immediately launch zero-effort full autopilot after connecting!
 }
 
-// OneClickConnectResponse returns the immediate connection result, live account snapshot, and next-step tips.
+// OneClickConnectResponse returns the immediate connection result, live account snapshot, privilege diagnostics, and auto-autopilot status.
 type OneClickConnectResponse struct {
-	OK            bool                   `json:"ok"`
-	Connected     bool                   `json:"connected"`
-	ModeUsed      string                 `json:"modeUsed"`
-	BrokerLabel   string                 `json:"brokerLabel,omitempty"`
-	ProxyDetected string                 `json:"proxyDetected,omitempty"`
-	Message       string                 `json:"message"`
-	NextSteps     []string               `json:"nextSteps,omitempty"`
-	DeployedFiles []string               `json:"deployedFiles,omitempty"`
-	Scan          *LocalEnvScanResult    `json:"scan,omitempty"`
-	Broker        types.BrokerProfile    `json:"broker"`
-	Brokers       []types.BrokerProfile  `json:"brokers"`
-	Account       *types.AccountSnapshot `json:"account,omitempty"`
-	Positions     []types.Position       `json:"positions,omitempty"`
+	OK               bool                   `json:"ok"`
+	Connected        bool                   `json:"connected"`
+	ModeUsed         string                 `json:"modeUsed"`
+	BrokerLabel      string                 `json:"brokerLabel,omitempty"`
+	ProxyDetected    string                 `json:"proxyDetected,omitempty"`
+	IsAdmin          bool                   `json:"isAdmin,omitempty"`
+	NeedsElevation   bool                   `json:"needsElevation,omitempty"`
+	ElevatedTarget   string                 `json:"elevatedTarget,omitempty"`
+	ElevationReason  string                 `json:"elevationReason,omitempty"`
+	AutopilotStarted bool                   `json:"autopilotStarted,omitempty"`
+	AutopilotMessage string                 `json:"autopilotMessage,omitempty"`
+	AutopilotBots    []types.BotInstance    `json:"autopilotBots,omitempty"`
+	Message          string                 `json:"message"`
+	NextSteps        []string               `json:"nextSteps,omitempty"`
+	DeployedFiles    []string               `json:"deployedFiles,omitempty"`
+	Scan             *LocalEnvScanResult    `json:"scan,omitempty"`
+	Broker           types.BrokerProfile    `json:"broker"`
+	Brokers          []types.BrokerProfile  `json:"brokers"`
+	Account          *types.AccountSnapshot `json:"account,omitempty"`
+	Positions        []types.Position       `json:"positions,omitempty"`
 }
 
 // CleanSecretInput strips surrounding whitespace, quotes, and accidental copied labels (e.g. "API Key: xxx").
@@ -208,10 +222,13 @@ func DetectPublicExitIP(ctx context.Context, proxyURL string) (string, string, e
 	return "", usedProxy, fmt.Errorf("无法获取本机公网出口 IP，请检查网络连接或开启代理后重试")
 }
 
-// ScanLocalTradingEnv inspects the host OS in <1s for QMT, xiadan.exe, broker TDX clients, MT4/MT5 terminals, Python, and local proxy.
+// ScanLocalTradingEnv inspects the host OS in <1s for QMT, PTrade, xiadan.exe, all 22+ broker PC clients,
+// MT4/MT5 terminals, OS Admin elevation mismatches, Python, and local proxy.
 func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanResult {
+	isAdmin := syspriv.IsCurrentProcessAdmin()
 	res := LocalEnvScanResult{
 		OS:             runtime.GOOS,
+		IsAdmin:        isAdmin,
 		QMTDirs:        []string{},
 		XiadanPaths:    []string{},
 		TDXPaths:       []string{},
@@ -228,7 +245,7 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 		res.MT5StateReady = ready
 	}
 
-	// Scan Windows running broker processes + drives for QMT, xiadan.exe, and broker TDX clients
+	// Scan Windows running broker processes + drives for QMT, PTrade, xiadan.exe, and all 22+ broker PC clients
 	if runtime.GOOS == "windows" {
 		preset := ResolveCNBroker(brokerHint)
 		drives := []string{"C:", "D:", "E:", "F:", "G:"}
@@ -278,8 +295,8 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 			}
 		}
 
-		// 1. Fast <5ms crash-safe Win32 window scan catches running 国投交易/安翼/QMT/xiadan/broker windows immediately!
-		if winInfo := DetectNativeWin32Broker(); winInfo.Found {
+		// 1. Fast <5ms crash-safe Win32 window scan catches running 国投交易/富易/东财/华泰/中信/海王星/易淘金/QMT/PTrade/xiadan windows!
+		if winInfo := DetectNativeWin32BrokerFor(brokerHint); winInfo.Found {
 			res.NativeWin32Window = winInfo.WindowTitle
 			if winInfo.ExePath != "" {
 				recordRunningExe(winInfo.ExePath)
@@ -290,6 +307,18 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 				res.DetectedBrokerName = winInfo.WindowTitle
 			} else if winInfo.ClientKind == "ths_xiadan" {
 				res.DetectedBrokerName = "同花顺通用实盘"
+			}
+			if winInfo.Elevated && !isAdmin {
+				target := winInfo.WindowTitle
+				if target == "" {
+					target = res.DetectedBrokerName
+				}
+				if target == "" {
+					target = winInfo.ProcessName
+				}
+				res.NeedsElevation = true
+				res.ElevatedTarget = target
+				res.ElevationReason = fmt.Sprintf("检测到您正在运行的【%s】处于 Windows 管理员权限，而 QuantPulse 当前为普通权限；请点击「申请管理员权限」授权重启后 2 秒自动接管并全自动托管！", target)
 			}
 		}
 
@@ -304,6 +333,9 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 				filepath.Join(dir, "xiadan.exe"),
 				filepath.Join(dir, "Tc.exe"),
 				filepath.Join(dir, "TdxW.exe"),
+				filepath.Join(dir, "emtrade.exe"),
+				filepath.Join(dir, "mainfree.exe"),
+				filepath.Join(dir, "PTrade.exe"),
 				filepath.Join(filepath.Dir(dir), "xiadan.exe"),
 				filepath.Join(filepath.Dir(dir), "Tc.exe"),
 			} {
@@ -322,17 +354,26 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 			}
 		}
 
-		// 2. Native <5ms Toolhelp32 running process scan (100% UTF-8, zero PowerShell — catches tray-minimized 国投交易 too!)
-		for _, procExe := range ScanWindowsRunningBrokerProcs() {
-			recordCandidateExe(procExe)
+		// 2. Native <5ms Toolhelp32 running process scan (100% UTF-8, zero PowerShell — catches tray-minimized & elevated brokers too!)
+		for _, proc := range ScanWindowsRunningBrokerDetails() {
+			recordCandidateExe(proc.ExePath)
 			if res.DetectedBrokerName == "" {
-				if detected, ok := DetectCNBrokerFromHint(procExe); ok {
+				if detected, ok := DetectCNBrokerFromHint(proc.ExePath); ok {
 					res.DetectedBrokerName = detected.Name
 				}
 			}
+			if proc.Elevated && !isAdmin && !res.NeedsElevation {
+				target := filepath.Base(proc.ExePath)
+				if detected, ok := DetectCNBrokerFromHint(proc.ExePath); ok {
+					target = detected.ShortName + "（" + target + "）"
+				}
+				res.NeedsElevation = true
+				res.ElevatedTarget = target
+				res.ElevationReason = fmt.Sprintf("检测到本机运行的券商客户端【%s】正以管理员身份运行，请点击「申请管理员权限」授权重启 QuantPulse，即可自动读写持仓并全自动下单！", target)
+			}
 		}
 
-		// 3. Native <15ms Windows Registry Uninstall scanner (HKLM/WOW6432Node/HKCU — 100% UTF-8, finds 国投交易/安翼/同花顺/东财/QMT anywhere!)
+		// 3. Native <15ms Windows Registry Uninstall scanner (HKLM/WOW6432Node/HKCU — 100% UTF-8, finds ALL 22+ brokers anywhere!)
 		for _, inst := range ScanWindowsInstalledBrokers() {
 			if inst.ExePath != "" {
 				recordCandidateExe(inst.ExePath)
@@ -427,9 +468,45 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 					}
 				}
 			}
+			// Direct scan for well-known modern broker executables across drive roots
+			for _, knownExe := range []string{"mainfree.exe", "emtrade.exe", "hexin.exe", "PTrade.exe"} {
+				for _, pat := range []string{
+					filepath.Join(root, "*", knownExe),
+					filepath.Join(root, "*", "*", knownExe),
+					filepath.Join(root, "Program Files*", "*", knownExe),
+				} {
+					if hits, err := filepath.Glob(pat); err == nil {
+						for _, h := range hits {
+							if !seenTDX[h] {
+								seenTDX[h] = true
+								res.TDXPaths = append(res.TDXPaths, h)
+							}
+						}
+					}
+				}
+			}
 			tdxKeywords := append([]string{
-				"国投", "安翼", "安睿", "安信", "axzq", "gtzq", "sdic", "essence", "anyi",
-				"智远", "东财", "东方财富", "华泰", "中信", "招商", "广发", "银河", "国泰", "平安", "海通", "申万", "兴业", "tdx",
+				"国投", "安翼", "安睿", "安信", "axzq", "gtzq", "gtjy", "sdic", "essence", "anyi",
+				"国泰", "富易", "锐智", "通财", "gtht", "gtja", "htsec",
+				"东财", "东方财富", "eastmoney", "dfcf", "emdesk",
+				"华泰", "涨乐", "htsc", "htzq", "zd_htzq",
+				"中信", "至信", "至胜", "citics", "ecitic", "zxzq", "zd_zxzq",
+				"招商", "智远", "cmschina", "zszq",
+				"广发", "易淘金", "操盘手", "gfzq",
+				"银河", "海王星", "双子星", "yhzq", "chinastock",
+				"平安", "智投", "慧赢", "pazq", "pingan",
+				"国信", "金太阳", "guosen", "gxzq",
+				"国金", "佣金宝", "gjzq",
+				"建投", "csc108", "zxjt",
+				"方正", "小方", "foundersc", "fzzq",
+				"长江", "金长江", "cjsc", "95579",
+				"申万", "宏源", "大赢家", "swhy",
+				"光大", "金阳光", "ebscn", "gdzq",
+				"兴业", "知己理财", "优理宝", "xyzq",
+				"中泰", "齐富通", "zts",
+				"东吴", "秀财", "dwzq",
+				"中金", "cicc", "ciccwm",
+				"tdx",
 			}, preset.TDXKeywords...)
 			seenKW := map[string]bool{}
 			for _, kw := range tdxKeywords {
@@ -473,6 +550,9 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 	cancel()
 
 	var parts []string
+	if res.NeedsElevation {
+		parts = append(parts, fmt.Sprintf("⚠️ 检测到【%s】以管理员运行（需申请管理员权限）", res.ElevatedTarget))
+	}
 	if len(res.QMTDirs) > 0 {
 		parts = append(parts, fmt.Sprintf("发现 %d 个券商官方 miniQMT 量化接口", len(res.QMTDirs)))
 	}
@@ -495,7 +575,7 @@ func ScanLocalTradingEnv(ctx context.Context, brokerHint string) LocalEnvScanRes
 	}
 	if len(parts) == 0 {
 		if runtime.GOOS == "windows" {
-			res.Summary = "暂未扫描到正在运行的券商量化接口或下单端；请打开并登录您的券商 miniQMT 或免费同花顺电脑版，或填远程券商网关地址直接连通"
+			res.Summary = "暂未扫描到正在运行的券商量化接口或下单端；请打开并登录您的券商桌面客户端（支持国投/富易/东财/华泰/中信/银河/广发/招商/同花顺/miniQMT/PTrade），或填远程券商网关地址直接连通"
 		} else {
 			res.Summary = fmt.Sprintf("当前为 %s 系统（国内 A 股券商官方 QMT/同花顺仅提供 Windows 端）；可直接填入 Windows/云电脑上的券商网关地址远程全自动买卖 A 股，或直接对接美股/黄金外汇/炒币官方接口", runtime.GOOS)
 		}
@@ -567,13 +647,22 @@ func (s *BridgeSupervisor) StartManaged(key, pythonBin, scriptFilename string, a
 	configureBackgroundCmd(cmd)
 	logDir := filepath.Join(s.dataDir, "bridges")
 	_ = os.MkdirAll(logDir, 0o755)
-	if lf, lerr := os.OpenFile(filepath.Join(logDir, key+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); lerr == nil {
+	var lf *os.File
+	if f, lerr := os.OpenFile(filepath.Join(logDir, key+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); lerr == nil {
+		lf = f
 		cmd.Stdout = lf
 		cmd.Stderr = lf
 	}
 	if err := cmd.Start(); err != nil {
+		if lf != nil {
+			_ = lf.Close()
+		}
 		s.mu.Unlock()
 		return err
+	}
+	// Parent process closes its copy of lf once child inherited stdout/stderr FD
+	if lf != nil {
+		_ = lf.Close()
 	}
 	s.procs[key] = cmd
 	s.mu.Unlock()
@@ -724,14 +813,16 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 			return OneClickConnectResponse{}, cerr
 		}
 		if lb, ok := ad.(*LocalBridgeAdapter); ok {
-			tctx, tcancel := context.WithTimeout(ctx, 5*time.Second)
-			defer tcancel()
-			if _, berr := lb.bridgeRequest(tctx, http.MethodGet, "/health", nil); berr != nil {
+			hctx, hcancel := context.WithTimeout(ctx, 4*time.Second)
+			_, berr := lb.bridgeRequest(hctx, http.MethodGet, "/health", nil)
+			hcancel()
+			if berr != nil {
 				return OneClickConnectResponse{
 					OK:          true,
 					Connected:   false,
 					ModeUsed:    "direct_api_unreachable",
 					BrokerLabel: preset.Name,
+					IsAdmin:     syspriv.IsCurrentProcessAdmin(),
 					Message:     fmt.Sprintf("未能连上券商实盘网关 %s：%v", ep, berr),
 					NextSteps: []string{
 						"请确认运行 QMT / 同花顺网关的 Windows 电脑已开机、网关已启动且防火墙已放行对应端口",
@@ -741,14 +832,16 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 					Brokers: r.ListProfiles(),
 				}, nil
 			}
-			_, msg, _ := ad.TestConnectivity(tctx)
-			acct, aerr := ad.GetAccount(tctx)
+			actx, acancel := context.WithTimeout(ctx, 5*time.Second)
+			acct, aerr := ad.GetAccount(actx)
+			acancel()
 			if aerr != nil {
 				return OneClickConnectResponse{
 					OK:          true,
 					Connected:   false,
 					ModeUsed:    "direct_api_error",
 					BrokerLabel: preset.Name,
+					IsAdmin:     syspriv.IsCurrentProcessAdmin(),
 					Message:     fmt.Sprintf("网关在线，但读取【%s】实盘资金失败：%v", preset.Name, aerr),
 					Broker:      prof,
 					Brokers:     r.ListProfiles(),
@@ -762,7 +855,8 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 				Connected:   true,
 				ModeUsed:    "bridge",
 				BrokerLabel: preset.Name,
-				Message:     fmt.Sprintf("✅ 已全自动直连【%s】券商实盘接口（%s）！总资产 ¥%.2f，现在可直接开启无人值守自动交易！ %s", preset.Name, ep, acct.Equity, msg),
+				IsAdmin:     syspriv.IsCurrentProcessAdmin(),
+				Message:     fmt.Sprintf("✅ 已全自动直连【%s】券商实盘接口（%s）！总资产 ¥%.2f，现在可直接开启无人值守自动交易！", preset.Name, ep, acct.Equity),
 				Broker:      prof,
 				Brokers:     r.ListProfiles(),
 				Account:     &acct,
@@ -796,12 +890,14 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 					APIKey:    CleanSecretInput(req.APIKey),
 					Meta:      meta,
 				})
-				if acct, aerr := ad.GetAccount(ctx); aerr == nil {
-					_, msg, _ := ad.TestConnectivity(ctx)
+				actx, acancel := context.WithTimeout(ctx, 5*time.Second)
+				acct, aerr := ad.GetAccount(actx)
+				acancel()
+				if aerr == nil {
 					lb.setConnected(true, 1, fmt.Sprintf("【%s】实盘接口已直连（总资产 ¥%.2f · 全自动托管）", preset.Name, acct.Equity))
 					return OneClickConnectResponse{
-						OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
-						Message: fmt.Sprintf("✅ 已直连【%s】券商官方实盘接口！总资产 ¥%.2f，支持 100%% 全自动无人值守交易。 %s", preset.Name, acct.Equity, msg),
+						OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name, IsAdmin: syspriv.IsCurrentProcessAdmin(),
+						Message: fmt.Sprintf("✅ 已直连【%s】券商官方实盘接口！总资产 ¥%.2f，支持 100%% 全自动无人值守交易。", preset.Name, acct.Equity),
 						Broker:  lb.Profile(), Brokers: r.ListProfiles(), Account: &acct,
 					}, nil
 				}
@@ -809,8 +905,9 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		}
 	}
 
-	// 2b. Pure Go Native Win32 direct driver (0 Python, 0 pip!) with auto broker-brand identification
+	// 2b. Pure Go Native Win32/UIA direct driver (0 Python, 0 pip!) with auto broker-brand identification & explicit elevation detection
 	var win32Diag string
+	var elevErr *ElevationRequiredError
 	var scan LocalEnvScanResult
 	scanDone := false
 	ensureScan := func() *LocalEnvScanResult {
@@ -824,7 +921,11 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		if runtime.GOOS != "windows" {
 			return OneClickConnectResponse{}, false
 		}
-		info := DetectNativeWin32Broker()
+		hint := preset.Name
+		if isAutoBrand {
+			hint = ""
+		}
+		info := DetectNativeWin32BrokerFor(hint)
 		if !info.Found {
 			return OneClickConnectResponse{}, false
 		}
@@ -841,10 +942,15 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 				preset.ShortName = "同花顺实盘"
 			}
 		}
-		InvalidateNativeWin32Cache()
+		if !req.SilentReconnect {
+			InvalidateNativeWin32Cache()
+		}
 		acct, pos, err := NativeWin32ReadPortfolio(ctx, id, preset.Name)
 		if err != nil {
 			win32Diag = err.Error()
+			if ee, isElev := AsElevationRequired(err); isElev {
+				elevErr = ee
+			}
 			return OneClickConnectResponse{}, false
 		}
 		prof, _ := r.Configure(id, BrokerUpdatePayload{
@@ -863,7 +969,8 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 			Connected:   true,
 			ModeUsed:    "native_win32",
 			BrokerLabel: preset.Name,
-			Message:     fmt.Sprintf("✅ 已秒连【%s】（%s）！读到真实总资产 ¥%.2f、持仓 %d 只，策略现可全自动无人值守操盘！", preset.Name, info.WindowTitle, acct.Equity, len(pos)),
+			IsAdmin:     syspriv.IsCurrentProcessAdmin(),
+			Message:     fmt.Sprintf("✅ 已秒连【%s】（%s）！读到真实总资产 ¥%.2f、持仓 %d 只，策略现已自动开启全托管操盘！", preset.Name, info.WindowTitle, acct.Equity, len(pos)),
 			Broker:      prof,
 			Brokers:     r.ListProfiles(),
 			Account:     &acct,
@@ -871,20 +978,55 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		}, true
 	}
 
-	// Instant <0.5s fast path if user already has a ready 同花顺 / 券商下单端 open & logged in!
+	// Instant fast path: ALWAYS attempt Win32 + UI Automation for ANY running desktop broker window
+	// (including integrated terminals like 东财终端/国泰海通富易/华泰专业版/中信至信/海王星/易淘金/智投版/金太阳)
 	if style == "native_win32" || (style == "auto_pc" && runtime.GOOS == "windows") {
-		if info := DetectNativeWin32Broker(); info.Found && info.ReadyForTrade {
+		hint := preset.Name
+		if isAutoBrand {
+			hint = ""
+		}
+		if info := DetectNativeWin32BrokerFor(hint); info.Found && info.ClientKind != "qmt_running" && info.ClientKind != "ptrade_running" && info.ClientKind != "login_dialog" {
 			if resp, ok := tryNativeWin32(); ok {
 				return resp, nil
+			}
+			if elevErr != nil {
+				return OneClickConnectResponse{
+					OK:              true,
+					Connected:       false,
+					ModeUsed:        "elevation_required",
+					BrokerLabel:     preset.Name,
+					IsAdmin:         syspriv.IsCurrentProcessAdmin(),
+					NeedsElevation:  true,
+					ElevatedTarget:  elevErr.Target,
+					ElevationReason: elevErr.Reason,
+					Message:         elevErr.Reason,
+					Broker:          ad.Profile(),
+					Brokers:         r.ListProfiles(),
+				}, nil
 			}
 		} else if style == "native_win32" {
 			if resp, ok := tryNativeWin32(); ok {
 				return resp, nil
 			}
+			if elevErr != nil {
+				return OneClickConnectResponse{
+					OK:              true,
+					Connected:       false,
+					ModeUsed:        "elevation_required",
+					BrokerLabel:     preset.Name,
+					IsAdmin:         syspriv.IsCurrentProcessAdmin(),
+					NeedsElevation:  true,
+					ElevatedTarget:  elevErr.Target,
+					ElevationReason: elevErr.Reason,
+					Message:         elevErr.Reason,
+					Broker:          ad.Profile(),
+					Brokers:         r.ListProfiles(),
+				}, nil
+			}
 		}
 	}
 
-	// Full local environment scan (QMT dirs, xiadan paths, Python) when fast paths didn't immediately connect
+	// Full local environment scan (QMT dirs, xiadan paths, Python, elevated processes) when fast paths didn't immediately connect
 	ensureScan()
 	if isAutoBrand && scan.DetectedBrokerName != "" {
 		if detected, ok := DetectCNBrokerFromHint(scan.DetectedBrokerName); ok {
@@ -909,7 +1051,7 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		qmtPath = pickMatchedPath(scan.QMTDirs, preset.QMTKeywords)
 	}
 	if xiadanPath == "" && len(scan.XiadanPaths) > 0 {
-		xiadanPath = scan.XiadanPaths[0]
+		xiadanPath = pickMatchedPath(scan.XiadanPaths, preset.TDXKeywords)
 	}
 	pyBin := scan.QMTPython
 	if pyBin == "" {
@@ -948,7 +1090,7 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 							_, msg, _ := ad.TestConnectivity(ctx)
 							lb.setConnected(true, 1, fmt.Sprintf("【%s】官方 QMT/券商接口已直连（总资产 ¥%.2f · 全自动托管）", preset.Name, acct.Equity))
 							return OneClickConnectResponse{
-								OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name,
+								OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: preset.Name, IsAdmin: syspriv.IsCurrentProcessAdmin(),
 								Message: fmt.Sprintf("✅ 已静默直连【%s】券商官方接口（全自动托管 · 免黑框）！总资产 ¥%.2f。 %s", preset.Name, acct.Equity, msg),
 								Scan:    &scan, Broker: lb.Profile(), Brokers: r.ListProfiles(), Account: &acct,
 							}, nil
@@ -959,11 +1101,32 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		}
 	}
 
-	// 2d. Fallback to Pure Go Native Win32 direct broker window if running on Windows (0 Python needed!)
+	// 2d. Fallback to Pure Go Native Win32/UIA direct broker window if running on Windows (0 Python needed!)
 	if style != "qmt" {
 		if resp, ok := tryNativeWin32(); ok {
 			return resp, nil
 		}
+	}
+
+	// Surface elevation requirement clearly if detected via Win32 OR Toolhelp32 process scan!
+	if elevErr == nil && scan.NeedsElevation {
+		elevErr = &ElevationRequiredError{Target: scan.ElevatedTarget, Reason: scan.ElevationReason}
+	}
+	if elevErr != nil {
+		return OneClickConnectResponse{
+			OK:              true,
+			Connected:       false,
+			ModeUsed:        "elevation_required",
+			BrokerLabel:     preset.Name,
+			IsAdmin:         syspriv.IsCurrentProcessAdmin(),
+			NeedsElevation:  true,
+			ElevatedTarget:  elevErr.Target,
+			ElevationReason: elevErr.Reason,
+			Message:         elevErr.Reason,
+			Scan:            &scan,
+			Broker:          ad.Profile(),
+			Brokers:         r.ListProfiles(),
+		}, nil
 	}
 
 	// No live broker interface detected yet — return honest, actionable guidance
@@ -977,13 +1140,13 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 	var nextSteps []string
 	if runtime.GOOS == "windows" {
 		nextSteps = []string{
-			fmt.Sprintf("【推荐 · 免折腾】打开免费「同花顺电脑版」→ 顶部点「委托」→ %s 登录，系统 2 秒自动接管全自动买卖", preset.THSNameHint),
-			fmt.Sprintf("【机构级最稳】向【%s】客户经理免费开通「迅投 miniQMT 极简版」并登录，支持锁屏 24 小时稳定全自动交易", preset.ShortName),
+			fmt.Sprintf("【推荐 · 免折腾】打开免费「同花顺电脑版」→ 顶部点「委托」→ %s 登录，系统 2 秒自动接管并开启全自动托管买卖", preset.THSNameHint),
+			fmt.Sprintf("【机构级最稳】向【%s】客户经理免费开通「迅投 miniQMT 极简版」或「恒生 PTrade」并登录，支持锁屏 24 小时稳定全自动交易", preset.ShortName),
 		}
 	} else {
 		nextSteps = []string{
 			fmt.Sprintf("国内 A 股券商官方端（%s miniQMT / 同花顺）仅提供 Windows 版；在 Windows 电脑或云主机启动本软件网关后，展开下方「手动指定连接方式」填地址即可让 Mac 全自动买卖 A 股", preset.ShortName),
-			"若希望零客户端立刻全自动实盘，可切到顶部「美股」或「炒币」，直接对接 Alpaca / 币安 / 欧易官方云端接口",
+			"若希望零客户端立刻全自动实盘，可切到顶部「美股」或「炒币」，直接对接 Alpaca / 币安 / 欧易 / Bybit 官方云端接口",
 		}
 	}
 	failMsg := fmt.Sprintf("暂未检测到已登录的【%s】全自动交易接口：%s", preset.Name, scan.Summary)
@@ -995,6 +1158,7 @@ func (r *Registry) oneClickConnectCN(ctx context.Context, id string, ad Adapter,
 		Connected:   false,
 		ModeUsed:    "scan_only",
 		BrokerLabel: preset.Name,
+		IsAdmin:     syspriv.IsCurrentProcessAdmin(),
 		Message:     failMsg,
 		NextSteps:   nextSteps,
 		Scan:        &scan,
@@ -1065,11 +1229,12 @@ func (r *Registry) TryAutoReconnect(ctx context.Context, brokerID string) bool {
 			style = "direct_api"
 		}
 		res, cerr := r.OneClickConnect(rctx, OneClickConnectRequest{
-			BrokerID:     id,
-			BrokerBrand:  brand,
-			ConnectStyle: style,
-			AccountID:    prof.AccountID,
-			Endpoint:     prof.Endpoint,
+			BrokerID:        id,
+			BrokerBrand:     brand,
+			ConnectStyle:    style,
+			AccountID:       prof.AccountID,
+			Endpoint:        prof.Endpoint,
+			SilentReconnect: true,
 		})
 		if cerr == nil && res.Connected {
 			r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("全自动看门狗已自愈重连【%s】实盘接口", brand), res.ModeUsed)
@@ -1251,6 +1416,12 @@ func (r *Registry) oneClickConnectRestAPI(ctx context.Context, id string, ad Ada
 		}
 	}
 
+	// Snapshot prior working credentials & profile so mistyped/invalid test keys NEVER overwrite a working real account!
+	prevProf := ad.Profile()
+	prevKey := r.vault.Get("broker." + id + ".apiKey")
+	prevSecret := r.vault.Get("broker." + id + ".apiSecret")
+	prevPass := r.vault.Get("broker." + id + ".passphrase")
+
 	tryConfigureAndTest := func(m, px string) (int64, string, error) {
 		_, cerr := r.Configure(id, BrokerUpdatePayload{
 			Enabled:    true,
@@ -1307,9 +1478,33 @@ func (r *Registry) oneClickConnectRestAPI(ctx context.Context, id string, ad Ada
 	}
 
 	if terr != nil {
-		// Restore user's chosen mode with detected proxy saved
+		// Roll back vault credentials & broker profile if connectivity failed so existing live keys are never clobbered!
+		if prevKey != "" {
+			_ = r.vault.Set("broker."+id+".apiKey", prevKey)
+		} else {
+			_ = r.vault.Delete("broker." + id + ".apiKey")
+		}
+		if prevSecret != "" {
+			_ = r.vault.Set("broker."+id+".apiSecret", prevSecret)
+		} else {
+			_ = r.vault.Delete("broker." + id + ".apiSecret")
+		}
+		if prevPass != "" {
+			_ = r.vault.Set("broker."+id+".passphrase", prevPass)
+		} else {
+			_ = r.vault.Delete("broker." + id + ".passphrase")
+		}
+		restoreProxy := prevProf.ProxyURL
+		if detectedProxy != "" {
+			restoreProxy = detectedProxy
+		}
 		_, _ = r.Configure(id, BrokerUpdatePayload{
-			Enabled: true, Mode: desiredMode, Endpoint: endpointFor(desiredMode), ProxyURL: detectedProxy,
+			Enabled:   prevProf.Enabled,
+			Mode:      prevProf.Mode,
+			Endpoint:  prevProf.Endpoint,
+			ProxyURL:  restoreProxy,
+			AccountID: prevProf.AccountID,
+			Meta:      prevProf.Meta,
 		})
 		var tips []string
 		if isNetworkError(terr) {

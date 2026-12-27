@@ -336,7 +336,11 @@ func PlaceMTOrderViaFile(ctx context.Context, mtVer, commonDir string, req types
 	if req.ReduceOnly {
 		action = "CLOSE"
 	}
-	line := fmt.Sprintf("%s|%s|%.2f|%.5f|%.5f", action, req.Symbol, req.Quantity, req.StopLoss, req.TakeProfit)
+	lots := float64(int64(req.Quantity*100.0+1e-9)) / 100.0
+	if lots < 0.01 {
+		return types.Order{}, fmt.Errorf("%s 最小下单手数为 0.01 手（当前 %.4f）", strings.ToUpper(mtVer), req.Quantity)
+	}
+	line := fmt.Sprintf("%s|%s|%.2f|%.5f|%.5f", action, req.Symbol, lots, req.StopLoss, req.TakeProfit)
 	raw, err := dispatchMTFileCommand(ctx, mtVer, commonDir, line)
 	if err != nil {
 		return types.Order{}, err

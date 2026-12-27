@@ -193,7 +193,7 @@ class PTradeBridgeHandler(BaseHTTPRequestHandler):
         if self.path == "/order":
             sym = normalize_cn_symbol(body.get("symbol", ""))
             side = str(body.get("side", "BUY")).upper()
-            raw_qty = int(round(float(body.get("quantity", 0) or 0)))
+            raw_qty = int(float(body.get("quantity", 0) or 0))
             if side == "BUY":
                 qty = (raw_qty // 100) * 100
                 if qty < 100:
@@ -202,6 +202,11 @@ class PTradeBridgeHandler(BaseHTTPRequestHandler):
                 qty = raw_qty
                 if qty <= 0:
                     return self._json(400, {"error": "卖出数量必须大于 0"})
+            px_in = float(body.get("price") or 0.0)
+            code6 = sym[-6:]
+            px_digits = 3 if code6.startswith(("15", "16", "18", "50", "51", "52", "56", "58")) else 2
+            if px_in > 0:
+                px_in = round(px_in, px_digits)
 
             rep = self._dispatch_cmd({
                 "action": "ORDER",
@@ -210,7 +215,7 @@ class PTradeBridgeHandler(BaseHTTPRequestHandler):
                 "side": side,
                 "type": str(body.get("type", "MARKET")).upper(),
                 "quantity": qty,
-                "price": float(body.get("price") or 0.0),
+                "price": px_in,
             })
             if rep is None:
                 return self._json(504, {"error": "等待 PTrade 终端执行超时 (6s)，请检查 PTrade 策略是否处于运行状态"})

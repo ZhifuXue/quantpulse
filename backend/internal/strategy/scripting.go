@@ -507,9 +507,9 @@ func buildJSEvaluatorStrict(prog *goja.Program, code string) func([]types.Bar, i
 			sig = types.Signal{
 				Action:        action,
 				TargetWeight:  weight,
-				Confidence:    getFloat(obj, "confidence", 0.75),
-				StopLossPct:   getFloat(obj, "stopLossPct", 0.0),
-				TakeProfitPct: getFloat(obj, "takeProfitPct", 0.0),
+				Confidence:    sanitizeScriptFloat(getFloat(obj, "confidence", 0.75), 0.75, 0.0, 1.0),
+				StopLossPct:   sanitizeScriptFloat(getFloat(obj, "stopLossPct", 0.0), 0.0, 0.0, 0.35),
+				TakeProfitPct: sanitizeScriptFloat(getFloat(obj, "takeProfitPct", 0.0), 0.0, 0.0, 2.0),
 				Reason:        getStr(obj, "reason", "自定义脚本信号"),
 			}
 		}
@@ -519,6 +519,19 @@ func buildJSEvaluatorStrict(prog *goja.Program, code string) func([]types.Bar, i
 		pool.Put(p)
 		return sig, nil
 	}
+}
+
+func sanitizeScriptFloat(v, def, minV, maxV float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return def
+	}
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
 }
 
 func getStr(o *goja.Object, key, def string) string {
@@ -539,6 +552,9 @@ func getFloat(o *goja.Object, key string, def float64) float64 {
 
 // RunPythonStrategySingle invokes an optional local Python 3 strategy via isolated stdin/stdout JSON.
 func RunPythonStrategySingle(ctx context.Context, code string, bars []types.Bar, riskLevel int, posWeight float64) (types.Signal, error) {
+	if len(bars) == 0 {
+		return types.Signal{Action: "HOLD", TargetWeight: posWeight, Reason: "K线数据为空，跳过本次Python脚本执行"}, nil
+	}
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
 		pyBin, err = exec.LookPath("python")
@@ -582,12 +598,16 @@ print(json.dumps(res if isinstance(res, dict) else {"action":"HOLD"}))
 	if err := json.Unmarshal(bytes.TrimSpace(out), &parsed); err != nil {
 		return types.Signal{}, err
 	}
+	act := strings.ToUpper(strings.TrimSpace(parsed.Action))
+	if act != "BUY" && act != "SELL" && act != "CLOSE" && act != "SHORT" {
+		act = "HOLD"
+	}
 	return types.Signal{
-		Action:        strings.ToUpper(parsed.Action),
-		TargetWeight:  parsed.Weight,
-		Confidence:    parsed.Confidence,
-		StopLossPct:   parsed.StopLossPct,
-		TakeProfitPct: parsed.TakeProfitPct,
+		Action:        act,
+		TargetWeight:  sanitizeScriptFloat(parsed.Weight, 0.0, 0.0, 0.95),
+		Confidence:    sanitizeScriptFloat(parsed.Confidence, 0.75, 0.0, 1.0),
+		StopLossPct:   sanitizeScriptFloat(parsed.StopLossPct, 0.0, 0.0, 0.35),
+		TakeProfitPct: sanitizeScriptFloat(parsed.TakeProfitPct, 0.0, 0.0, 2.0),
 		Reason:        parsed.Reason,
 	}, nil
 }

@@ -76,6 +76,92 @@ func ClassifySymbol(symbol string) types.MarketClass {
 	return types.MarketUSStock
 }
 
+// CanonicalSymbol normalizes any broker/feed symbol representation into a stable lowercase key
+// so position matching never fails across formats (e.g. "600519" vs "sh600519" vs "600519.SH",
+// "usNVDA" vs "NVDA", "BTC/USDT" vs "BTCUSDT", "XAUUSDm" vs "XAUUSD").
+func CanonicalSymbol(symbol string, mkt types.MarketClass) string {
+	s := strings.TrimSpace(symbol)
+	if s == "" {
+		return ""
+	}
+	if mkt == "" {
+		mkt = ClassifySymbol(s)
+	}
+	low := strings.ToLower(s)
+	up := strings.ToUpper(s)
+	switch mkt {
+	case types.MarketCNStock:
+		if strings.HasSuffix(low, ".sh") {
+			return "sh" + strings.TrimSuffix(low, ".sh")
+		}
+		if strings.HasSuffix(low, ".sz") {
+			return "sz" + strings.TrimSuffix(low, ".sz")
+		}
+		if strings.HasSuffix(low, ".bj") {
+			return "bj" + strings.TrimSuffix(low, ".bj")
+		}
+		if (strings.HasPrefix(low, "sh") || strings.HasPrefix(low, "sz") || strings.HasPrefix(low, "bj")) && len(low) >= 8 {
+			return low[:8]
+		}
+		if len(low) == 6 && isAllDigits(low) {
+			if strings.HasPrefix(low, "6") || strings.HasPrefix(low, "5") {
+				return "sh" + low
+			}
+			if strings.HasPrefix(low, "8") || strings.HasPrefix(low, "4") || strings.HasPrefix(low, "9") {
+				return "bj" + low
+			}
+			return "sz" + low
+		}
+		return low
+	case types.MarketHKStock:
+		num := strings.TrimSuffix(low, ".hk")
+		num = strings.TrimPrefix(num, "hk")
+		for len(num) > 0 && len(num) < 5 && isAllDigits(num) {
+			num = "0" + num
+		}
+		return "hk" + num
+	case types.MarketUSStock:
+		t := up
+		if strings.HasPrefix(t, "US.") {
+			t = t[3:]
+		} else if strings.HasPrefix(s, "us") && len(s) > 2 && s[2] >= 'A' && s[2] <= 'Z' {
+			t = strings.ToUpper(s[2:])
+		}
+		for _, suf := range []string{".OQ", ".N", ".US", ".P", ".AM", ".K"} {
+			if strings.HasSuffix(t, suf) {
+				t = strings.TrimSuffix(t, suf)
+				break
+			}
+		}
+		return strings.ToLower(t)
+	case types.MarketForex:
+		clean := strings.ReplaceAll(strings.ReplaceAll(up, "/", ""), "-", "")
+		if idx := strings.IndexByte(clean, '.'); idx > 0 {
+			clean = clean[:idx]
+		}
+		if len(clean) == 7 && (strings.HasSuffix(clean, "M") || strings.HasSuffix(clean, "C") || strings.HasSuffix(clean, "E")) {
+			base := clean[:6]
+			if _, ok := fxEastmoneySecIDs[base]; ok || strings.HasPrefix(base, "XAU") || strings.HasPrefix(base, "XAG") ||
+				strings.HasPrefix(base, "EUR") || strings.HasPrefix(base, "GBP") || strings.HasPrefix(base, "USD") || strings.HasPrefix(base, "AUD") {
+				clean = base
+			}
+		}
+		return strings.ToLower(clean)
+	case types.MarketCrypto:
+		clean := strings.ReplaceAll(strings.ReplaceAll(up, "/", ""), "-", "")
+		clean = strings.TrimSuffix(clean, "SWAP")
+		clean = strings.TrimSuffix(clean, "PERP")
+		if !strings.HasSuffix(clean, "USDT") && !strings.HasSuffix(clean, "USDC") && !strings.HasSuffix(clean, "BUSD") && !strings.HasSuffix(clean, "USD") {
+			if clean == "BTC" || clean == "ETH" || clean == "SOL" || clean == "BNB" {
+				clean += "USDT"
+			}
+		}
+		return strings.ToLower(clean)
+	default:
+		return low
+	}
+}
+
 func (r *Router) GetQuote(ctx context.Context, symbol, preferredSource string) (types.Quote, error) {
 	key := symbol + "|" + preferredSource
 	r.mu.RLock()
@@ -134,8 +220,19 @@ func (r *Router) GetQuote(ctx context.Context, symbol, preferredSource string) (
 		// Offline fallback clearly marked as offline_sim so UI never hangs in airgapped environments
 		q = syntheticFallbackQuote(symbol, mkt)
 	} else {
+		now := time.Now()
 		r.mu.Lock()
-		r.quoteCache[key] = cachedQuote{q: q, expiresAt: time.Now().Add(1500 * time.Millisecond)}
+		if len(r.quoteCache) >= 512 {
+			for k, v := range r.quoteCache {
+				if now.After(v.expiresAt) {
+					delete(r.quoteCache, k)
+				}
+			}
+			if len(r.quoteCache) >= 512 {
+				r.quoteCache = make(map[string]cachedQuote, 64)
+			}
+		}
+		r.quoteCache[key] = cachedQuote{q: q, expiresAt: now.Add(1500 * time.Millisecond)}
 		r.mu.Unlock()
 	}
 	return q, nil
@@ -257,8 +354,19 @@ func (r *Router) GetKlines(ctx context.Context, symbol, interval string, limit i
 		return bars, src, nil
 	}
 
+	now := time.Now()
 	r.mu.Lock()
-	r.barCache[cacheKey] = cachedBars{bars: bars, src: src, expiresAt: time.Now().Add(ttl)}
+	if len(r.barCache) >= 256 {
+		for k, v := range r.barCache {
+			if now.After(v.expiresAt) {
+				delete(r.barCache, k)
+			}
+		}
+		if len(r.barCache) >= 256 {
+			r.barCache = make(map[string]cachedBars, 32)
+		}
+	}
+	r.barCache[cacheKey] = cachedBars{bars: bars, src: src, expiresAt: now.Add(ttl)}
 	r.mu.Unlock()
 	return bars, src, nil
 }
@@ -394,6 +502,13 @@ func syntheticFallbackQuote(symbol string, mkt types.MarketClass) types.Quote {
 	if prev > 0 {
 		chgPct = (chg / prev) * 100
 	}
+	currency := "USD"
+	switch mkt {
+	case types.MarketCNStock:
+		currency = "CNY"
+	case types.MarketHKStock:
+		currency = "HKD"
+	}
 	return types.Quote{
 		Symbol:      symbol,
 		DisplayName: symbol + " (离线仿真)",
@@ -409,6 +524,6 @@ func syntheticFallbackQuote(symbol string, mkt types.MarketClass) types.Quote {
 		ChangePct:   roundPrice(chgPct, 2),
 		Volume:      last.Volume,
 		UpdatedAt:   time.Now().UTC().Unix(),
-		Currency:    "USD",
+		Currency:    currency,
 	}
 }

@@ -5,6 +5,7 @@ import type {
   AIConfig,
   AIProviderPreset,
   AccountSnapshot,
+  BotInstance,
   BridgeFile,
   BrokerProfile,
   CNBrokerPreset,
@@ -12,6 +13,7 @@ import type {
   LoginWatchStatus,
   OneClickConnectResponse,
   Position,
+  PrivilegeStatus,
   Quote,
   WatchlistItem,
 } from '../types/quant';
@@ -22,6 +24,7 @@ interface Props {
   initialBridges?: BridgeFile[];
   envScan?: LocalEnvScanResult;
   loginWatch?: LoginWatchStatus;
+  privilege?: PrivilegeStatus;
   liveSyncPortfolios?: Record<string, { account: AccountSnapshot; positions: Position[] }>;
   quotes?: Quote[];
   watchlist?: WatchlistItem[];
@@ -29,7 +32,13 @@ interface Props {
   aiProviders: AIProviderPreset[];
   uiMode?: 'beginner' | 'pro';
   onBrokersChanged: (b: BrokerProfile[]) => void;
-  onAccountConnected?: (acct: AccountSnapshot, positions?: Position[], watchlist?: WatchlistItem[]) => void;
+  onAccountConnected?: (
+    acct: AccountSnapshot,
+    positions?: Position[],
+    watchlist?: WatchlistItem[],
+    autopilotBots?: BotInstance[]
+  ) => void;
+  onPrivilegeRequired?: (reason: string, target?: string, autoTrigger?: boolean) => void;
   onSwitchToAccount?: (brokerId: string) => Promise<void>;
   onGoHome?: () => void;
   onAIConfigChanged: (c: AIConfig) => void;
@@ -84,10 +93,12 @@ export const BrokersAndAI: React.FC<Props> = ({
   initialBridges,
   envScan,
   loginWatch,
+  privilege,
   aiConfig,
   aiProviders,
   onBrokersChanged,
   onAccountConnected,
+  onPrivilegeRequired,
   onSwitchToAccount,
   onGoHome,
   onAIConfigChanged,
@@ -106,6 +117,7 @@ export const BrokersAndAI: React.FC<Props> = ({
 
   const isMacOrLinux = Boolean(scanState?.os && scanState.os !== 'windows');
   const [cnLoginStyle, setCnLoginStyle] = useState<CNLoginStyle>('desktop');
+  const [autoStartAutopilot, setAutoStartAutopilot] = useState<boolean>(true);
 
   // MT4/MT5-style simple login fields
   const [cnAccountId, setCnAccountId] = useState<string>('');
@@ -140,6 +152,7 @@ export const BrokersAndAI: React.FC<Props> = ({
 
   const [aiForm, setAiForm] = useState<AIConfig>(aiConfig);
   const [aiKeyInput, setAiKeyInput] = useState('');
+  const [aiSaving, setAiSaving] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
 
   useEffect(() => {
@@ -259,6 +272,14 @@ export const BrokersAndAI: React.FC<Props> = ({
     setCustomCNBroker('');
     setWizResult(null);
     setSmartSplitTip('');
+    // Security & UX: clear secrets, reset mode, and hide stale non-active watch banners when switching platforms
+    setRestKey('');
+    setRestSecret('');
+    setRestPassphrase('');
+    setRestMode('live');
+    if (!key.startsWith('cn:')) {
+      setWatchState((prev) => (prev && !prev.active ? undefined : prev));
+    }
   };
 
   const handleRescanLocalEnv = async () => {
@@ -280,13 +301,19 @@ export const BrokersAndAI: React.FC<Props> = ({
     setWizBusy(busyKey);
     setWizResult(null);
     try {
-      const res = await api.smartConnectBroker(payload);
+      const res = await api.smartConnectBroker({
+        ...payload,
+        autoStartAutopilot: payload.autoStartAutopilot ?? autoStartAutopilot,
+      });
       setWizResult(res);
       if (res.scan) setScanState(res.scan);
       if (res.watch) setWatchState(res.watch);
       if (res.brokers) onBrokersChanged(res.brokers);
+      if (res.needsElevation) {
+        onPrivilegeRequired?.(res.elevationReason || res.message, res.elevatedTarget, true);
+      }
       if (res.connected && res.account) {
-        onAccountConnected?.(res.account, res.positions);
+        onAccountConnected?.(res.account, res.positions, undefined, res.autopilotBots);
       }
       onNotify(res.message);
     } catch (e: unknown) {
@@ -300,7 +327,9 @@ export const BrokersAndAI: React.FC<Props> = ({
     setWizBusy('cn_quick_live');
     setWizResult(null);
     try {
-      let cashVal = Number(quickCash) || 100000;
+      const parsedCash = Number(quickCash);
+      let cashVal =
+        quickCash.trim() !== '' && Number.isFinite(parsedCash) && parsedCash >= 0 ? parsedCash : 100000;
       let parsedHoldings: { symbol: string; quantity: number; avgCost: number }[] = [];
       if (quickHoldingsText.trim()) {
         try {
@@ -328,11 +357,12 @@ export const BrokersAndAI: React.FC<Props> = ({
         accountId: cnAccountId.trim(),
         initialCash: cashVal,
         holdings: parsedHoldings,
+        autoStartAutopilot,
       });
       setWizResult(res);
       if (res.brokers) onBrokersChanged(res.brokers);
       if (res.connected && res.account) {
-        onAccountConnected?.(res.account, res.positions);
+        onAccountConnected?.(res.account, res.positions, undefined, res.autopilotBots);
       }
       onNotify(res.message);
     } catch (e: unknown) {
@@ -407,6 +437,8 @@ export const BrokersAndAI: React.FC<Props> = ({
 
   const handleSaveAI = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (aiSaving) return;
+    setAiSaving(true);
     try {
       const res = await api.saveAIConfig({ ...aiForm, apiKey: aiKeyInput || undefined });
       onAIConfigChanged(res.config);
@@ -414,6 +446,8 @@ export const BrokersAndAI: React.FC<Props> = ({
       onNotify('AI 助手设置已保存');
     } catch (err: unknown) {
       onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAiSaving(false);
     }
   };
 
@@ -421,8 +455,12 @@ export const BrokersAndAI: React.FC<Props> = ({
     setAiTesting(true);
     try {
       const res = await api.testAI('sh600519');
-      const conf = Number(res.decision.confidence || 0);
-      onNotify(`AI 测试成功：建议「${String(res.decision.action || '')}」（信心度 ${(conf * 100).toFixed(0)}%）`);
+      if (!res.ok) {
+        onNotify(`AI 测试未通过：${res.error || '请检查模型地址与 API 密钥'}`);
+        return;
+      }
+      const conf = Number(res.decision?.confidence || 0);
+      onNotify(`AI 测试成功：建议「${String(res.decision?.action || 'HOLD')}」（信心度 ${(conf * 100).toFixed(0)}%）`);
     } catch (err: unknown) {
       onNotify(`AI 测试失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -489,6 +527,50 @@ export const BrokersAndAI: React.FC<Props> = ({
           </a>
         </div>
 
+        {/* Explicit Zero-Silent Elevation Alert Banner whenever an elevated broker client is detected */}
+        {scanState?.needsElevation && !privilege?.isAdmin && (
+          <div
+            id="banner-broker-elevation-needed"
+            style={{
+              padding: '12px 15px',
+              borderRadius: 11,
+              background: 'var(--amber-soft)',
+              border: '1px solid var(--amber)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 220, fontSize: 12.5, lineHeight: 1.6, color: 'var(--text-primary)' }}>
+              <strong style={{ color: 'var(--amber)' }}>
+                🛡️ 检测到管理员权限运行的券商客户端{scanState.elevatedTarget ? `【${scanState.elevatedTarget}】` : ''}
+              </strong>
+              <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
+                {scanState.elevationReason ||
+                  'Windows 安全隔离机制要求 QuantPulse 也以管理员权限运行，才能自动读取持仓并代为下单。'}
+              </div>
+            </div>
+            <button
+              type="button"
+              id="btn-broker-request-elevation"
+              className="qp-btn qp-btn-primary qp-btn-sm"
+              style={{ fontWeight: 700, whiteSpace: 'nowrap' }}
+              onClick={() =>
+                onPrivilegeRequired?.(
+                  scanState.elevationReason ||
+                    '检测到券商客户端以管理员身份运行，需向您申请 Windows 管理员权限以接管交易与持仓。',
+                  scanState.elevatedTarget,
+                  true
+                )
+              }
+            >
+              🛡️ 立即向系统申请管理员权限
+            </button>
+          </div>
+        )}
+
         {/* Step 1: Unified Search + Quick Broker Pills + Full Dropdown */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -498,7 +580,7 @@ export const BrokersAndAI: React.FC<Props> = ({
               style={{ flex: 1, minWidth: 240, height: 40, fontSize: 13.5 }}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="🔍 搜任意券商或交易平台（如：国投证券、东财、华泰、中信、MT5、币安、欧易、Bybit、美股...）"
+              placeholder="🔍 搜任意券商或交易平台（如：国投、国泰海通富易、中信至信、招商智远、东财、华泰、银河海王星、MT5、币安...）"
             />
             <select
               id="select-cn-broker"
@@ -658,7 +740,7 @@ export const BrokersAndAI: React.FC<Props> = ({
                       </>
                     ) : (
                       <>
-                        支持桌面已安装的<strong>国投交易（安翼） / 国投通达信（安睿版） / 东财 / 华泰 / 同花顺 / miniQMT / 恒生 PTrade</strong>：点登录会自动识别运行中的客户端并接管，未打开时自动唤起登录窗口！
+                        全面支持全国 22+ 主流及 100+ 券商电脑端（<strong>国投交易/安翼/安睿、国泰海通富易/锐智/通财、中信至信、招商智远、东财终端、华泰专业版、银河海王星、广发操盘手、平安智投、国信金太阳、同花顺、miniQMT、恒生 PTrade</strong>）：点登录自动识别并接管，未打开时自动唤起登录窗口！
                         {scanState?.detectedBrokerName && (
                           <span style={{ color: 'var(--emerald)', fontWeight: 650, marginLeft: 6 }}>
                             （已发现本机运行中的【{scanState.detectedBrokerName}】）
@@ -899,7 +981,12 @@ export const BrokersAndAI: React.FC<Props> = ({
                     id="btn-connect-rest-api"
                     className="qp-btn qp-btn-primary"
                     style={{ height: 42, padding: '0 26px', fontSize: 14.5, fontWeight: 700 }}
-                    disabled={wizBusy !== '' || !restKey.trim()}
+                    disabled={
+                      wizBusy !== '' ||
+                      !restKey.trim() ||
+                      !restSecret.trim() ||
+                      (activeKind === 'okx' && !restPassphrase.trim())
+                    }
                     onClick={() =>
                       runSmartConnect('rest_api', {
                         brokerId: activeKind,
@@ -926,78 +1013,164 @@ export const BrokersAndAI: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Live Watcher / Connection Result + 1-Click Zero-Client Fallback */}
-        {((activeKind === 'cn' && watchState && watchState.phase !== 'idle') || wizResult) && (
-          <div
-            id="login-watch-status"
-            style={{
-              padding: '13px 16px',
-              borderRadius: 11,
-              fontSize: 13,
-              lineHeight: 1.6,
-              background:
-                wizResult?.connected || watchState?.phase === 'connected'
-                  ? 'var(--emerald-soft)'
-                  : 'var(--accent-soft)',
-              border: `1px solid ${
-                wizResult?.connected || watchState?.phase === 'connected' ? 'var(--emerald-border)' : 'var(--accent-border)'
-              }`,
-              color: 'var(--text-primary)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span
-                style={{
-                  fontWeight: 600,
-                  color: wizResult?.connected || watchState?.phase === 'connected' ? 'var(--emerald)' : 'var(--text-primary)',
-                }}
-              >
-                {wizResult?.message || watchState?.message}
+        {/* Default-ON Zero-Effort Full Autopilot Toggle (applies to ALL brokers & markets) */}
+        <label
+          htmlFor="toggle-auto-start-autopilot"
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 10,
+            padding: '11px 14px',
+            borderRadius: 10,
+            background: autoStartAutopilot ? 'var(--emerald-soft)' : 'var(--bg-canvas)',
+            border: `1px solid ${autoStartAutopilot ? 'var(--emerald-border)' : 'var(--border-hairline)'}`,
+            cursor: 'pointer',
+            userSelect: 'none',
+          }}
+        >
+          <input
+            id="toggle-auto-start-autopilot"
+            type="checkbox"
+            checked={autoStartAutopilot}
+            onChange={(e) => setAutoStartAutopilot(e.target.checked)}
+            style={{ marginTop: 3, width: 16, height: 16, accentColor: 'var(--emerald)', cursor: 'pointer' }}
+          />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--text-primary)' }}>
+                🤖 接通后自动开启全权托管（全程自动买卖，零操心）
               </span>
-              {(wizResult?.connected || watchState?.phase === 'connected') && onGoHome && (
-                <button type="button" className="qp-btn qp-btn-sm qp-btn-primary" onClick={onGoHome}>
-                  回首页看实盘持仓 →
-                </button>
-              )}
+              <span className={`qp-tag ${autoStartAutopilot ? 'green' : ''}`} style={{ fontSize: 11 }}>
+                {autoStartAutopilot ? '已开启 · 推荐' : '已关闭'}
+              </span>
             </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3, lineHeight: 1.55 }}>
+              实盘一接通，立刻自动接管您已有持仓并按实际资金在全市场跨板块动态智能选股（不局限于单一行业或固定名单），休市静默待机、开盘自动买卖与移动止盈止损（随时可在首页调节风格、一键暂停或单独平仓）。
+            </div>
+          </div>
+        </label>
 
-            {activeKind === 'cn' && !wizResult?.connected && watchState?.phase !== 'connected' && (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {cnLoginStyle === 'desktop' && (
-                  <button
-                    type="button"
-                    id="btn-switch-quick-fallback"
-                    className="qp-btn qp-btn-sm qp-btn-primary"
-                    onClick={() => setCnLoginStyle('quick_live')}
-                  >
-                    👉 3 秒免客户端先登录【{cnDisplayTitle}】实盘
+        {/* Live Watcher / Connection Result + Elevation Action + Autopilot Summary + 1-Click Zero-Client Fallback */}
+        {((activeKind === 'cn' && watchState && watchState.phase !== 'idle') || wizResult) && (() => {
+          const isConnected = Boolean(wizResult?.connected || watchState?.phase === 'connected');
+          const needsElev = Boolean(!isConnected && (wizResult?.needsElevation || watchState?.needsElevation));
+          const elevReason = wizResult?.elevationReason || watchState?.elevationReason || wizResult?.message || watchState?.message || '';
+          const elevTarget = wizResult?.elevatedTarget || watchState?.elevatedTarget || watchState?.brokerLabel;
+          const startedBots = wizResult?.autopilotBots || watchState?.autopilotBots || [];
+          const autopilotOn = Boolean(isConnected && (wizResult?.autopilotStarted || watchState?.autopilotStarted || startedBots.length > 0));
+          return (
+            <div
+              id="login-watch-status"
+              style={{
+                padding: '13px 16px',
+                borderRadius: 11,
+                fontSize: 13,
+                lineHeight: 1.6,
+                background: isConnected
+                  ? 'var(--emerald-soft)'
+                  : needsElev
+                    ? 'var(--amber-soft)'
+                    : 'var(--accent-soft)',
+                border: `1px solid ${
+                  isConnected
+                    ? 'var(--emerald-border)'
+                    : needsElev
+                      ? 'var(--amber)'
+                      : 'var(--accent-border)'
+                }`,
+                color: 'var(--text-primary)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span
+                  style={{
+                    fontWeight: 650,
+                    color: isConnected ? 'var(--emerald)' : needsElev ? 'var(--amber)' : 'var(--text-primary)',
+                  }}
+                >
+                  {wizResult?.message || watchState?.message}
+                </span>
+                {isConnected && onGoHome && (
+                  <button type="button" id="btn-goto-home-after-connect" className="qp-btn qp-btn-sm qp-btn-primary" onClick={onGoHome}>
+                    {autopilotOn ? '去首页看全自动托管 →' : '回首页看实盘持仓 →'}
                   </button>
                 )}
-                <a
-                  href="https://download.10jqka.com.cn/ths/windows/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="qp-btn qp-btn-sm"
+              </div>
+
+              {autopilotOn && startedBots.length > 0 && (
+                <div
+                  id="autopilot-started-summary"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    paddingTop: 6,
+                    borderTop: '1px solid var(--emerald-border)',
+                    fontSize: 12.5,
+                  }}
                 >
-                  📥 下载免费同花顺电脑版（支持 100+ 券商）↗
-                </a>
-                {activeCNPreset.officialDownloadUrl && (
+                  <span style={{ fontWeight: 700, color: 'var(--emerald)' }}>🤖 正在全自动运行的托管标的：</span>
+                  {startedBots.map((b) => (
+                    <span key={b.id} className="qp-tag green" style={{ fontSize: 11.5 }}>
+                      {b.displayName || b.symbol}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {needsElev && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    id="btn-watch-request-elevation"
+                    className="qp-btn qp-btn-sm qp-btn-primary"
+                    style={{ fontWeight: 700 }}
+                    onClick={() => onPrivilegeRequired?.(elevReason, elevTarget, true)}
+                  >
+                    🛡️ 立即向系统申请管理员权限并自动接管
+                  </button>
+                </div>
+              )}
+
+              {activeKind === 'cn' && !isConnected && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {cnLoginStyle === 'desktop' && (
+                    <button
+                      type="button"
+                      id="btn-switch-quick-fallback"
+                      className="qp-btn qp-btn-sm qp-btn-primary"
+                      onClick={() => setCnLoginStyle('quick_live')}
+                    >
+                      👉 3 秒免客户端先登录【{cnDisplayTitle}】实盘
+                    </button>
+                  )}
                   <a
-                    href={activeCNPreset.officialDownloadUrl}
+                    href="https://download.10jqka.com.cn/ths/windows/"
                     target="_blank"
                     rel="noreferrer"
                     className="qp-btn qp-btn-sm"
                   >
-                    📥 {activeCNPreset.shortName}官网电脑端 ↗
+                    📥 下载免费同花顺电脑版（支持 100+ 券商）↗
                   </a>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+                  {activeCNPreset.officialDownloadUrl && (
+                    <a
+                      href={activeCNPreset.officialDownloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="qp-btn qp-btn-sm"
+                    >
+                      📥 {activeCNPreset.shortName}官网电脑端 ↗
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* ───────── 2. MT4/MT5-STYLE "我的已登录账户" SWITCHER CARD ───────── */}
@@ -1313,7 +1486,9 @@ export const BrokersAndAI: React.FC<Props> = ({
                   onChange={(e) => setAiKeyInput(e.target.value)}
                   placeholder={aiForm.hasApiKey ? '已安全保存密钥（留空不改）' : '粘贴 AI 模型密钥（如 sk-...）'}
                 />
-                <button type="submit" className="qp-btn qp-btn-primary qp-btn-sm">保存 AI</button>
+                <button type="submit" className="qp-btn qp-btn-primary qp-btn-sm" disabled={aiSaving}>
+                  {aiSaving ? '保存中...' : '保存 AI'}
+                </button>
                 <button type="button" className="qp-btn qp-btn-sm" disabled={aiTesting} onClick={handleTestAI}>
                   {aiTesting ? '测试中...' : '测试'}
                 </button>

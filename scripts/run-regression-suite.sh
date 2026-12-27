@@ -147,9 +147,11 @@ assert all(h["currentPrice"] > 0 for h in parsed["holdings"]), f"expected live p
 st_wh, wh_err = req("/api/brokers/test-webhook", "POST", {"webhookUrl": ""})
 assert st_wh == 200 and not wh_err["ok"] and wh_err.get("error"), f"expected ok=false + error on empty webhookUrl, got: {st_wh} {wh_err}"
 
-# Test 100% Unattended Direct Broker Gateway (direct_api) End-to-End: Connect -> Real Account/Positions -> Direct Unattended Order
+# Test 100% Unattended Direct Broker Gateway (direct_api) End-to-End: Connect -> Real Account/Positions -> Direct Unattended Order + Auto-Autopilot + Privilege API
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+st_priv, priv_res = req("/api/system/privilege")
+assert st_priv == 200 and priv_res["ok"] and priv_res["privilege"]["os"], f"system privilege endpoint failed: {priv_res}"
 gw_orders = []
 class MockQMTGateway(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -180,7 +182,7 @@ class MockQMTGateway(BaseHTTPRequestHandler):
             return self._send(200, {"id": "QMT-E2E-1", "symbol": body["symbol"], "side": body["side"], "quantity": body["quantity"], "price": 4.01, "avgFillPrice": 4.01, "status": "SUBMITTED"})
         self._send(404, {"error": "not found"})
 
-gw_srv = HTTPServer(("127.0.0.1", 0), MockQMTGateway)
+gw_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockQMTGateway)
 gw_port = gw_srv.server_address[1]
 threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
 try:
@@ -193,9 +195,12 @@ try:
         "accountId": "8801234567",
     })
     assert st == 200 and gw_conn["ok"] and gw_conn["connected"] and gw_conn["modeUsed"] == "bridge", f"direct_api connect failed: {gw_conn}"
+    assert gw_conn.get("autopilotStarted") and len(gw_conn.get("autopilotBots") or []) >= 1, f"expected post-connect auto-autopilot started: {gw_conn}"
     assert abs(gw_conn["account"]["equity"] - 400000) < 1.0 and len(gw_conn.get("positions") or []) == 1, f"direct_api real portfolio mismatch: {gw_conn}"
     st, gw_ord = req("/api/orders", "POST", {"brokerId": "ths", "symbol": "sh510300", "side": "BUY", "type": "MARKET", "quantity": 1000})
-    assert st == 200 and gw_ord["ok"] and len(gw_orders) == 1 and gw_ord["order"]["id"] == "QMT-E2E-1", f"direct_api unattended order failed: {gw_ord}"
+    assert st == 200 and gw_ord["ok"] and len(gw_orders) >= 1 and gw_ord["order"]["id"] == "QMT-E2E-1", f"direct_api unattended order failed: {gw_ord}"
+    # Stop auto-started test bots cleanly before shutting down mock gateway
+    req("/api/bots/stop-all", "POST", {"deleteAll": True})
 finally:
     gw_srv.shutdown()
 
@@ -205,7 +210,7 @@ st, lw_res = req("/api/brokers/login-launch", "POST", {"brokerId": "ths", "broke
 assert st == 200 and lw_res["ok"] and "essence.com.cn" in (lw_res["watch"].get("officialDownloadUrl") or ""), f"login-launch failed: {lw_res}"
 st, lw_stop = req("/api/brokers/login-watch/stop", "POST", {})
 assert st == 200 and lw_stop["ok"] and not lw_stop["watch"]["active"], f"login-watch/stop failed: {lw_stop}"
-print(f"  [PASS] 100% Unattended Smart-Connect, Direct Broker Gateway, In-App Login Launcher & Auto-Attach Watcher ({len(cat_res['brokers'])} CN brokers) verified!")
+print(f"  [PASS] 100% Unattended Smart-Connect, Direct Broker Gateway, Privilege API & Auto-Autopilot ({len(cat_res['brokers'])} CN brokers) verified!")
 
 # Test Live 8-Strategy Leaderboard Backtest
 st, lb = req("/api/backtest/leaderboard?symbol=sh600519&interval=1d&riskLevel=70")
@@ -259,14 +264,29 @@ st, edge_val = req("/api/scripts/validate", "POST", {"language": "js", "code": "
 assert st == 200 and edge_val["ok"], f"JS TA zero-period edge guard failed: {st} {edge_val}"
 print("  [PASS] JS sandbox infinite-loop breaker & zero-period TA panic guards verified!")
 
+# Test Unified Cross-Sector A-Share Smart Picker (/api/autopilot/smart-pick)
+st, pick = req("/api/autopilot/smart-pick?brokerId=paper&riskProfile=balanced&capital=100000&count=3")
+assert st == 200 and pick["ok"] and len(pick.get("candidates") or []) == 3, f"smart-pick failed: {st} {pick}"
+assert all(c["lotCost"] <= 100000 for c in pick["candidates"]), f"smart-pick returned unaffordable target: {pick['candidates']}"
+print(f"  [PASS] Unified cross-sector A-share smart-pick verified: {[c['name'] + '(' + c['sector'] + ')' for c in pick['candidates']]}")
+
 # Test One-Click Autopilot (auto-substitution to sh510300 + balanced risk + running bots + repeat-click deduplication)
 st, oc = req("/api/autopilot/one-click", "POST", {"symbols": ["sh600519", "usQQQ"], "riskProfile": "balanced", "totalCapital": 100000, "brokerId": "paper"})
 assert st == 200 and oc["ok"] and len(oc["createdBots"]) == 2, f"one-click autopilot failed: {oc}"
-assert oc["risk"]["maxDrawdownPct"] == 12.0, f"expected balanced maxDrawdownPct=12.0, got {oc['risk']['maxDrawdownPct']}"
+assert oc["risk"]["maxDrawdownPct"] == 9.5, f"expected balanced maxDrawdownPct=9.5, got {oc['risk']['maxDrawdownPct']}"
 assert any(b["symbol"] == "sh510300" for b in oc["createdBots"]), f"expected sh600519 auto-substituted to sh510300, got {[b['symbol'] for b in oc['createdBots']]}"
 st, oc2 = req("/api/autopilot/one-click", "POST", {"symbols": ["sh600519", "usQQQ"], "riskProfile": "balanced", "totalCapital": 100000, "brokerId": "paper"})
 assert st == 200 and oc2["ok"] and len(oc2["bots"]) == len(oc["bots"]), f"repeat one-click spawned duplicate bots: before={len(oc['bots'])} after={len(oc2['bots'])}"
 print(f"  [PASS] One-click autopilot + duplicate-click deduplication verified ({len(oc2['bots'])} unique bots, symbols={[b['symbol'] for b in oc2['createdBots']]})")
+
+# Test Homepage Risk-Profile Lever & Next-Open Automatic Trading Plan (/api/autopilot/risk-profile & /api/autopilot/plan)
+st, rp = req("/api/autopilot/risk-profile", "POST", {"riskProfile": "conservative", "brokerId": "paper"})
+assert st == 200 and rp["ok"] and rp["risk"]["maxDrawdownPct"] == 5.0 and rp["plan"]["riskProfile"] == "conservative", f"risk-profile lever failed: {st} {rp}"
+st, pl = req("/api/autopilot/plan?brokerId=paper&riskProfile=conservative")
+assert st == 200 and pl["ok"] and len(pl["plan"].get("capitalGuards") or []) >= 4 and len(pl["plan"].get("items") or []) >= 1, f"trading plan failed: {st} {pl}"
+st, rp2 = req("/api/autopilot/risk-profile", "POST", {"riskProfile": "balanced", "brokerId": "paper"})
+assert st == 200 and rp2["ok"] and rp2["risk"]["maxDrawdownPct"] == 9.5, f"risk-profile restore failed: {st} {rp2}"
+print(f"  [PASS] Risk-profile lever & next-open trading plan verified ({len(pl['plan']['items'])} planned items, {len(pl['plan']['capitalGuards'])} shields)")
 
 # Test Manual Override Endpoints (stop-all without kill-switch, 1-click close position, HK integer shares, cancel-order guard, paper reset)
 st, sa = req("/api/bots/stop-all", "POST", {"deleteAll": False})
@@ -292,14 +312,16 @@ st, sell_t1 = req("/api/orders", "POST", {"brokerId": "paper", "symbol": "sh6005
 assert st == 422 and sell_t1["risk"]["rejectCode"] == "RISK_T_PLUS_1", f"expected T+1 block, got: {st} {sell_t1}"
 print("  [PASS] Paper order execution + A-share T+1 Guardian enforcement verified!")
 
-# Test Bot Lifecycle + Emergency Kill-Switch
+# Test Bot Lifecycle + Emergency Kill-Switch (including 423 Locked guard on one-click autopilot)
 st, bot = req("/api/bots", "POST", {"symbol": "BTCUSDT", "brokerId": "paper", "strategyId": "evo_bandit_alpha_predator", "autoStart": False})
 assert st == 200 and bot["ok"] and bot["bot"]["interval"] == "4h" and bot["bot"]["pollIntervalSec"] == 5, f"Crypto cadence mismatch: {bot}"
 st, ks = req("/api/risk/kill-switch", "POST", {"active": True})
 assert st == 200 and ks["risk"]["killSwitchActive"] is True
 st, blocked = req("/api/orders", "POST", {"brokerId": "paper", "symbol": "BTCUSDT", "side": "BUY", "type": "MARKET", "quantity": 0.1})
 assert st == 422 and blocked["risk"]["rejectCode"] == "RISK_KILL_SWITCH", f"Kill-switch failed to block order: {blocked}"
-print("  [PASS] Crypto 4h/5s market-calibrated bot + Emergency Kill-Switch verified!")
+st, oc_locked = req("/api/autopilot/one-click", "POST", {"symbols": ["sh510300"], "riskProfile": "balanced", "totalCapital": 100000, "brokerId": "paper"})
+assert st == 423, f"expected 423 Locked when kill-switch active, got {st} {oc_locked}"
+print("  [PASS] Crypto 4h/5s market-calibrated bot + Emergency Kill-Switch (order & one-click 423) verified!")
 
 # Verify Live Multi-Market Per-Stock News API (/api/market/news)
 for nsym in ("sh600519", "usAAPL", "XAUUSD"):

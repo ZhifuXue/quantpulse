@@ -10,6 +10,7 @@ export function formatOrderStatus(status: string): { label: string; tone: 'green
   switch (s) {
     case 'FILLED':
       return { label: '已成交', tone: 'green' };
+    case 'PARTIAL':
     case 'PARTIALLY_FILLED':
       return { label: '部分成交', tone: 'blue' };
     case 'SUBMITTED':
@@ -49,6 +50,12 @@ export function formatBotSignal(sig: string): string {
       return '触发保护（建议卖出落袋）';
     case 'SHORT':
       return '发现看空机会（做空）';
+    case 'PLAN_BUY':
+      return '📅 已预约开盘逢低买入';
+    case 'PLAN_SELL':
+      return '📅 已预约开盘自动卖出';
+    case 'PLAN_HOLD':
+      return '🌙 休市守护 · 开盘自动执行';
     default:
       return sig;
   }
@@ -218,18 +225,23 @@ export function formatCurrencySymbol(currency?: string): string {
 }
 
 export function formatMoney(val: number, currency = 'CNY', showSign = false): string {
+  const safe = Number.isFinite(val) ? val : 0;
   const sym = formatCurrencySymbol(currency);
-  const abs = Math.abs(val || 0).toLocaleString(undefined, {
+  const abs = Math.abs(safe).toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
-  if (val < 0) return `-${sym}${abs}`;
-  if (showSign && val > 0) return `+${sym}${abs}`;
+  if (safe < 0) return `-${sym}${abs}`;
+  if (showSign && safe > 0) return `+${sym}${abs}`;
   return `${sym}${abs}`;
 }
 
 export function formatPrice(price: number): string {
   if (!price || !Number.isFinite(price)) return '--';
+  if (price < 0.01) return price.toFixed(6);
+  if (price < 2 && Math.abs(price * 1000 - Math.round(price * 1000)) > 1e-4) {
+    return price.toFixed(4);
+  }
   if (price < 10) return price.toFixed(3);
   return price.toFixed(2);
 }

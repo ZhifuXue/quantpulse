@@ -3,6 +3,7 @@ package risk
 import (
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,9 +12,9 @@ import (
 
 // Guardian enforces non-bypassable institutional pre-trade risk controls before ANY order reaches a broker.
 type Guardian struct {
-	mu           sync.Mutex
-	cfg          types.RiskConfig
-	orderTimes   []time.Time
+	mu         sync.Mutex
+	cfg        types.RiskConfig
+	orderTimes []time.Time
 }
 
 func NewGuardian(cfg types.RiskConfig) *Guardian {
@@ -42,7 +43,7 @@ func (g *Guardian) SetKillSwitch(active bool) {
 }
 
 // Validate evaluates an order against every risk invariant.
-// Risk-reducing orders (closing or trimming an existing position) are allowed even when daily-loss/exposure caps are hit,
+// Risk-reducing orders (closing or trimming an existing position) are allowed even when daily-loss/exposure/rate caps are hit,
 // unless the hard Emergency Kill-Switch is active.
 func (g *Guardian) Validate(
 	req types.OrderRequest,
@@ -64,6 +65,12 @@ func (g *Guardian) Validate(
 	if math.IsNaN(req.Quantity) || math.IsInf(req.Quantity, 0) || req.Quantity <= 0 {
 		res.RejectCode = "RISK_INVALID_QTY"
 		res.RejectReason = "委托数量必须为正数且有效"
+		return res
+	}
+	if math.IsNaN(req.StopLoss) || math.IsInf(req.StopLoss, 0) || req.StopLoss < 0 ||
+		math.IsNaN(req.TakeProfit) || math.IsInf(req.TakeProfit, 0) || req.TakeProfit < 0 {
+		res.RejectCode = "RISK_INVALID_SL_TP"
+		res.RejectReason = "止损价或止盈价包含非法数值（NaN/Inf/负数），已拦截委托"
 		return res
 	}
 
@@ -88,7 +95,23 @@ func (g *Guardian) Validate(
 		}
 	}
 
-	// Sliding-window order storm limiter
+	qty := req.Quantity
+	var curQty float64
+	if pos != nil {
+		curQty = pos.Quantity
+	}
+
+	// Strictly verify whether this order genuinely reduces an existing position (never blindly trust req.ReduceOnly!)
+	genuinelyReduces := (req.Side == types.SideSell && curQty > 1e-9 && qty <= curQty+1e-9) ||
+		(req.Side == types.SideBuy && curQty < -1e-9 && qty <= -curQty+1e-9)
+	if req.ReduceOnly && !genuinelyReduces {
+		res.RejectCode = "RISK_REDUCE_ONLY_NO_POSITION"
+		res.RejectReason = "只减仓(ReduceOnly)委托被拦截：当前无对应方向的持仓可平，或减仓数量大于现有持仓"
+		return res
+	}
+	isReducing := genuinelyReduces
+
+	// Sliding-window order storm limiter (emergency risk-reducing exits are NEVER blocked by order-rate caps!)
 	now := time.Now()
 	cutoff := now.Add(-time.Minute)
 	kept := g.orderTimes[:0]
@@ -98,22 +121,11 @@ func (g *Guardian) Validate(
 		}
 	}
 	g.orderTimes = kept
-	if g.cfg.MaxOrdersPerMinute > 0 && len(g.orderTimes) >= g.cfg.MaxOrdersPerMinute {
+	if !isReducing && g.cfg.MaxOrdersPerMinute > 0 && len(g.orderTimes) >= g.cfg.MaxOrdersPerMinute {
 		res.RejectCode = "RISK_RATE_LIMIT"
 		res.RejectReason = fmt.Sprintf("触发防高频风暴限流：60秒内委托次数已达上限 %d 次", g.cfg.MaxOrdersPerMinute)
 		return res
 	}
-
-	qty := req.Quantity
-	var curQty float64
-	if pos != nil {
-		curQty = pos.Quantity
-	}
-
-	// Determine whether this order strictly reduces existing risk exposure
-	isReducing := req.ReduceOnly ||
-		(req.Side == types.SideSell && curQty > 0 && qty <= curQty+1e-9) ||
-		(req.Side == types.SideBuy && curQty < 0 && qty <= -curQty+1e-9)
 
 	// A-share market-specific institutional rules (100-share buy lot, odd-lot full sell, & T+1 sellable check)
 	if req.Market == types.MarketCNStock {
@@ -131,7 +143,8 @@ func (g *Guardian) Validate(
 			}
 		} else {
 			// Selling A-shares: cannot short sell and must obey T+1 available quantity.
-			// Odd-lot rule (零股卖出): if holding < 100 shares or selling entire available odd-lot position, allow exact quantity!
+			// Odd-lot rule (零股卖出): selling entire available position (even odd-lot like 50 or 150) is valid;
+			// partial sells must be a positive multiple of 100 shares!
 			if curQty <= 0 {
 				res.RejectCode = "RISK_CN_NO_SHORT"
 				res.RejectReason = "A股现货账户不支持裸卖空，当前无持仓"
@@ -146,7 +159,6 @@ func (g *Guardian) Validate(
 				res.RejectReason = fmt.Sprintf("A股 T+1 拦截：当前可卖数量 %.0f 股（总持仓 %.0f 股，当日买入需次日方可卖出）", avail, curQty)
 				return res
 			}
-			// Check A-share odd-lot rule: partial sell leaving an odd-lot or non-100 partial sell
 			isFullSell := math.Abs(qty-avail) < 1e-6
 			if !isFullSell && math.Mod(qty, 100.0) > 1e-6 {
 				if avail < 100 {
@@ -154,10 +166,13 @@ func (g *Guardian) Validate(
 					qty = avail
 				} else {
 					normQty := math.Floor(qty/100.0) * 100.0
-					if normQty >= 100 {
-						res.Warnings = append(res.Warnings, fmt.Sprintf("A股部分卖出已自动对齐整手 %.0f 股（如需卖出零股请选择全仓卖出）", normQty))
-						qty = normQty
+					if normQty < 100 {
+						res.RejectCode = "RISK_CN_ODD_LOT_PARTIAL"
+						res.RejectReason = fmt.Sprintf("A股部分卖出必须为 100 股整手（当前可卖 %.0f 股，如需卖出零股请选择全仓卖出）", avail)
+						return res
 					}
+					res.Warnings = append(res.Warnings, fmt.Sprintf("A股部分卖出已自动对齐整手 %.0f 股（如需卖出零股请选择全仓卖出）", normQty))
+					qty = normQty
 				}
 			}
 		}
@@ -171,15 +186,18 @@ func (g *Guardian) Validate(
 	}
 
 	notional := qty * execPrice
+	estFee := EstimateFeeForSymbol(req.Market, req.Symbol, req.Side, notional)
 	equity := acct.Equity
 	if equity <= 0 {
 		equity = acct.InitialEquity
 	}
-	if equity <= 0 {
-		equity = 100000
-	}
 
 	if !isReducing {
+		if equity <= 0 {
+			res.RejectCode = "RISK_INVALID_EQUITY"
+			res.RejectReason = "账户总资产为 0 或尚未同步完成，禁止开新仓（请先确认券商账户余额同步成功）"
+			return res
+		}
 		// Daily loss circuit breaker
 		if g.cfg.MaxDailyLossPct > 0 && acct.TodayPnLPct <= -g.cfg.MaxDailyLossPct {
 			res.RejectCode = "RISK_DAILY_LOSS_LIMIT"
@@ -218,21 +236,62 @@ func (g *Guardian) Validate(
 				return res
 			}
 		}
-		// Buying power check for long buys
-		if req.Side == types.SideBuy && acct.BuyingPower > 0 && notional > acct.BuyingPower*1.001 {
-			res.RejectCode = "RISK_INSUFFICIENT_FUNDS"
-			res.RejectReason = fmt.Sprintf("可用资金不足：需 %.2f，可用 %.2f", notional, acct.BuyingPower)
-			return res
+		// Strict fail-closed buying power check for long buys (including estimated broker fee!)
+		if req.Side == types.SideBuy {
+			bp := acct.BuyingPower
+			if bp <= 0 && acct.Cash > 0 {
+				bp = acct.Cash
+			}
+			if bp <= 0 || notional+estFee > bp*1.001 {
+				res.RejectCode = "RISK_INSUFFICIENT_FUNDS"
+				res.RejectReason = fmt.Sprintf("可用资金不足：含费用需 %.2f，当前可用 %.2f", notional+estFee, bp)
+				return res
+			}
 		}
 	}
 
-	if !req.DryRun {
+	if !req.DryRun && !isReducing {
 		g.orderTimes = append(g.orderTimes, now)
 	}
 	res.Allowed = true
 	res.NormalizedQty = qty
-	res.EstimatedCost = EstimateFee(req.Market, req.Side, notional)
+	res.EstimatedCost = estFee
 	return res
+}
+
+func isCNETFSymbol(symbol string) bool {
+	code := extractCNCode6(symbol)
+	if len(code) != 6 {
+		return false
+	}
+	p2 := code[:2]
+	return p2 == "51" || p2 == "56" || p2 == "58" || p2 == "50" || p2 == "15" || p2 == "16" || p2 == "18"
+}
+
+func extractCNCode6(symbol string) string {
+	s := strings.ToLower(strings.TrimSpace(symbol))
+	s = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(s, ".sh"), ".sz"), ".bj")
+	s = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(s, "sh"), "sz"), "bj")
+	if len(s) == 6 {
+		return s
+	}
+	if len(s) > 6 {
+		return s[len(s)-6:]
+	}
+	return s
+}
+
+// EstimateFeeForSymbol computes realistic broker + regulatory fees per market & instrument (exempting CN ETFs from stamp duty & transfer fee).
+func EstimateFeeForSymbol(mkt types.MarketClass, symbol string, side types.Side, notional float64) float64 {
+	notional = math.Abs(notional)
+	if mkt == types.MarketCNStock && isCNETFSymbol(symbol) {
+		comm := notional * 0.00025
+		if comm < 1.0 {
+			comm = 1.0 // Many brokers waive ¥5 min on ETFs (or ¥1-5); stamp duty & transfer fee are strictly 0 for CN ETFs
+		}
+		return comm
+	}
+	return EstimateFee(mkt, side, notional)
 }
 
 // EstimateFee computes realistic broker + regulatory fees per market regime.
@@ -268,18 +327,17 @@ func EstimateFee(mkt types.MarketClass, side types.Side, notional float64) float
 }
 
 // CNBoardLimitPct returns the official Mainland China daily price-limit ratio for a symbol:
-// ±20% for ChiNext (300/301) and STAR Market (688/689), ±30% for BSE (43/83/87/88/92), ±10% for Main Board & ETFs.
+// ±20% for ChiNext (300/301), STAR Market (688/689), and STAR/ChiNext ETFs (588xxx/159915/159949),
+// ±30% for BSE (43/83/87/88/92), ±10% for Main Board & standard ETFs.
 func CNBoardLimitPct(symbol string) float64 {
-	s := symbol
-	if len(s) > 6 {
-		s = s[len(s)-6:]
-	}
+	s := extractCNCode6(symbol)
 	if len(s) != 6 {
 		return 0.10
 	}
 	prefix2 := s[:2]
 	prefix3 := s[:3]
-	if prefix3 == "300" || prefix3 == "301" || prefix3 == "688" || prefix3 == "689" {
+	if prefix3 == "300" || prefix3 == "301" || prefix3 == "688" || prefix3 == "689" ||
+		prefix3 == "588" || s == "159915" || s == "159949" {
 		return 0.20
 	}
 	if prefix2 == "43" || prefix2 == "83" || prefix2 == "87" || prefix2 == "88" || prefix2 == "92" {
@@ -288,19 +346,26 @@ func CNBoardLimitPct(symbol string) float64 {
 	return 0.10
 }
 
-// CheckCNPriceLimit validates a LIMIT order price against prevClose ± board limit (10%/20%/30%).
+// CheckCNPriceLimit validates a LIMIT order price against prevClose ± board limit (10%/20%/30%) with 0.001 ETF tick support.
 func CheckCNPriceLimit(symbol string, limitPrice, prevClose float64) (bool, float64, float64, string) {
 	if limitPrice <= 0 || prevClose <= 0 {
 		return true, 0, 0, ""
 	}
 	pct := CNBoardLimitPct(symbol)
-	upper := math.Round(prevClose*(1.0+pct)*100.0) / 100.0
-	lower := math.Round(prevClose*(1.0-pct)*100.0) / 100.0
-	if limitPrice > upper+0.005 {
-		return false, lower, upper, fmt.Sprintf("A股涨跌停校验拦截：限价 %.2f 超过该板块涨停价 %.2f（±%.0f%%）", limitPrice, upper, pct*100)
+	isETF := isCNETFSymbol(symbol)
+	tickMult := 100.0
+	eps := 0.005
+	if isETF {
+		tickMult = 1000.0
+		eps = 0.0005
 	}
-	if limitPrice < lower-0.005 {
-		return false, lower, upper, fmt.Sprintf("A股涨跌停校验拦截：限价 %.2f 低于该板块跌停价 %.2f（±%.0f%%）", limitPrice, lower, pct*100)
+	upper := math.Round(prevClose*(1.0+pct)*tickMult) / tickMult
+	lower := math.Round(prevClose*(1.0-pct)*tickMult) / tickMult
+	if limitPrice > upper+eps {
+		return false, lower, upper, fmt.Sprintf("A股涨跌停校验拦截：限价 %.3f 超过该板块涨停价 %.3f（±%.0f%%）", limitPrice, upper, pct*100)
+	}
+	if limitPrice < lower-eps {
+		return false, lower, upper, fmt.Sprintf("A股涨跌停校验拦截：限价 %.3f 低于该板块跌停价 %.3f（±%.0f%%）", limitPrice, lower, pct*100)
 	}
 	return true, lower, upper, ""
 }

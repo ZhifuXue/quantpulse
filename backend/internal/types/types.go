@@ -368,6 +368,7 @@ type SmartOrder struct {
 	IntervalSec    int            `json:"intervalSec,omitempty"`
 	NextRunAt      int64          `json:"nextRunAt,omitempty"`
 	ScheduleTime   string         `json:"scheduleTime,omitempty"`
+	LastFiredDay   string         `json:"lastFiredDay,omitempty"`
 	LastPrice      float64        `json:"lastPrice,omitempty"`
 	TriggeredCount int            `json:"triggeredCount"`
 	LastNote       string         `json:"lastNote,omitempty"`

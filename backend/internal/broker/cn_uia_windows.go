@@ -84,10 +84,17 @@ func runPowerShellUTF8(ctx context.Context, script string) ([]byte, error) {
 	return cmd.Output()
 }
 
-// ScanWindowsRunningBrokerProcs uses native Win32 CreateToolhelp32Snapshot + QueryFullProcessImageNameW
+// RunningBrokerProc describes a running broker process found via Win32 Toolhelp32 snapshot.
+type RunningBrokerProc struct {
+	ExePath  string
+	PID      uint32
+	Elevated bool
+}
+
+// ScanWindowsRunningBrokerDetails uses native Win32 CreateToolhelp32Snapshot + QueryFullProcessImageNameW
 // (<5ms, zero PowerShell, 100% UTF-16->UTF-8 exact Chinese paths) to find ALL running broker processes
-// even when minimized to the system tray!
-func ScanWindowsRunningBrokerProcs() []string {
+// (even when minimized to the system tray) along with whether each process is running elevated as Administrator.
+func ScanWindowsRunningBrokerDetails() []RunningBrokerProc {
 	if procCreateToolhelp32Snapshot.Find() != nil || procProcess32FirstW.Find() != nil || procProcess32NextW.Find() != nil {
 		return nil
 	}
@@ -107,7 +114,7 @@ func ScanWindowsRunningBrokerProcs() []string {
 	selfPIDRaw, _, _ := procGetCurrentProcessId.Call()
 	selfPID := uint32(selfPIDRaw)
 	seen := map[string]bool{}
-	var out []string
+	var out []RunningBrokerProc
 
 	for {
 		if pe.ProcessID != 0 && pe.ProcessID != selfPID {
@@ -122,7 +129,11 @@ func ScanWindowsRunningBrokerProcs() []string {
 					key := strings.ToLower(cand)
 					if !seen[key] {
 						seen[key] = true
-						out = append(out, cand)
+						out = append(out, RunningBrokerProc{
+							ExePath:  cand,
+							PID:      pe.ProcessID,
+							Elevated: isPIDElevated(pe.ProcessID),
+						})
 					}
 				}
 			}
@@ -132,6 +143,16 @@ func ScanWindowsRunningBrokerProcs() []string {
 		if nxt == 0 {
 			break
 		}
+	}
+	return out
+}
+
+// ScanWindowsRunningBrokerProcs returns the executable paths of all running Chinese broker processes.
+func ScanWindowsRunningBrokerProcs() []string {
+	details := ScanWindowsRunningBrokerDetails()
+	out := make([]string, 0, len(details))
+	for _, d := range details {
+		out = append(out, d.ExePath)
 	}
 	return out
 }
@@ -198,23 +219,36 @@ func extractExeFromIconOrDir(displayIcon, installDir string) string {
 		return ""
 	}
 	for _, cand := range []string{
-		"xiadan.exe", "Tc.exe", "TdxW.exe", "hexin.exe", "mainfree.exe",
-		"XtMiniQmt.exe", filepath.Join("bin.x64", "XtMiniQmt.exe"),
+		"xiadan.exe", "Tc.exe", "TdxW.exe", "hexin.exe", "mainfree.exe", "emtrade.exe", "PTrade.exe",
+		"XtMiniQmt.exe", filepath.Join("bin.x64", "XtMiniQmt.exe"), filepath.Join("bin", "Tc.exe"),
+		filepath.Join("bin", "TdxW.exe"), filepath.Join("bin", "xiadan.exe"),
 	} {
 		p := filepath.Join(dir, cand)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
 		}
 	}
-	// Check top-level .exe inside installDir for modern broker apps (e.g. 国投交易 / 安翼金融终端)
-	if entries, err := os.ReadDir(dir); err == nil {
+	// Check top-level and common 1-level subdirectories (bin, bin.x64, app, client, trade) for modern Qt/CEF broker apps!
+	scanDirs := []string{
+		dir,
+		filepath.Join(dir, "bin"),
+		filepath.Join(dir, "bin.x64"),
+		filepath.Join(dir, "app"),
+		filepath.Join(dir, "client"),
+		filepath.Join(dir, "trade"),
+	}
+	for _, sd := range scanDirs {
+		entries, err := os.ReadDir(sd)
+		if err != nil {
+			continue
+		}
 		for _, e := range entries {
 			if e.IsDir() {
 				continue
 			}
 			name := e.Name()
 			if strings.HasSuffix(strings.ToLower(name), ".exe") {
-				full := filepath.Join(dir, name)
+				full := filepath.Join(sd, name)
 				if IsLikelyBrokerExePath(full) {
 					return full
 				}
@@ -226,7 +260,7 @@ func extractExeFromIconOrDir(displayIcon, installDir string) string {
 
 // ScanWindowsInstalledBrokers reads HKLM/WOW6432Node/HKCU Uninstall registry keys natively in pure Go
 // (<15ms, zero PowerShell, 100% UTF-16->UTF-8) to locate ALL installed Chinese broker clients (国投交易,
-// 安翼金融终端, 国投证券通达信, 同花顺, 东方财富, miniQMT, etc.) regardless of install drive!
+// 安翼金融终端, 国泰海通富易, 中信至信, 银河海王星, 广发易淘金, 平安智投, 金太阳, 同花顺, 东方财富, miniQMT, PTrade 等) regardless of install drive!
 func ScanWindowsInstalledBrokers() []InstalledBrokerEntry {
 	if procRegOpenKeyExW.Find() != nil || procRegEnumKeyExW.Find() != nil || procRegQueryValueExW.Find() != nil {
 		return nil
@@ -300,12 +334,12 @@ func ScanWindowsInstalledBrokers() []InstalledBrokerEntry {
 
 // ScanWindowsShortcutsUTF8 resolves broker .lnk shortcuts across User Desktop, Public Desktop,
 // User Start Menu, AND All-Users Start Menu (C:\ProgramData\Microsoft\Windows\Start Menu\Programs)
-// with UTF-8 encoding and -EncodedCommand so Chinese broker names like 国投交易 never get mangled.
+// with UTF-8 encoding and -EncodedCommand so Chinese broker names across all 22+ brokers never get mangled.
 func ScanWindowsShortcutsUTF8(ctx context.Context) []string {
 	sctx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 	defer cancel()
 	psScript := `
-$pat = 'XtMiniQmt|XtItClient|XtQuant|PTrade|xiadan|Tc\.exe|TdxW|hexin|mainfree|EastMoney|EmTrade|Essence|SDIC|AnXin|AnRui|AnYi|axzq|gtzq|gtjy|guotou|OneQuant|HTZQ|ZLCFT|CITICS|GTJA|CMSChina|GFZQ|YHZQ|HTSEC|PAZQ|SWHY|XYZQ|国投交易|国投|安翼|安睿|安信|同花顺|通达信|东财|东方财富|华泰|涨乐|中信|国泰君安|君弘|招商|智远|广发|银河|海通|平安|申万|兴业|中金|QMT|迅投'
+$pat = 'XtMiniQmt|XtItClient|XtQuant|PTrade|xiadan|Tc\.exe|TdxW|hexin|mainfree|EastMoney|EmTrade|dfcf|emdesk|Essence|SDIC|AnXin|AnRui|AnYi|axzq|gtzq|gtjy|guotou|OneQuant|HTSC|HTZQ|ZLCFT|CITICS|ECITIC|ZXZQ|GTHT|GTJA|FuYi|RuiZhi|TongCai|CMSChina|GFZQ|YHZQ|ChinaStock|HTSEC|PAZQ|PingAn|Guosen|GXZQ|GJZQ|CSC108|ZXJT|FounderSC|FZZQ|CJSC|SWHY|EBSCN|XYZQ|ZTS|DWZQ|CICC|国投交易|国投|安翼|安睿|安信|同花顺|通达信|东财|东方财富|华泰|涨乐|中信|至信|至胜|国泰海通|国泰君安|君弘|富易|锐智|通财|招商|智远|广发|易淘金|操盘手|至诚|至强|银河|海王星|双子星|海通|平安|智投|慧赢|国信|金太阳|弈胜|国金|佣金宝|全能行|建投|蜻蜓点金|方正|小方|泉友|长江|金长江|长牛|申万|大赢家|申财有道|光大|金阳光|兴业|知己理财|优理宝|中泰|齐富通|融易汇|东吴|秀财|中金|E财富|掌中投|东方赢家|信达|财通|浙商|国元|华西|QMT|迅投'
 try {
   $sh = New-Object -ComObject WScript.Shell
   $roots = @(
@@ -357,6 +391,17 @@ func ProbeUIABrokerWindow(ctx context.Context, hwnd uintptr) ([]UIANode, error) 
 	defer cancel()
 
 	psScript := fmt.Sprintf(`
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class QpDpi {
+  [DllImport("user32.dll")]
+  public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")]
+  public static extern bool SetProcessDPIAware();
+}
+"@ -ErrorAction SilentlyContinue
+try { [void][QpDpi]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { try { [void][QpDpi]::SetProcessDPIAware() } catch {} }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]%d)
 if ($null -eq $root) { Write-Output "[]"; exit 0 }
@@ -437,28 +482,51 @@ func sendCtrlKey(vk uintptr) {
 	_, _, _ = procKeybdEvent.Call(vkControl, 0, keyeventfKeyUp, 0)
 }
 
-func fillUIANodeText(n *UIANode, text string) {
+func isForegroundOwnedByPID(hwnd uintptr, brokerPID uint32) bool {
+	fg := getForegroundWindow()
+	if fg == 0 {
+		return false
+	}
+	if fg == hwnd {
+		return true
+	}
+	if brokerPID == 0 {
+		return false
+	}
+	fgPID, _ := getWindowPIDAndExe(fg)
+	return fgPID == brokerPID
+}
+
+func fillUIANodeText(hwnd uintptr, brokerPID uint32, n *UIANode, text string) error {
 	if n == nil || (n.W <= 0 && n.H <= 0) {
-		return
+		return fmt.Errorf("控件坐标无效")
+	}
+	if !isForegroundOwnedByPID(hwnd, brokerPID) {
+		return fmt.Errorf("券商交易窗口未处于前台激活状态，已中止输入以防误操作其他软件")
+	}
+	if !writeClipboardText(text) {
+		return fmt.Errorf("写入剪贴板失败（可能被其他程序占用），已中止粘贴委托参数")
 	}
 	cx := n.X + n.W/2
 	cy := n.Y + n.H/2
 	clickScreenPoint(cx, cy)
 	time.Sleep(60 * time.Millisecond)
+	if !isForegroundOwnedByPID(hwnd, brokerPID) {
+		return fmt.Errorf("券商交易窗口失去焦点，已中止本次输入")
+	}
 	sendCtrlKey(vkA)
 	time.Sleep(35 * time.Millisecond)
 	_, _, _ = procKeybdEvent.Call(vkBack, 0, 0, 0)
 	_, _, _ = procKeybdEvent.Call(vkBack, 0, keyeventfKeyUp, 0)
 	time.Sleep(35 * time.Millisecond)
-	writeClipboardText(text)
-	time.Sleep(30 * time.Millisecond)
 	sendCtrlKey(vkV)
 	time.Sleep(80 * time.Millisecond)
+	return nil
 }
 
 // PlaceOrderViaUIA fills code/price/quantity and clicks Buy/Sell inside modern Qt/DirectUI/CEF broker windows
-// (such as 国投交易, 安翼金融终端, 东方财富) using UI Automation coordinates + clipboard input + popup confirmation.
-func PlaceOrderViaUIA(ctx context.Context, hwnd uintptr, winTitle string, side types.Side, code6, priceStr, qtyStr string) (string, error) {
+// (such as 国投交易, 安翼金融终端, 东方财富) using DPI-accurate UI Automation coordinates + verified clipboard input + PID-scoped popup confirmation.
+func PlaceOrderViaUIA(ctx context.Context, hwnd uintptr, brokerPID uint32, winTitle string, side types.Side, code6, priceStr, qtyStr string) (string, error) {
 	nodes, err := ProbeUIABrokerWindow(ctx, hwnd)
 	if err != nil || len(nodes) == 0 {
 		return "", fmt.Errorf("未从【%s】读取到可交互的现代界面控件（该客户端可能采用了加密自绘或需要以管理员身份运行 QuantPulse）", winTitle)
@@ -468,28 +536,46 @@ func PlaceOrderViaUIA(ctx context.Context, hwnd uintptr, winTitle string, side t
 		return "", fmt.Errorf("已在【%s】识别到 %d 个界面元素，但未定位到完整下单输入框（请先切到「普通交易 → 买入/卖出」页面后重试）", winTitle, len(nodes))
 	}
 
+	// Ensure broker window is strictly foreground before sending UIA clicks/keystrokes
+	if !isForegroundOwnedByPID(hwnd, brokerPID) {
+		_, _, _ = procSetForegroundWindow.Call(hwnd)
+		time.Sleep(160 * time.Millisecond)
+		if !isForegroundOwnedByPID(hwnd, brokerPID) {
+			return "", fmt.Errorf("无法将券商窗口【%s】置前（可能被系统拦截或需要管理员权限），已中止 UIA 下单防止误操作", winTitle)
+		}
+	}
+
 	savedClip := readClipboardText()
 	defer func() {
 		if savedClip != "" {
-			writeClipboardText(savedClip)
+			_ = writeClipboardText(savedClip)
 		}
 	}()
 
-	fillUIANodeText(codeNode, code6)
+	if err := fillUIANodeText(hwnd, brokerPID, codeNode, code6); err != nil {
+		return "", err
+	}
 	time.Sleep(240 * time.Millisecond)
-	fillUIANodeText(priceNode, priceStr)
+	if err := fillUIANodeText(hwnd, brokerPID, priceNode, priceStr); err != nil {
+		return "", err
+	}
 	time.Sleep(110 * time.Millisecond)
-	fillUIANodeText(qtyNode, qtyStr)
+	if err := fillUIANodeText(hwnd, brokerPID, qtyNode, qtyStr); err != nil {
+		return "", err
+	}
 	time.Sleep(120 * time.Millisecond)
 
+	if !isForegroundOwnedByPID(hwnd, brokerPID) {
+		return "", fmt.Errorf("提交前券商窗口【%s】失去焦点，已安全中止点击", winTitle)
+	}
 	// Click submit button at its center coordinate
 	clickScreenPoint(submitNode.X+submitNode.W/2, submitNode.Y+submitNode.H/2)
-	rejectReason := autoConfirmPopupDialogs(winTitle)
+	rejectReason := autoConfirmPopupDialogs(brokerPID, winTitle)
 	return rejectReason, nil
 }
 
 // CancelOrderViaUIA locates and clicks the 全撤 / 撤单 button in modern Qt/DirectUI/CEF broker windows.
-func CancelOrderViaUIA(ctx context.Context, hwnd uintptr, winTitle string) (string, error) {
+func CancelOrderViaUIA(ctx context.Context, hwnd uintptr, brokerPID uint32, winTitle string) (string, error) {
 	nodes, err := ProbeUIABrokerWindow(ctx, hwnd)
 	if err != nil || len(nodes) == 0 {
 		return "", fmt.Errorf("未从【%s】读取到撤单按钮控件", winTitle)
@@ -498,6 +584,13 @@ func CancelOrderViaUIA(ctx context.Context, hwnd uintptr, winTitle string) (stri
 	if !ok || (cancelNode.W <= 0 && cancelNode.H <= 0) {
 		return "", fmt.Errorf("未在【%s】界面找到「全撤/撤单」按钮", winTitle)
 	}
+	if !isForegroundOwnedByPID(hwnd, brokerPID) {
+		_, _, _ = procSetForegroundWindow.Call(hwnd)
+		time.Sleep(160 * time.Millisecond)
+		if !isForegroundOwnedByPID(hwnd, brokerPID) {
+			return "", fmt.Errorf("无法将券商窗口【%s】置前，已中止撤单点击", winTitle)
+		}
+	}
 	clickScreenPoint(cancelNode.X+cancelNode.W/2, cancelNode.Y+cancelNode.H/2)
-	return autoConfirmPopupDialogs(winTitle), nil
+	return autoConfirmPopupDialogs(brokerPID, winTitle), nil
 }

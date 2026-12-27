@@ -494,10 +494,6 @@ func (o *OKXAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ f
 
 	if spec, serr := o.fetchInstrumentSpec(ctx, instID, isSwap); serr == nil {
 		orderQty := req.Quantity
-		if isSwap && spec.CtVal > 0 && req.Quantity < spec.MinSz {
-			// If user passed base-coin units on a SWAP contract, convert gently only if explicitly < minSz
-			orderQty = req.Quantity / spec.CtVal
-		}
 		var qerr error
 		qty, qtyStr, qerr = formatBrokerQty(instID, orderQty, spec.LotSz, spec.MinSz, 0)
 		if qerr != nil {

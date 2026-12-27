@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"sort"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	"quantpulse/internal/risk"
 	"quantpulse/internal/store"
 	"quantpulse/internal/strategy"
+	"quantpulse/internal/syspriv"
 	"quantpulse/internal/types"
 	"quantpulse/internal/updater"
 	"quantpulse/internal/vault"
@@ -42,13 +44,22 @@ type Server struct {
 	Algo     *algo.Engine
 	Updater  *updater.Manager
 
-	staticFS  fs.FS
-	wsMu      sync.Mutex
-	wsConns   map[*websocket.Conn]struct{}
-	upgrader  websocket.Upgrader
-	bridges   map[string]BridgeFile
-	scanMu    sync.RWMutex
-	scanCache *broker.LocalEnvScanResult
+	staticFS     fs.FS
+	wsMu         sync.Mutex
+	wsConns      map[*websocket.Conn]*sync.Mutex
+	upgrader     websocket.Upgrader
+	bridges      map[string]BridgeFile
+	scanMu       sync.RWMutex
+	scanCache    *broker.LocalEnvScanResult
+	reconnMu     sync.Mutex
+	reconnecting map[string]bool
+	onExitApp    func()
+	relaunchArgs []string
+}
+
+// SetRelaunchArgs stores the startup CLI flags (--port/--serve-only/--data-dir) so UAC elevation preserves them.
+func (s *Server) SetRelaunchArgs(args []string) {
+	s.relaunchArgs = append([]string(nil), args...)
 }
 
 type BridgeFile struct {
@@ -57,6 +68,44 @@ type BridgeFile struct {
 	Platform    string `json:"platform"`
 	Description string `json:"description"`
 	Content     string `json:"content"`
+}
+
+func isAllowedLocalOrigin(r *http.Request) bool {
+	if r != nil && r.URL != nil && r.URL.Path == "/api/webhook/signal" {
+		return true // authenticated via constant-time X-QP-Token secret
+	}
+	var origin, secSite, reqHost string
+	if r != nil {
+		origin = strings.TrimSpace(r.Header.Get("Origin"))
+		secSite = strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+		reqHost = strings.TrimSpace(r.Host)
+	}
+	if secSite == "cross-site" {
+		return false
+	}
+	if origin == "" {
+		return true // native WebView / local CLI / same-origin GET
+	}
+	if strings.EqualFold(origin, "null") {
+		// Native WKWebView / WebView2 file-backed frames send Origin: null with Sec-Fetch-Site != cross-site
+		return secSite != "cross-site"
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if reqHost != "" && strings.EqualFold(u.Host, reqHost) {
+			return true
+		}
+		host := strings.ToLower(u.Hostname())
+		return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	case "app", "wails", "tauri", "file":
+		return true
+	default:
+		return false
+	}
 }
 
 func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitApp func()) (*Server, error) {
@@ -85,18 +134,22 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 	upd := updater.NewManager(dataDir, onExitApp)
 
 	s := &Server{
-		Store:    st,
-		Vault:    v,
-		Router:   router,
-		Guardian: guardian,
-		Brokers:  brokers,
-		Brain:    brain,
-		Updater:  upd,
-		staticFS: staticFS,
-		wsConns:  make(map[*websocket.Conn]struct{}),
-		bridges:  bridges,
+		Store:        st,
+		Vault:        v,
+		Router:       router,
+		Guardian:     guardian,
+		Brokers:      brokers,
+		Brain:        brain,
+		Updater:      upd,
+		staticFS:     staticFS,
+		wsConns:      make(map[*websocket.Conn]*sync.Mutex),
+		bridges:      bridges,
+		reconnecting: make(map[string]bool),
+		onExitApp:    onExitApp,
 		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
+			CheckOrigin: func(r *http.Request) bool {
+				return isAllowedLocalOrigin(r)
+			},
 		},
 	}
 	s.Daemon = autopilot.NewDaemon(st, router, brokers, guardian, brain, s.Broadcast)
@@ -157,9 +210,15 @@ func (s *Server) StartBackground() {
 		s.scanMu.Unlock()
 		s.Broadcast("envScan", scan)
 
-		// Silently re-attach any previously configured real direct broker after app restart
+		// Silently re-attach any previously configured real direct broker after app restart.
+		// Desktop GUI brokers (native_win32 / local A-share GUI bridge) stay 100% quiet when their market is CLOSED
+		// to eliminate any possibility of startup focus-stealing!
 		for _, prof := range s.Brokers.ListProfiles() {
 			if prof.ID == "paper" || prof.Mode == "paper" || prof.Mode == "live_sync" || prof.Mode == "" {
+				continue
+			}
+			isDesktopGUI := prof.Mode == "native_win32" || (prof.Mode == "bridge" && (prof.ID == "ths" || prof.ID == "tencent"))
+			if isDesktopGUI && !market.MarketSessionNow(market.PrimaryMarketForBroker(prof.ID)).IsOpen {
 				continue
 			}
 			rctx, rcancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -232,36 +291,45 @@ func (s *Server) StartBackground() {
 			activeAcct := paperAcct
 			activePos := paperPos
 			pushedRealDirect := false
+			hasActivePos := activeBroker == "paper"
 
-			// Sync live direct broker interfaces (miniQMT / Native Win32 / Alpaca / MT5 / Binance / OKX) every 6s
+			// Smart exchange-hours sync for real brokers:
+			//  - When the broker's market is CLOSED (e.g. A-share weekend/after-hours): NEVER repeatedly poll
+			//    desktop broker windows (native_win32 / local GUI bridge) — keep 100% quiet until opening bell
+			//    or explicit manual refresh!
+			//  - When the market IS OPEN: poll GUI desktop brokers quietly at 30s cadence (100% silent background read)
+			//    and direct HTTP/API brokers at 6s cadence!
 			isDirectRealBroker := false
 			if activeBroker != "paper" {
 				if ad, aerr := s.Brokers.Get(activeBroker); aerr == nil {
 					prof := ad.Profile()
 					if prof.Connected && (prof.Mode == "bridge" || prof.Mode == "native_win32" || prof.Mode == "live" || prof.Mode == "testnet" || prof.Mode == "futures" || prof.Mode == "futures_testnet") {
 						isDirectRealBroker = true
-						if tickCount%2 == 0 {
+						isDesktopGUI := prof.Mode == "native_win32" || (prof.Mode == "bridge" && (activeBroker == "ths" || activeBroker == "tencent"))
+						mktOpen := market.MarketSessionNow(market.PrimaryMarketForBroker(activeBroker)).IsOpen
+						shouldPollNow := false
+						if isDesktopGUI {
+							// Desktop GUI broker: ZERO background polling during closed hours; quiet 30s silent sync during open hours
+							shouldPollNow = mktOpen && tickCount%10 == 0
+						} else {
+							// Pure network API broker (Binance/OKX/Bybit/Alpaca/MT5 file): 6s open, 60s closed
+							shouldPollNow = (mktOpen && tickCount%2 == 0) || (!mktOpen && tickCount%20 == 0)
+						}
+						if shouldPollNow {
 							bctx, bcancel := context.WithTimeout(context.Background(), 4*time.Second)
 							if liveAcct, lerr := ad.GetAccount(bctx); lerr == nil {
 								activeAcct = liveAcct
+								pushedRealDirect = true
 								if livePos, perr := ad.GetPositions(bctx); perr == nil {
 									activePos = livePos
-								} else {
-									activePos = []types.Position{}
-								}
-								pushedRealDirect = true
-								lastRealSyms = lastRealSyms[:0]
-								for _, p := range activePos {
-									lastRealSyms = append(lastRealSyms, p.Symbol)
-								}
-							} else {
-								go func(bid string) {
-									rctx, rcancel := context.WithTimeout(context.Background(), 7*time.Second)
-									defer rcancel()
-									if s.Brokers.TryAutoReconnect(rctx, bid) {
-										s.Broadcast("brokers", s.Brokers.ListProfiles())
+									hasActivePos = true
+									lastRealSyms = lastRealSyms[:0]
+									for _, p := range activePos {
+										lastRealSyms = append(lastRealSyms, p.Symbol)
 									}
-								}(activeBroker)
+								}
+							} else if mktOpen {
+								s.triggerReconnectOnce(activeBroker)
 							}
 							bcancel()
 						}
@@ -274,6 +342,7 @@ func (s *Server) StartBackground() {
 						if bid == activeBroker {
 							activeAcct = mtmAcct
 							activePos = mtmPos
+							hasActivePos = true
 						}
 					}
 				}
@@ -281,10 +350,34 @@ func (s *Server) StartBackground() {
 			s.Broadcast("quotes", quotes)
 			if activeBroker == "paper" || pushedRealDirect || (!isDirectRealBroker && snap.LiveSyncAccounts[activeBroker].BrokerID != "") {
 				s.Broadcast("account", activeAcct)
-				s.Broadcast("positions", activePos)
+				if hasActivePos {
+					s.Broadcast("positions", activePos)
+				}
 			}
 		}
 	}()
+}
+
+func (s *Server) triggerReconnectOnce(brokerID string) {
+	s.reconnMu.Lock()
+	if s.reconnecting[brokerID] {
+		s.reconnMu.Unlock()
+		return
+	}
+	s.reconnecting[brokerID] = true
+	s.reconnMu.Unlock()
+	go func(bid string) {
+		defer func() {
+			s.reconnMu.Lock()
+			delete(s.reconnecting, bid)
+			s.reconnMu.Unlock()
+		}()
+		rctx, rcancel := context.WithTimeout(context.Background(), 7*time.Second)
+		defer rcancel()
+		if s.Brokers.TryAutoReconnect(rctx, bid) {
+			s.Broadcast("brokers", s.Brokers.ListProfiles())
+		}
+	}(brokerID)
 }
 
 func (s *Server) StopBackground() {
@@ -310,24 +403,46 @@ func (s *Server) Broadcast(topic string, payload any) {
 	if err != nil {
 		return
 	}
+	type wsEntry struct {
+		conn *websocket.Conn
+		mu   *sync.Mutex
+	}
 	s.wsMu.Lock()
-	defer s.wsMu.Unlock()
-	for conn := range s.wsConns {
-		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-			_ = conn.Close()
-			delete(s.wsConns, conn)
+	entries := make([]wsEntry, 0, len(s.wsConns))
+	for c, m := range s.wsConns {
+		entries = append(entries, wsEntry{conn: c, mu: m})
+	}
+	s.wsMu.Unlock()
+
+	var failed []*websocket.Conn
+	for _, e := range entries {
+		e.mu.Lock()
+		_ = e.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		werr := e.conn.WriteMessage(websocket.TextMessage, msg)
+		e.mu.Unlock()
+		if werr != nil {
+			failed = append(failed, e.conn)
 		}
+	}
+	if len(failed) > 0 {
+		s.wsMu.Lock()
+		for _, c := range failed {
+			_ = c.Close()
+			delete(s.wsConns, c)
+		}
+		s.wsMu.Unlock()
 	}
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Health & Bootstrap
+	// Health, Bootstrap & OS Privilege Elevation
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("/api/preferences", s.handlePreferences)
+	mux.HandleFunc("/api/system/privilege", s.handleSystemPrivilege)
+	mux.HandleFunc("/api/system/request-elevation", s.handleSystemRequestElevation)
 	mux.HandleFunc("/api/ws", s.handleWS)
 
 	// Market Data (Zero-VPN China Tencent/THS + Global Crypto/FX + Live Stock News)
@@ -377,7 +492,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/bots/action", s.handleBotAction)
 	mux.HandleFunc("/api/bots/stop-all", s.handleBotsStopAll)
 	mux.HandleFunc("/api/autopilot/smart-plan", s.handleSmartPlan)
+	mux.HandleFunc("/api/autopilot/smart-pick", s.handleSmartPickCN)
 	mux.HandleFunc("/api/autopilot/one-click", s.handleOneClickAutopilot)
+	mux.HandleFunc("/api/autopilot/plan", s.handleAutopilotPlan)
+	mux.HandleFunc("/api/autopilot/risk-profile", s.handleSetRiskProfile)
 	mux.HandleFunc("/api/smart-orders", s.handleSmartOrders)
 	mux.HandleFunc("/api/smart-orders/action", s.handleSmartOrderAction)
 	mux.HandleFunc("/api/webhook/config", s.handleWebhookConfig)
@@ -440,9 +558,18 @@ func withRecovery(next http.Handler) http.Handler {
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-QP-Token")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		w.Header().Add("Vary", "Origin")
+		if !isAllowedLocalOrigin(r) {
+			// Block cross-origin browser pages from reading or mutating local trading APIs (anti-CSRF)
+			writeErr(w, http.StatusForbidden, "已拦截非本机来源的跨站请求")
+			return
+		}
+		if origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-QP-Token")
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -467,13 +594,54 @@ func decodeBody(r *http.Request, dst any) error {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	priv := syspriv.CurrentStatus()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"app":       "QuantPulse",
 		"version":   updater.Version,
 		"commit":    updater.BuildCommit,
+		"isAdmin":   priv.IsAdmin,
+		"os":        priv.OS,
 		"timestamp": time.Now().UTC().Unix(),
 	})
+}
+
+func (s *Server) handleSystemPrivilege(w http.ResponseWriter, _ *http.Request) {
+	priv := syspriv.CurrentStatus()
+	s.scanMu.RLock()
+	scan := s.scanCache
+	s.scanMu.RUnlock()
+	needsElev := false
+	target := ""
+	reason := ""
+	if scan != nil && scan.NeedsElevation && !priv.IsAdmin {
+		needsElev = true
+		target = scan.ElevatedTarget
+		reason = scan.ElevationReason
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"privilege":       priv,
+		"needsElevation":  needsElev,
+		"elevatedTarget":  target,
+		"elevationReason": reason,
+	})
+}
+
+func (s *Server) handleSystemRequestElevation(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = decodeBody(r, &req)
+	res := syspriv.RequestElevation(req.Reason, s.relaunchArgs, s.onExitApp)
+	if res.Elevating {
+		s.Store.AppendAudit("INFO", "SYSTEM", "已获批 Windows 管理员权限，正在无缝重启切换至管理员模式", req.Reason)
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
@@ -513,6 +681,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		"bridges":            bridgeList,
 		"envScan":            envScan,
 		"loginWatch":         s.Brokers.LoginWatchState(),
+		"privilege":          syspriv.CurrentStatus(),
 		"strategies":         strategy.ListBuiltinMeta(),
 		"marketPresets":      strategy.MarketFrequencyProfiles(),
 		"scripts":            snap.CustomScripts,
@@ -524,6 +693,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		"aiProviders":        ai.ProviderPresets(),
 		"auditEvents":        snap.AuditEvents,
 		"updater":            s.Updater.Status(),
+		"marketSession":      market.MarketSessionNow(market.PrimaryMarketForBroker(snap.Preferences.DefaultBroker)),
 	})
 }
 
@@ -569,7 +739,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.wsMu.Lock()
-	s.wsConns[conn] = struct{}{}
+	s.wsConns[conn] = &sync.Mutex{}
 	s.wsMu.Unlock()
 
 	defer func() {
@@ -800,12 +970,26 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 	}
 	positions, _ := ad.GetPositions(ctx)
 	snap := s.Store.Snapshot()
+	filteredOrders := make([]types.Order, 0, len(snap.Orders))
+	for _, o := range snap.Orders {
+		oBid := strings.TrimSpace(o.BrokerID)
+		if oBid == "" {
+			oBid = "paper"
+		}
+		if strings.EqualFold(oBid, brokerID) {
+			filteredOrders = append(filteredOrders, o)
+		}
+	}
+	eqHist := []types.EquityPoint{}
+	if strings.EqualFold(brokerID, "paper") {
+		eqHist = snap.EquityHistory
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"account":       acct,
 		"positions":     positions,
-		"orders":        snap.Orders,
-		"equityHistory": snap.EquityHistory,
+		"orders":        filteredOrders,
+		"equityHistory": eqHist,
 	})
 }
 
@@ -896,42 +1080,61 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		ord, riskRes, err := s.Brokers.ExecuteGuardedOrder(ctx, req)
 		if err != nil {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			payload := map[string]any{
 				"ok":    false,
 				"error": err.Error(),
 				"order": ord,
 				"risk":  riskRes,
-			})
+			}
+			if elevErr, isElev := s.broadcastPrivilegeIfNeeded(err, "order"); isElev {
+				payload["needsElevation"] = true
+				payload["elevatedTarget"] = elevErr.Target
+				payload["elevationReason"] = elevErr.Reason
+			}
+			writeJSON(w, http.StatusUnprocessableEntity, payload)
 			return
 		}
-		acct, aerr := s.Brokers.Paper.GetAccount(ctx)
-		positions, _ := s.Brokers.Paper.GetPositions(ctx)
-		if req.BrokerID != "" && req.BrokerID != "paper" {
-			if targetAd, gerr := s.Brokers.Get(req.BrokerID); gerr == nil {
-				if ta, terr := targetAd.GetAccount(ctx); terr == nil {
-					acct = ta
-					aerr = nil
-				}
-				if tp, perr := targetAd.GetPositions(ctx); perr == nil {
-					positions = tp
-				}
+		targetBid := strings.ToLower(strings.TrimSpace(req.BrokerID))
+		if targetBid == "" {
+			targetBid = "paper"
+		}
+		var acct types.AccountSnapshot
+		var positions []types.Position
+		hasAcct := false
+		hasPos := false
+		if targetAd, gerr := s.Brokers.Get(targetBid); gerr == nil {
+			if ta, terr := targetAd.GetAccount(ctx); terr == nil {
+				acct = ta
+				hasAcct = true
+			}
+			if tp, perr := targetAd.GetPositions(ctx); perr == nil {
+				positions = tp
+				hasPos = true
 			}
 		}
+		allOrders := s.Store.Snapshot().Orders
 		if !req.DryRun {
-			if aerr == nil {
+			if hasAcct {
 				s.Broadcast("account", acct)
 			}
-			s.Broadcast("positions", positions)
-			s.Broadcast("orders", s.Store.Snapshot().Orders)
+			if hasPos {
+				s.Broadcast("positions", positions)
+			}
+			s.Broadcast("orders", allOrders)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":        true,
-			"order":     ord,
-			"risk":      riskRes,
-			"account":   acct,
-			"positions": positions,
-			"orders":    s.Store.Snapshot().Orders,
-		})
+		resp := map[string]any{
+			"ok":     true,
+			"order":  ord,
+			"risk":   riskRes,
+			"orders": allOrders,
+		}
+		if hasAcct {
+			resp["account"] = acct
+		}
+		if hasPos {
+			resp["positions"] = positions
+		}
+		writeJSON(w, http.StatusOK, resp)
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "GET/POST only")
 	}
@@ -955,10 +1158,16 @@ func (s *Server) handleCancelOrder(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	ord, err := s.Brokers.CancelOrder(ctx, req.BrokerID, req.Symbol, req.OrderID)
 	if err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+		payload := map[string]any{
 			"ok":    false,
 			"error": err.Error(),
-		})
+		}
+		if elevErr, isElev := s.broadcastPrivilegeIfNeeded(err, "cancel_order"); isElev {
+			payload["needsElevation"] = true
+			payload["elevatedTarget"] = elevErr.Target
+			payload["elevationReason"] = elevErr.Reason
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, payload)
 		return
 	}
 	orders := s.Store.Snapshot().Orders
@@ -987,6 +1196,11 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if math.IsNaN(req.Ratio) || math.IsInf(req.Ratio, 0) || req.Ratio < 0 ||
+		math.IsNaN(req.Quantity) || math.IsInf(req.Quantity, 0) || req.Quantity < 0 {
+		writeErr(w, http.StatusBadRequest, "平仓比例或数量包含非法数值")
+		return
+	}
 	sym := strings.TrimSpace(req.Symbol)
 	if sym == "" {
 		writeErr(w, http.StatusBadRequest, "请选择要平仓的股票代码")
@@ -1007,12 +1221,22 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 	}
 	positions, err := ad.GetPositions(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("读取当前持仓失败：%v", err))
+		payload := map[string]any{
+			"ok":    false,
+			"error": fmt.Sprintf("读取当前持仓失败：%v", err),
+		}
+		if elevErr, isElev := s.broadcastPrivilegeIfNeeded(err, "close_position"); isElev {
+			payload["needsElevation"] = true
+			payload["elevatedTarget"] = elevErr.Target
+			payload["elevationReason"] = elevErr.Reason
+		}
+		writeJSON(w, http.StatusBadRequest, payload)
 		return
 	}
+	targetCanon := market.CanonicalSymbol(sym, market.ClassifySymbol(sym))
 	var target *types.Position
 	for i := range positions {
-		if strings.EqualFold(positions[i].Symbol, sym) {
+		if market.CanonicalSymbol(positions[i].Symbol, positions[i].Market) == targetCanon {
 			p := positions[i]
 			target = &p
 			break
@@ -1033,15 +1257,16 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 		avail = -target.Quantity
 	} else if target.Market == types.MarketCNStock && s.Guardian.Config().EnforceCN_TPlus1 {
 		avail = target.AvailableQty
-		if avail < 100 {
+		if avail <= 0 {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 				"ok":    false,
-				"error": fmt.Sprintf("A 股 T+1 规则：该股今日新买入（当前可卖 %.0f 股），明日开盘即可卖出", avail),
+				"error": "A 股 T+1 规则：该股今日新买入（当前可卖 0 股），明日开盘即可卖出",
 			})
 			return
 		}
 	}
 
+	fullCloseRequested := (req.Quantity <= 0 && (req.Ratio <= 0 || req.Ratio >= 0.999)) || (req.Quantity >= avail-1e-8)
 	closeQty := avail
 	if req.Quantity > 0 {
 		closeQty = math.Min(req.Quantity, avail)
@@ -1050,9 +1275,20 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 	}
 	switch target.Market {
 	case types.MarketCNStock:
-		closeQty = math.Floor(closeQty/100.0) * 100.0
-		if closeQty < 100 && avail >= 100 {
-			closeQty = 100
+		if fullCloseRequested {
+			// A-share rules permit selling odd lots (<100 shares or dividend remainder) in full in a single order
+			closeQty = math.Floor(avail)
+		} else if avail < 100 {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"ok":    false,
+				"error": fmt.Sprintf("A 股零股规则：当前仅余 %.0f 股不足 100 股，需一次性全部卖出，不支持拆分部分卖出", avail),
+			})
+			return
+		} else {
+			closeQty = math.Floor(closeQty/100.0) * 100.0
+			if closeQty < 100 {
+				closeQty = 100
+			}
 		}
 	case types.MarketHKStock:
 		if closeQty >= 1 {
@@ -1071,7 +1307,7 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 	if closeQty <= 0 {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 			"ok":    false,
-			"error": "可平仓数量不足 1 手，无法卖出",
+			"error": "可平仓数量不足最小卖出单位，无法卖出",
 		})
 		return
 	}
@@ -1100,11 +1336,17 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 		ReduceOnly:    true,
 	})
 	if oerr != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+		payload := map[string]any{
 			"ok":    false,
 			"error": oerr.Error(),
 			"risk":  riskRes,
-		})
+		}
+		if elevErr, isElev := s.broadcastPrivilegeIfNeeded(oerr, "close_position"); isElev {
+			payload["needsElevation"] = true
+			payload["elevatedTarget"] = elevErr.Target
+			payload["elevationReason"] = elevErr.Reason
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, payload)
 		return
 	}
 
@@ -1115,26 +1357,33 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 	}
 
 	freshAcct, aerr := ad.GetAccount(ctx)
-	freshPos, _ := ad.GetPositions(ctx)
+	freshPos, perr := ad.GetPositions(ctx)
 	freshOrders := s.Store.Snapshot().Orders
 	freshBots := s.Daemon.ListBots()
 	if aerr == nil {
 		s.Broadcast("account", freshAcct)
 	}
-	s.Broadcast("positions", freshPos)
+	if perr == nil {
+		s.Broadcast("positions", freshPos)
+	}
 	s.Broadcast("orders", freshOrders)
 	s.Broadcast("bots", freshBots)
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":         true,
 		"order":      ord,
 		"risk":       riskRes,
-		"account":    freshAcct,
-		"positions":  freshPos,
 		"orders":     freshOrders,
 		"bots":       freshBots,
 		"pausedBots": pausedBots,
-	})
+	}
+	if aerr == nil {
+		resp["account"] = freshAcct
+	}
+	if perr == nil {
+		resp["positions"] = freshPos
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handlePaperReset(w http.ResponseWriter, r *http.Request) {
@@ -1200,12 +1449,18 @@ func (s *Server) handleBrokerTest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	lat, msg, err := ad.TestConnectivity(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
+		payload := map[string]any{
 			"ok":        false,
 			"latencyMs": lat,
 			"message":   err.Error(),
 			"broker":    ad.Profile(),
-		})
+		}
+		if elevErr, isElev := s.broadcastPrivilegeIfNeeded(err, "broker_test"); isElev {
+			payload["needsElevation"] = true
+			payload["elevatedTarget"] = elevErr.Target
+			payload["elevationReason"] = elevErr.Reason
+		}
+		writeJSON(w, http.StatusOK, payload)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1259,6 +1514,15 @@ func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if resp.NeedsElevation {
+		s.Broadcast("privilegeRequired", map[string]any{
+			"needsElevation": true,
+			"target":         resp.ElevatedTarget,
+			"reason":         resp.ElevationReason,
+			"source":         "one_click_connect",
+			"privilege":      syspriv.CurrentStatus(),
+		})
+	}
 	if resp.Connected {
 		s.Broadcast("brokers", resp.Brokers)
 		if ad, aerr := s.Brokers.Get(resp.Broker.ID); aerr == nil {
@@ -1269,6 +1533,16 @@ func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Requ
 		}
 		if resp.Account != nil {
 			s.Broadcast("account", *resp.Account)
+		}
+		wantAuto := req.AutoStartAutopilot == nil || *req.AutoStartAutopilot
+		if wantAuto && resp.Broker.ID != "" && resp.Broker.ID != "paper" {
+			bots, autoMsg := s.AutoStartFullAutopilotForBroker(resp.Broker.ID, resp.BrokerLabel, resp.Account, resp.Positions)
+			if len(bots) > 0 {
+				resp.AutopilotStarted = true
+				resp.AutopilotBots = bots
+				resp.AutopilotMessage = autoMsg
+				resp.Message = resp.Message + " " + autoMsg
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -1284,9 +1558,27 @@ func (s *Server) handleBrokerSmartConnect(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	wantAuto := req.AutoStartAutopilot == nil || *req.AutoStartAutopilot
 	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
 	defer cancel()
 	resp, err := s.Brokers.SmartConnect(ctx, req, func(ws broker.LoginWatchStatus, brokers []types.BrokerProfile) {
+		if ws.NeedsElevation {
+			s.Broadcast("privilegeRequired", map[string]any{
+				"needsElevation": true,
+				"target":         ws.ElevatedTarget,
+				"reason":         ws.ElevationReason,
+				"source":         "login_watch",
+				"privilege":      syspriv.CurrentStatus(),
+			})
+		}
+		if ws.Phase == "connected" && wantAuto && ws.BrokerID != "" && ws.BrokerID != "paper" {
+			bots, autoMsg := s.AutoStartFullAutopilotForBroker(ws.BrokerID, ws.BrokerLabel, ws.Account, ws.Positions)
+			if len(bots) > 0 {
+				ws.AutopilotStarted = true
+				ws.AutopilotBots = bots
+				ws.AutopilotMessage = autoMsg
+			}
+		}
 		s.Broadcast("loginWatch", ws)
 		s.Broadcast("brokers", brokers)
 		if ws.Phase == "connected" {
@@ -1302,6 +1594,15 @@ func (s *Server) handleBrokerSmartConnect(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if resp.NeedsElevation {
+		s.Broadcast("privilegeRequired", map[string]any{
+			"needsElevation": true,
+			"target":         resp.ElevatedTarget,
+			"reason":         resp.ElevationReason,
+			"source":         "smart_connect",
+			"privilege":      syspriv.CurrentStatus(),
+		})
+	}
 	if resp.Connected {
 		s.Broadcast("brokers", resp.Brokers)
 		if resp.Account != nil {
@@ -1309,6 +1610,20 @@ func (s *Server) handleBrokerSmartConnect(w http.ResponseWriter, r *http.Request
 		}
 		if resp.Positions != nil {
 			s.Broadcast("positions", resp.Positions)
+		}
+		if wantAuto && resp.Broker.ID != "" && resp.Broker.ID != "paper" {
+			bots, autoMsg := s.AutoStartFullAutopilotForBroker(resp.Broker.ID, resp.BrokerLabel, resp.Account, resp.Positions)
+			if len(bots) > 0 {
+				resp.AutopilotStarted = true
+				resp.AutopilotBots = bots
+				resp.AutopilotMessage = autoMsg
+				resp.Message = resp.Message + " " + autoMsg
+				if resp.Watch != nil {
+					resp.Watch.AutopilotStarted = true
+					resp.Watch.AutopilotBots = bots
+					resp.Watch.AutopilotMessage = autoMsg
+				}
+			}
 		}
 	}
 	if resp.Watch != nil {
@@ -1323,18 +1638,37 @@ func (s *Server) handleBrokerLoginLaunch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		BrokerID    string `json:"brokerId"`
-		BrokerBrand string `json:"brokerBrand"`
-		AccountID   string `json:"accountId"`
-		Endpoint    string `json:"endpoint"`
+		BrokerID           string `json:"brokerId"`
+		BrokerBrand        string `json:"brokerBrand"`
+		AccountID          string `json:"accountId"`
+		Endpoint           string `json:"endpoint"`
+		AutoStartAutopilot *bool  `json:"autoStartAutopilot,omitempty"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	wantAuto := req.AutoStartAutopilot == nil || *req.AutoStartAutopilot
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	st := s.Brokers.LaunchBrokerLogin(ctx, req.BrokerID, req.BrokerBrand, req.AccountID, req.Endpoint, func(ws broker.LoginWatchStatus, brokers []types.BrokerProfile) {
+		if ws.NeedsElevation {
+			s.Broadcast("privilegeRequired", map[string]any{
+				"needsElevation": true,
+				"target":         ws.ElevatedTarget,
+				"reason":         ws.ElevationReason,
+				"source":         "login_launch",
+				"privilege":      syspriv.CurrentStatus(),
+			})
+		}
+		if ws.Phase == "connected" && wantAuto && ws.BrokerID != "" && ws.BrokerID != "paper" {
+			bots, autoMsg := s.AutoStartFullAutopilotForBroker(ws.BrokerID, ws.BrokerLabel, ws.Account, ws.Positions)
+			if len(bots) > 0 {
+				ws.AutopilotStarted = true
+				ws.AutopilotBots = bots
+				ws.AutopilotMessage = autoMsg
+			}
+		}
 		s.Broadcast("loginWatch", ws)
 		s.Broadcast("brokers", brokers)
 		if ws.Phase == "connected" {
@@ -1775,10 +2109,16 @@ func (s *Server) handleBotsStopAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DeleteAll bool `json:"deleteAll"`
+		DeleteAll bool   `json:"deleteAll"`
+		BrokerID  string `json:"brokerId"`
 	}
 	_ = decodeBody(r, &req)
-	bots := s.Daemon.StopAllBots(req.DeleteAll)
+	var bots []types.BotInstance
+	if strings.TrimSpace(req.BrokerID) != "" {
+		bots = s.Daemon.StopBotsForBroker(req.BrokerID, req.DeleteAll)
+	} else {
+		bots = s.Daemon.StopAllBots(req.DeleteAll)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
 		"bots": bots,
@@ -1859,21 +2199,80 @@ func (s *Server) handleAITest(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func clampFloat(v, minV, maxV float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return minV
+	}
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
 func (s *Server) handleRisk(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "risk": s.Guardian.Config()})
 	case http.MethodPost:
-		var cfg types.RiskConfig
-		if err := decodeBody(r, &cfg); err != nil {
+		var patch struct {
+			MaxSingleOrderPct    *float64 `json:"maxSingleOrderPct"`
+			MaxSymbolExposurePct *float64 `json:"maxSymbolExposurePct"`
+			MaxDailyLossPct      *float64 `json:"maxDailyLossPct"`
+			MaxDrawdownPct       *float64 `json:"maxDrawdownPct"`
+			MaxOrdersPerMinute   *int     `json:"maxOrdersPerMinute"`
+			MaxPriceDeviationPct *float64 `json:"maxPriceDeviationPct"`
+			AllowShortSelling    *bool    `json:"allowShortSelling"`
+			EnforceCN_TPlus1     *bool    `json:"enforceCnTPlus1"`
+			RequirePaperFirst    *bool    `json:"requirePaperFirst"`
+		}
+		if err := decodeBody(r, &patch); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		cfg := s.Guardian.Config()
+		// Never allow POST /api/risk to clear or toggle KillSwitchActive (use /api/risk/kill-switch exclusively)
+		if patch.MaxSingleOrderPct != nil {
+			cfg.MaxSingleOrderPct = clampFloat(*patch.MaxSingleOrderPct, 1.0, 100.0)
+		}
+		if patch.MaxSymbolExposurePct != nil {
+			cfg.MaxSymbolExposurePct = clampFloat(*patch.MaxSymbolExposurePct, 1.0, 100.0)
+		}
+		if patch.MaxDailyLossPct != nil {
+			cfg.MaxDailyLossPct = clampFloat(*patch.MaxDailyLossPct, 0.2, 50.0)
+		}
+		if patch.MaxDrawdownPct != nil {
+			cfg.MaxDrawdownPct = clampFloat(*patch.MaxDrawdownPct, 0.5, 60.0)
+		}
+		if patch.MaxOrdersPerMinute != nil {
+			v := *patch.MaxOrdersPerMinute
+			if v < 1 {
+				v = 1
+			} else if v > 300 {
+				v = 300
+			}
+			cfg.MaxOrdersPerMinute = v
+		}
+		if patch.MaxPriceDeviationPct != nil {
+			cfg.MaxPriceDeviationPct = clampFloat(*patch.MaxPriceDeviationPct, 0.2, 20.0)
+		}
+		if patch.AllowShortSelling != nil {
+			cfg.AllowShortSelling = *patch.AllowShortSelling
+		}
+		if patch.EnforceCN_TPlus1 != nil {
+			cfg.EnforceCN_TPlus1 = *patch.EnforceCN_TPlus1
+		}
+		if patch.RequirePaperFirst != nil {
+			cfg.RequirePaperFirst = *patch.RequirePaperFirst
 		}
 		s.Guardian.UpdateConfig(cfg)
 		_ = s.Store.Update(func(st *store.PersistedState) {
 			st.RiskConfig = cfg
 		})
 		s.Store.AppendAudit("RISK", "RISK", "已更新硬风控守护参数", "")
+		s.Broadcast("risk", s.Guardian.Config())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "risk": s.Guardian.Config()})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "GET/POST only")
@@ -1957,12 +2356,31 @@ func (s *Server) handleUpdaterApply(w http.ResponseWriter, r *http.Request) {
 		DryRun bool `json:"dryRun"`
 	}
 	_ = decodeBody(r, &req)
+	if !req.DryRun {
+		_ = s.Store.CreatePreUpdateBackup()
+		s.Store.AppendAudit("INFO", "UPDATER", "已自动完成更新前全量无损备份（账户、券商配置、运行中策略任务 100% 保留），即将平滑升级重启", "")
+	}
 	res, err := s.Updater.ApplyInPlace(req.DryRun)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+	if res.NeedsElevation {
+		s.Broadcast("privilegeRequired", map[string]any{
+			"needsElevation": true,
+			"target":         "系统程序目录更新",
+			"reason":         res.ElevationReason,
+			"source":         "updater_apply",
+			"privilege":      syspriv.CurrentStatus(),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              res.OK,
+		"result":          res,
+		"needsElevation":  res.NeedsElevation,
+		"elevationReason": res.ElevationReason,
+		"error":           func() string { if !res.OK { return res.Message }; return "" }(),
+	})
 }
 
 func (s *Server) handleUpdaterCancel(w http.ResponseWriter, r *http.Request) {
@@ -2177,29 +2595,95 @@ func (s *Server) handleMultiSymbolMatrix(w http.ResponseWriter, r *http.Request)
 
 func recommendedRiskForProfile(profile string, cur types.RiskConfig) types.RiskConfig {
 	cfg := cur
-	cfg.KillSwitchActive = false
 	cfg.EnforceCN_TPlus1 = true
-	cfg.AllowShortSelling = true
-	cfg.MaxPriceDeviationPct = 5.0
+	cfg.MaxPriceDeviationPct = 4.5
 	cfg.MaxOrdersPerMinute = 30
 	switch strings.ToLower(strings.TrimSpace(profile)) {
 	case "conservative":
-		cfg.MaxSingleOrderPct = 35.0
-		cfg.MaxSymbolExposurePct = 50.0
-		cfg.MaxDailyLossPct = 2.5
-		cfg.MaxDrawdownPct = 7.0
+		cfg.MaxSingleOrderPct = 25.0
+		cfg.MaxSymbolExposurePct = 45.0
+		cfg.MaxDailyLossPct = 1.8
+		cfg.MaxDrawdownPct = 5.0
 	case "aggressive":
-		cfg.MaxSingleOrderPct = 85.0
-		cfg.MaxSymbolExposurePct = 95.0
-		cfg.MaxDailyLossPct = 8.0
-		cfg.MaxDrawdownPct = 22.0
+		cfg.MaxSingleOrderPct = 75.0
+		cfg.MaxSymbolExposurePct = 88.0
+		cfg.MaxDailyLossPct = 5.0
+		cfg.MaxDrawdownPct = 14.0
 	default:
-		cfg.MaxSingleOrderPct = 55.0
-		cfg.MaxSymbolExposurePct = 75.0
-		cfg.MaxDailyLossPct = 4.5
-		cfg.MaxDrawdownPct = 12.0
+		cfg.MaxSingleOrderPct = 45.0
+		cfg.MaxSymbolExposurePct = 68.0
+		cfg.MaxDailyLossPct = 3.2
+		cfg.MaxDrawdownPct = 9.5
 	}
 	return cfg
+}
+
+func (s *Server) handleSmartPickCN(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	snap := s.Store.Snapshot()
+	brokerID := strings.TrimSpace(r.URL.Query().Get("brokerId"))
+	if brokerID == "" {
+		brokerID = snap.Preferences.DefaultBroker
+	}
+	if brokerID == "" {
+		brokerID = "paper"
+	}
+	riskProfile := strings.TrimSpace(r.URL.Query().Get("riskProfile"))
+	if riskProfile == "" {
+		riskProfile = snap.Preferences.RiskProfile
+	}
+	if riskProfile == "" {
+		riskProfile = "balanced"
+	}
+	wantCount := 3
+	if cStr := strings.TrimSpace(r.URL.Query().Get("count")); cStr != "" {
+		if c, err := strconv.Atoi(cStr); err == nil && c >= 1 && c <= 6 {
+			wantCount = c
+		}
+	}
+	equity := 0.0
+	if capStr := strings.TrimSpace(r.URL.Query().Get("capital")); capStr != "" {
+		if v, err := strconv.ParseFloat(capStr, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+			equity = v
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	var positions []types.Position
+	if ad, gerr := s.Brokers.Get(brokerID); gerr == nil {
+		if equity <= 0 {
+			if a, aerr := ad.GetAccount(ctx); aerr == nil {
+				if a.Equity > 0 {
+					equity = a.Equity
+				} else if a.Cash > 0 {
+					equity = a.Cash
+				}
+			}
+		}
+		if ps, perr := ad.GetPositions(ctx); perr == nil {
+			positions = ps
+		}
+	}
+	if equity <= 0 {
+		equity = 100000
+	}
+
+	picks := SmartPickCNTargets(ctx, s.Router, equity, riskProfile, positions, wantCount)
+	profLabel, _, _, _, _ := autopilot.RiskProfileParams(riskProfile)
+	summary := fmt.Sprintf("按【%s】风格与可用资金 ¥%.0f，从 18 只跨板块高流动性 A 股/ETF 中实时精选 %d 只（自动避开追高、不限单一行业）", profLabel, equity, len(picks))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"brokerId":    brokerID,
+		"riskProfile": riskProfile,
+		"equity":      equity,
+		"candidates":  picks,
+		"summary":     summary,
+	})
 }
 
 func (s *Server) handleSmartPlan(w http.ResponseWriter, r *http.Request) {
@@ -2217,12 +2701,12 @@ func (s *Server) handleSmartPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Symbol) == "" {
-		req.Symbol = "sh600519"
+		req.Symbol = "sh510300"
 	}
 	if req.RiskProfile == "" {
-		req.RiskProfile = "aggressive"
+		req.RiskProfile = "balanced"
 	}
-	if req.Capital <= 0 {
+	if math.IsNaN(req.Capital) || math.IsInf(req.Capital, 0) || req.Capital <= 0 {
 		req.Capital = 100000
 	}
 
@@ -2243,7 +2727,7 @@ func (s *Server) handleSmartPlan(w http.ResponseWriter, r *http.Request) {
 			minLot := q.Price * 105.0
 			if req.Capital < minLot {
 				suggestedAlt = "sh510300"
-				affordNote = fmt.Sprintf("检测到 %s 当前 1 手（100股）约需 ¥%.0f，高于您的单票预算 ¥%.0f；一键自动炒股会自动切换为低门槛蓝筹标的 沪深300ETF (sh510300) 或自动补充模拟资金。", req.Symbol, minLot, req.Capital)
+				affordNote = fmt.Sprintf("检测到 %s 当前 1 手（100股）约需 ¥%.0f，高于您的单票预算 ¥%.0f；一键自动炒股会自动替换为跨板块高流动性优选标的 沪深300ETF (sh510300) 或自动补充模拟资金。", req.Symbol, minLot, req.Capital)
 			}
 		}
 	}
@@ -2264,6 +2748,11 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	// Safety: NEVER silently clear Kill-Switch or start bots while Emergency Stop is active!
+	if s.Guardian.Config().KillSwitchActive {
+		writeErr(w, http.StatusLocked, "当前处于「紧急全部停止」保护状态，请先点击右上角「恢复自动交易」解除熔断后再启动全自动炒股")
+		return
+	}
 	var req struct {
 		Symbols      []string `json:"symbols"`
 		RiskProfile  string   `json:"riskProfile"`
@@ -2276,29 +2765,42 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len(req.Symbols) == 0 {
-		req.Symbols = []string{"sh600519", "sz300750", "sz002594"}
+	if math.IsNaN(req.TotalCapital) || math.IsInf(req.TotalCapital, 0) || req.TotalCapital < 0 ||
+		math.IsNaN(req.CapitalPct) || math.IsInf(req.CapitalPct, 0) || req.CapitalPct < 0 {
+		writeErr(w, http.StatusBadRequest, "投入资金或仓位比例包含非法数值")
+		return
 	}
-	if req.RiskProfile == "" {
-		req.RiskProfile = "aggressive"
+	if strings.TrimSpace(req.RiskProfile) == "" {
+		req.RiskProfile = s.Store.Snapshot().Preferences.RiskProfile
+		if req.RiskProfile == "" {
+			req.RiskProfile = "balanced"
+		}
 	}
+	req.BrokerID = strings.ToLower(strings.TrimSpace(req.BrokerID))
 	if req.BrokerID == "" {
 		req.BrokerID = "paper"
 	}
 
-	// 1. Auto-configure Guardian risk limits matched to user's chosen firepower profile
-	recRisk := recommendedRiskForProfile(req.RiskProfile, s.Guardian.Config())
-	s.Guardian.UpdateConfig(recRisk)
-	_ = s.Store.Update(func(st *store.PersistedState) {
-		st.RiskConfig = recRisk
-	})
+	ctx, cancel := context.WithTimeout(r.Context(), 65*time.Second)
+	defer cancel()
 
-	// 2. Determine dynamic budget from actual account equity when capitalPct is provided or totalCapital is omitted
+	// 1. Determine dynamic budget from actual account equity BEFORE modifying any risk config or creating bots
 	liveEquity := 0.0
+	var livePositions []types.Position
 	if ad, gerr := s.Brokers.Get(req.BrokerID); gerr == nil {
-		if a, aerr := ad.GetAccount(r.Context()); aerr == nil && a.Equity > 0 {
-			liveEquity = a.Equity
+		if a, aerr := ad.GetAccount(ctx); aerr == nil {
+			if a.Equity > 0 {
+				liveEquity = a.Equity
+			} else if a.Cash > 0 {
+				liveEquity = a.Cash
+			}
 		}
+		if ps, perr := ad.GetPositions(ctx); perr == nil {
+			livePositions = ps
+		}
+	} else {
+		writeErr(w, http.StatusBadRequest, gerr.Error())
+		return
 	}
 	if req.TotalCapital <= 0 {
 		pct := req.CapitalPct
@@ -2314,46 +2816,85 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		}
 		if liveEquity > 0 {
 			req.TotalCapital = math.Round(liveEquity * (pct / 100.0))
-		} else {
+		} else if req.BrokerID == "paper" {
 			req.TotalCapital = 850000
+		} else {
+			writeErr(w, http.StatusUnprocessableEntity, "未能读取到实盘账户可用净值，为保护实盘资金已拒绝按默认金额下单；请先刷新实盘资金或手动输入拟投入预算后再试")
+			return
+		}
+	}
+
+	// 2. Auto-configure Guardian risk limits matched to user's chosen firepower profile
+	recRisk := recommendedRiskForProfile(req.RiskProfile, s.Guardian.Config())
+	s.Guardian.UpdateConfig(recRisk)
+	if !strings.EqualFold(req.BrokerID, "paper") {
+		s.Daemon.PausePaperBots()
+	}
+	_ = s.Store.Update(func(st *store.PersistedState) {
+		st.RiskConfig = recRisk
+		st.Preferences.RiskProfile = strings.ToLower(strings.TrimSpace(req.RiskProfile))
+	})
+
+	// 3. When symbols are omitted, dynamically smart-pick cross-sector A-share targets matched to real equity!
+	if len(req.Symbols) == 0 {
+		picks := SmartPickCNTargets(ctx, s.Router, req.TotalCapital, req.RiskProfile, livePositions, 3)
+		for _, pk := range picks {
+			req.Symbols = append(req.Symbols, pk.Symbol)
+		}
+		if len(req.Symbols) == 0 {
+			req.Symbols = []string{"sh510300", "sz159915", "sh518880"}
 		}
 	}
 
 	// If running on paper broker and requested capital exceeds current cash, auto-provision paper balance
 	if req.BrokerID == "paper" {
-		if acct, err := s.Brokers.Paper.GetAccount(r.Context()); err == nil && acct.Cash < req.TotalCapital && len(s.Store.Snapshot().PaperPositions) == 0 {
+		if acct, err := s.Brokers.Paper.GetAccount(ctx); err == nil && acct.Cash < req.TotalCapital && len(s.Store.Snapshot().PaperPositions) == 0 {
 			s.Brokers.Paper.Reset(req.TotalCapital * 1.05)
 		}
 	}
 
-	perCap := req.TotalCapital / float64(len(req.Symbols))
-	scripts := s.Store.Snapshot().CustomScripts
-	reports := make([]strategy.MultiBatchReport, 0, len(req.Symbols))
-	createdBots := make([]types.BotInstance, 0, len(req.Symbols))
-	notes := make([]string, 0)
-
-	ctx, cancel := context.WithTimeout(r.Context(), 65*time.Second)
-	defer cancel()
-
-	seenSyms := make(map[string]bool, len(req.Symbols))
+	// Deduplicate requested symbols BEFORE dividing budget so capital allocation is exact
+	uniqueSyms := make([]string, 0, len(req.Symbols))
+	preSeen := make(map[string]bool, len(req.Symbols))
 	for _, rawSym := range req.Symbols {
-		sym := strings.TrimSpace(rawSym)
-		if sym == "" {
+		sTrim := strings.TrimSpace(rawSym)
+		if sTrim == "" {
 			continue
 		}
+		ck := market.CanonicalSymbol(sTrim, market.ClassifySymbol(sTrim))
+		if preSeen[ck] {
+			continue
+		}
+		preSeen[ck] = true
+		uniqueSyms = append(uniqueSyms, sTrim)
+	}
+	if len(uniqueSyms) == 0 {
+		writeErr(w, http.StatusBadRequest, "请至少选择 1 只有效交易标的")
+		return
+	}
+
+	perCap := req.TotalCapital / float64(len(uniqueSyms))
+	scripts := s.Store.Snapshot().CustomScripts
+	reports := make([]strategy.MultiBatchReport, 0, len(uniqueSyms))
+	createdBots := make([]types.BotInstance, 0, len(uniqueSyms))
+	notes := make([]string, 0)
+
+	seenSyms := make(map[string]bool, len(uniqueSyms))
+	for _, rawSym := range uniqueSyms {
+		sym := rawSym
 		mkt := market.ClassifySymbol(sym)
 		// Auto-guard A-share 100-lot affordability
 		if mkt == types.MarketCNStock {
 			if q, qerr := s.Router.GetQuote(ctx, sym, ""); qerr == nil && q.Price > 0 && perCap < q.Price*105.0 {
 				fallback := "sh510300"
-				if sym == "sh510300" {
-					fallback = "sz000001"
+				if strings.EqualFold(sym, "sh510300") {
+					fallback = "sz159915"
 				}
-				notes = append(notes, fmt.Sprintf("单票资金 ¥%.0f 不足买入 %s 1手(约¥%.0f)，已自动替换为低门槛蓝筹标的 %s", perCap, sym, q.Price*105.0, fallback))
+				notes = append(notes, fmt.Sprintf("单票资金 ¥%.0f 不足买入 %s 1手(约¥%.0f)，已自动替换为跨板块高流动性优选标的 %s", perCap, sym, q.Price*105.0, fallback))
 				sym = fallback
 			}
 		}
-		symKey := strings.ToLower(sym)
+		symKey := market.CanonicalSymbol(sym, mkt)
 		if seenSyms[symKey] {
 			continue
 		}
@@ -2375,7 +2916,8 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 
 		// Replace any existing bot on the same (brokerId, symbol) so repeated launches never spawn competing duplicates
 		for _, existing := range s.Daemon.ListBots() {
-			if strings.EqualFold(existing.BrokerID, req.BrokerID) && strings.EqualFold(existing.Symbol, sym) {
+			if strings.EqualFold(existing.BrokerID, req.BrokerID) &&
+				market.CanonicalSymbol(existing.Symbol, existing.Market) == symKey {
 				_ = s.Daemon.DeleteBot(existing.ID)
 			}
 		}
@@ -2398,16 +2940,18 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	acct, _ := s.Brokers.Paper.GetAccount(r.Context())
-	positions, _ := s.Brokers.Paper.GetPositions(r.Context())
-	if req.BrokerID != "" && req.BrokerID != "paper" {
-		if targetAd, gerr := s.Brokers.Get(req.BrokerID); gerr == nil {
-			if ta, terr := targetAd.GetAccount(r.Context()); terr == nil {
-				acct = ta
-			}
-			if tp, perr := targetAd.GetPositions(r.Context()); perr == nil {
-				positions = tp
-			}
+	var acct types.AccountSnapshot
+	var positions []types.Position
+	hasAcct := false
+	hasPos := false
+	if targetAd, gerr := s.Brokers.Get(req.BrokerID); gerr == nil {
+		if ta, terr := targetAd.GetAccount(ctx); terr == nil {
+			acct = ta
+			hasAcct = true
+		}
+		if tp, perr := targetAd.GetPositions(ctx); perr == nil {
+			positions = tp
+			hasPos = true
 		}
 	}
 	summary := fmt.Sprintf("已启动 %d 个全自动量化策略（投入资金 ¥%.0f，日亏保护 -%.1f%% / 最大回撤保护 -%.1f%%），可在首页实时看运行和随时手动结束",
@@ -2419,7 +2963,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	allBots := s.Daemon.ListBots()
 	s.Broadcast("bots", allBots)
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":             true,
 		"summaryMessage": summary,
 		"notes":          notes,
@@ -2427,8 +2971,121 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		"createdBots":    createdBots,
 		"bots":           allBots,
 		"risk":           recRisk,
-		"account":        acct,
-		"positions":      positions,
 		"orders":         s.Store.Snapshot().Orders,
+	}
+	if hasAcct {
+		resp["account"] = acct
+	}
+	if hasPos {
+		resp["positions"] = positions
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAutopilotPlan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	snap := s.Store.Snapshot()
+	brokerID := strings.TrimSpace(r.URL.Query().Get("brokerId"))
+	if brokerID == "" {
+		brokerID = snap.Preferences.DefaultBroker
+	}
+	if brokerID == "" {
+		brokerID = "paper"
+	}
+	riskProfile := strings.TrimSpace(r.URL.Query().Get("riskProfile"))
+	if riskProfile == "" {
+		riskProfile = snap.Preferences.RiskProfile
+	}
+	if riskProfile == "" {
+		riskProfile = "balanced"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	plan := s.Daemon.BuildTradingPlan(ctx, brokerID, riskProfile)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"plan": plan,
+	})
+}
+
+func (s *Server) handleSetRiskProfile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		RiskProfile string `json:"riskProfile"`
+		BrokerID    string `json:"brokerId"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	prof := strings.ToLower(strings.TrimSpace(req.RiskProfile))
+	switch prof {
+	case "conservative", "balanced", "aggressive":
+	default:
+		writeErr(w, http.StatusBadRequest, "riskProfile 仅支持 conservative / balanced / aggressive")
+		return
+	}
+
+	snap := s.Store.Snapshot()
+	bid := strings.TrimSpace(req.BrokerID)
+	if bid == "" {
+		bid = snap.Preferences.DefaultBroker
+	}
+	if bid == "" {
+		bid = "paper"
+	}
+
+	recRisk := recommendedRiskForProfile(prof, s.Guardian.Config())
+	// Preserve existing kill-switch state if user manually paused all trading!
+	recRisk.KillSwitchActive = s.Guardian.Config().KillSwitchActive
+	s.Guardian.UpdateConfig(recRisk)
+
+	var updatedPrefs store.UserPreferences
+	_ = s.Store.Update(func(st *store.PersistedState) {
+		st.Preferences.RiskProfile = prof
+		st.RiskConfig = recRisk
+		updatedPrefs = st.Preferences
+	})
+
+	liveEquity := 0.0
+	if ad, gerr := s.Brokers.Get(bid); gerr == nil {
+		ectx, ecancel := context.WithTimeout(r.Context(), 3*time.Second)
+		if a, aerr := ad.GetAccount(ectx); aerr == nil {
+			if a.Equity > 0 {
+				liveEquity = a.Equity
+			} else if a.Cash > 0 {
+				liveEquity = a.Cash
+			}
+		}
+		ecancel()
+	}
+
+	allBots := s.Daemon.ApplyRiskProfile(bid, prof, liveEquity)
+	pctx, pcancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer pcancel()
+	plan := s.Daemon.BuildTradingPlan(pctx, bid, prof)
+
+	profLabel, _, deployPct, hardStopPct, beTrigger := autopilot.RiskProfileParams(prof)
+	msg := fmt.Sprintf("已切换至【%s】：目标仓位 %.0f%%、单票硬止损 -%.1f%%、浮盈 +%.1f%% 自动上移保本锁，风控与托管策略已实时生效！",
+		profLabel, deployPct*100, hardStopPct*100, beTrigger*100)
+	s.Store.AppendAudit("INFO", "RISK", msg, fmt.Sprintf("broker=%s profile=%s", bid, prof))
+	s.Broadcast("preferences", updatedPrefs)
+	s.Broadcast("risk", recRisk)
+	s.Broadcast("bots", allBots)
+	s.Broadcast("tradingPlan", plan)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"message":     msg,
+		"preferences": updatedPrefs,
+		"risk":        recRisk,
+		"bots":        allBots,
+		"plan":        plan,
 	})
 }

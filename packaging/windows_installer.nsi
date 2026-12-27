@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.5.0"
+  !define APP_VERSION "1.5.1"
 !endif
 
 Name "QuantPulse 脉动量化 ${APP_VERSION}"
@@ -46,12 +46,14 @@ Section "QuantPulse" SecMain
     Rename "$INSTDIR\QuantPulse.exe" "$INSTDIR\QuantPulse.exe.bak"
   ClearErrors
   File "/oname=QuantPulse.exe" "${BIN_FILE}"
+  IfErrors extract_fail
   IfFileExists "$INSTDIR\QuantPulse.exe" extract_ok extract_fail
 
 extract_fail:
   ; Roll back previous executable so user NEVER sees "应用程序不存在"!
   IfFileExists "$INSTDIR\QuantPulse.exe.bak" 0 +2
     Rename "$INSTDIR\QuantPulse.exe.bak" "$INSTDIR\QuantPulse.exe"
+  SetErrorLevel 1
   Goto post_extract
 
 extract_ok:
@@ -76,11 +78,8 @@ post_extract:
 SectionEnd
 
 Function .onInstSuccess
-  ; Seamless silent /S in-place upgrade automatically relaunches QuantPulse with 100% preserved state
-  IfSilent 0 done
-  IfFileExists "$INSTDIR\QuantPulse.exe" 0 done
-    Exec '"$INSTDIR\QuantPulse.exe"'
-  done:
+  ; Note: During /S silent OTA, the PowerShell updater script owns the SINGLE verified relaunch with exact
+  ; runtime flags & health probe — never double-launch here! Interactive Setup uses MUI_FINISHPAGE_RUN.
 FunctionEnd
 
 Section "Uninstall"

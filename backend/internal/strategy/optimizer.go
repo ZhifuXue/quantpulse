@@ -561,7 +561,7 @@ func riskLevelsForProfile(profile string) (levels []int, ddWeight, ddCap float64
 	case "conservative":
 		return []int{24, 40}, 3.8, 5.5
 	case "balanced":
-		return []int{45, 68}, 2.6, 9.5
+		return []int{48, 68}, 2.6, 9.5
 	default: // "aggressive" (default highest-yield cross-cycle mode)
 		return []int{62, 88}, 2.15, 14.5
 	}

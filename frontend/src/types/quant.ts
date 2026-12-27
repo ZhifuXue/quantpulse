@@ -185,15 +185,45 @@ export interface CNBrokerPreset {
   note: string;
 }
 
+export interface PrivilegeStatus {
+  os: string;
+  isAdmin: boolean;
+  canElevate: boolean;
+  message?: string;
+}
+
+export interface ElevationResult {
+  ok: boolean;
+  isAdmin: boolean;
+  elevating: boolean;
+  userCancelled?: boolean;
+  requiresManual?: boolean;
+  message: string;
+}
+
+export interface PrivilegePromptPayload {
+  needsElevation: boolean;
+  target?: string;
+  reason: string;
+  source?: string;
+  privilege?: PrivilegeStatus;
+}
+
 export interface LoginWatchStatus {
   active: boolean;
   brokerId: string;
   brokerBrand: string;
   brokerLabel: string;
-  phase: 'idle' | 'launched' | 'awaiting_install' | 'connected' | 'timeout' | 'stopped';
+  phase: 'idle' | 'launched' | 'awaiting_install' | 'elevation_required' | 'connected' | 'timeout' | 'stopped';
   launchedExe?: string;
   officialDownloadUrl?: string;
   thsDownloadUrl: string;
+  needsElevation?: boolean;
+  elevatedTarget?: string;
+  elevationReason?: string;
+  autopilotStarted?: boolean;
+  autopilotMessage?: string;
+  autopilotBots?: BotInstance[];
   message: string;
   startedAt?: number;
   expiresAt?: number;
@@ -204,6 +234,10 @@ export interface LoginWatchStatus {
 
 export interface LocalEnvScanResult {
   os: string;
+  isAdmin?: boolean;
+  needsElevation?: boolean;
+  elevatedTarget?: string;
+  elevationReason?: string;
   qmtDirs: string[];
   qmtPython?: string;
   xiadanPaths: string[];
@@ -239,6 +273,7 @@ export interface OneClickConnectPayload {
   holdings?: { symbol: string; quantity: number; avgCost: number }[];
   webhookUrl?: string;
   allowLiveSyncFallback?: boolean;
+  autoStartAutopilot?: boolean;
 }
 
 export interface OneClickConnectResponse {
@@ -247,6 +282,13 @@ export interface OneClickConnectResponse {
   modeUsed: string;
   brokerLabel?: string;
   proxyDetected?: string;
+  isAdmin?: boolean;
+  needsElevation?: boolean;
+  elevatedTarget?: string;
+  elevationReason?: string;
+  autopilotStarted?: boolean;
+  autopilotMessage?: string;
+  autopilotBots?: BotInstance[];
   message: string;
   nextSteps?: string[];
   deployedFiles?: string[];
@@ -644,6 +686,76 @@ export interface SmartOrder {
   updatedAt: number;
 }
 
+export interface MarketSessionInfo {
+  market: MarketClass;
+  marketLabel: string;
+  isOpen: boolean;
+  phase: 'OPEN' | 'PRE_MARKET' | 'LUNCH_BREAK' | 'CLOSED_AFTER_HOURS' | 'CLOSED_WEEKEND' | string;
+  statusLabel: string;
+  nextOpenAt?: number;
+  nextOpenLabel?: string;
+  secondsUntilOpen: number;
+  checkedAt: number;
+}
+
+export interface TradingPlanItem {
+  symbol: string;
+  displayName: string;
+  market: MarketClass;
+  botId?: string;
+  botStatus: string;
+  heldQty: number;
+  avgCost: number;
+  currentPrice: number;
+  plannedAction: 'BUY' | 'SELL' | 'HOLD_PROFIT' | 'PROTECT_CASH' | string;
+  actionLabel: string;
+  plannedBudget: number;
+  plannedQty: number;
+  maxBuyPrice?: number;
+  stopLossPrice?: number;
+  breakevenPrice?: number;
+  takeProfitPrice?: number;
+  confidence: number;
+  plainReason: string;
+}
+
+export interface TradingPlanSnapshot {
+  brokerId: string;
+  riskProfile: 'conservative' | 'balanced' | 'aggressive' | string;
+  riskProfileLabel: string;
+  marketSession: MarketSessionInfo;
+  autoOpenArmed: boolean;
+  runningBotsCount: number;
+  summary: string;
+  capitalGuards: string[];
+  items: TradingPlanItem[];
+  generatedAt: number;
+}
+
+export interface SmartPickCandidate {
+  symbol: string;
+  name: string;
+  sector: string;
+  market: MarketClass;
+  price: number;
+  lotCost: number;
+  changePct: number;
+  score: number;
+  signalHint: string;
+  reason: string;
+  affordable: boolean;
+  held: boolean;
+}
+
+export interface SmartPickResponse {
+  ok: boolean;
+  brokerId: string;
+  riskProfile: string;
+  equity: number;
+  candidates: SmartPickCandidate[];
+  summary: string;
+}
+
 export interface BootstrapData {
   preferences: UserPreferences;
   watchlist: WatchlistItem[];
@@ -657,6 +769,7 @@ export interface BootstrapData {
   bridges?: BridgeFile[];
   envScan?: LocalEnvScanResult;
   loginWatch?: LoginWatchStatus;
+  privilege?: PrivilegeStatus;
   strategies: StrategyMeta[];
   marketPresets: MarketFrequencyProfile[];
   scripts: CustomScript[];
@@ -668,4 +781,5 @@ export interface BootstrapData {
   aiProviders: AIProviderPreset[];
   auditEvents: AuditEvent[];
   updater: UpdaterStatus;
+  marketSession?: MarketSessionInfo;
 }

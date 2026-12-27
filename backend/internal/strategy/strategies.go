@@ -210,6 +210,24 @@ func barCLV(b types.Bar) float64 {
 	return (b.Close - b.Low) / rng
 }
 
+// barCLVWithPrev accurately resolves sealed A-share limit-up (一字涨停板) / limit-down (一字跌停板)
+// where High == Low: closing strictly above prevClose returns 1.0, strictly below returns 0.0.
+func barCLVWithPrev(b, prev types.Bar) float64 {
+	rng := b.High - b.Low
+	if rng < 1e-10 {
+		if prev.Close > 0 {
+			if b.Close > prev.Close*1.005 {
+				return 1.0
+			}
+			if b.Close < prev.Close*0.995 {
+				return 0.0
+			}
+		}
+		return 0.5
+	}
+	return (b.Close - b.Low) / rng
+}
+
 func prevLow(bars []types.Bar, idx, window int) float64 {
 	start := idx - window
 	if start < 0 {

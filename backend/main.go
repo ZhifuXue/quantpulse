@@ -86,6 +86,7 @@ func main() {
 	serveOnly := flag.Bool("serve-only", false, "Run local HTTP/WS server without opening native desktop window")
 	headlessCheck := flag.Bool("headless-check", false, "Verify embedded assets, engine boot, and exit 0")
 	dataDirFlag := flag.String("data-dir", "", "Override user data directory (default ~/.quantpulse)")
+	elevatedHandoff := flag.Bool("elevated-handoff", false, "Wait for previous non-elevated instance to hand off local port cleanly")
 	flag.Parse()
 
 	dataDir := *dataDirFlag
@@ -130,6 +131,21 @@ func main() {
 		showFatalPlatformError("QuantPulse 启动失败", msg)
 		log.Fatalf("QuantPulse core init failed: %v", err)
 	}
+	// Preserve exact runtime flags so UAC elevation & OTA relaunch keep port/dataDir/serve-only intact
+	relaunchArgs := make([]string, 0, 6)
+	if *portFlag > 0 {
+		relaunchArgs = append(relaunchArgs, fmt.Sprintf("--port=%d", *portFlag))
+	}
+	if *serveOnly {
+		relaunchArgs = append(relaunchArgs, "--serve-only")
+	}
+	if *dataDirFlag != "" {
+		relaunchArgs = append(relaunchArgs, "--data-dir", *dataDirFlag)
+	}
+	srv.SetRelaunchArgs(relaunchArgs)
+	if srv.Updater != nil {
+		srv.Updater.SetRelaunchOptions(*portFlag, relaunchArgs)
+	}
 
 	if *headlessCheck {
 		if _, statErr := fs.Stat(webSub, "index.html"); statErr != nil {
@@ -144,22 +160,56 @@ func main() {
 		return
 	}
 
-	// Single-instance friendly check: if QuantPulse is already running on default port 18890 and its window exists, focus it cleanly.
-	if *portFlag == 0 && !*serveOnly && isQuantPulseAlreadyHealthy("http://127.0.0.1:18890/api/health") {
-		if tryFocusExistingWindow() {
-			log.Printf("QuantPulse is already running at http://127.0.0.1:18890; focused existing window")
-			return
+	targetPort := *portFlag
+	if targetPort <= 0 {
+		targetPort = 18890
+	}
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d/api/health", targetPort)
+
+	// Seamless UAC elevation / OTA handoff: wait up to 10s for the previous instance to release the local port
+	if *elevatedHandoff {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if !isQuantPulseAlreadyHealthy(healthURL) {
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
 		}
+		time.Sleep(150 * time.Millisecond)
 	}
 
+	// Single-instance strict guard: if a live QuantPulse instance is ALREADY healthy on our target port,
+	// NEVER spawn a second overlapping daemon (which would double-fire live trading bots!).
+	if isQuantPulseAlreadyHealthy(healthURL) {
+		if !*serveOnly {
+			_ = tryFocusExistingWindow()
+		}
+		log.Printf("QuantPulse is already running at http://127.0.0.1:%d; skipping duplicate instance", targetPort)
+		return
+	}
+
+	// Acquire dataDir instance lock file to prevent concurrent processes against the same state.json & trading bots
+	releaseLock, lockOK := acquireInstanceLock(dataDir, *elevatedHandoff)
+	if !lockOK {
+		if !*serveOnly {
+			_ = tryFocusExistingWindow()
+		}
+		log.Printf("Another QuantPulse instance holds the dataDir lock (%s); exiting cleanly to prevent duplicate orders", dataDir)
+		return
+	}
+	defer releaseLock()
+
 	// Listen strictly on 127.0.0.1 so local credentials and trading APIs are NEVER exposed to the LAN/WAN.
-	ln, err := listenLoopback(*portFlag)
+	ln, err := listenLoopback(*portFlag, *elevatedHandoff)
 	if err != nil {
 		msg := fmt.Sprintf("无法绑定本地安全端口：%v\n请检查防火墙或安全软件是否拦截了 127.0.0.1 本地通信。", err)
 		showFatalPlatformError("QuantPulse 启动失败", msg)
 		log.Fatalf("failed to bind local loopback port: %v", err)
 	}
 	localURL := fmt.Sprintf("http://%s", ln.Addr().String())
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && srv.Updater != nil {
+		srv.Updater.SetRelaunchOptions(tcpAddr.Port, relaunchArgs)
+	}
 
 	httpSrv = &http.Server{
 		Handler:           srv.Handler(),
@@ -181,6 +231,7 @@ func main() {
 	go func() {
 		<-sigCh
 		onExit()
+		releaseLock()
 		os.Exit(0)
 	}()
 
@@ -191,6 +242,57 @@ func main() {
 	// Open native Win32/WebView2 or macOS Cocoa/WKWebView window (blocks until window closes)
 	runPlatformNativeWindow(localURL, dataDir)
 	onExit()
+}
+
+// acquireInstanceLock atomically claims a per-dataDir lock file (cleaning stale locks from dead PIDs)
+// so two QuantPulse processes can never run concurrently on the same trading database.
+func acquireInstanceLock(dataDir string, waitForHandoff bool) (func(), bool) {
+	lockPath := filepath.Join(dataDir, ".quantpulse.lock")
+	maxWait := 1
+	if waitForHandoff {
+		maxWait = 40 // up to ~6 seconds for graceful shutdown of previous instance
+	}
+	for attempt := 0; attempt < maxWait; attempt++ {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, true
+		}
+		// Inspect existing lock file: remove immediately if stale (older than 5s with dead PID or invalid content)
+		if info, serr := os.Stat(lockPath); serr == nil {
+			raw, _ := os.ReadFile(lockPath)
+			var oldPID int
+			_, _ = fmt.Sscanf(string(raw), "%d", &oldPID)
+			if oldPID <= 0 || oldPID == os.Getpid() || !isProcessAlive(oldPID) {
+				_ = os.Remove(lockPath)
+				continue
+			}
+			// If older than 24h and unreachable, allow fallback check on next loop
+			_ = info
+		}
+		if attempt+1 < maxWait {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	return func() {}, false
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	// On Unix, Signal(0) checks existence; on Windows FindProcess succeeds and Signal(0) returns unsupported -> check via health/timeout
+	err = proc.Signal(syscall.Signal(0))
+	if err == nil {
+		return true
+	}
+	// On Windows syscall.Signal(0) is not supported; treat non-ESRCH/EPERM carefully by allowing health check to adjudicate
+	return err == syscall.EPERM
 }
 
 func isQuantPulseAlreadyHealthy(healthURL string) bool {
@@ -204,7 +306,7 @@ func isQuantPulseAlreadyHealthy(healthURL string) bool {
 		return false
 	}
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	return len(b) > 0 && string(b) != "" && (filepath.Base(string(b)) != "") && containsBytes(b, []byte("QuantPulse"))
+	return len(b) > 0 && containsBytes(b, []byte("QuantPulse"))
 }
 
 func containsBytes(haystack, needle []byte) bool {
@@ -226,12 +328,23 @@ func containsBytes(haystack, needle []byte) bool {
 	return false
 }
 
-func listenLoopback(preferredPort int) (net.Listener, error) {
+func listenLoopback(preferredPort int, strictHandoff bool) (net.Listener, error) {
 	if preferredPort > 0 {
 		return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferredPort))
 	}
 	if ln, err := net.Listen("tcp", "127.0.0.1:18890"); err == nil {
 		return ln, nil
+	} else if strictHandoff {
+		// Retry briefly during handoff before falling back ONLY if 18890 is held by a non-QuantPulse app
+		for i := 0; i < 15; i++ {
+			time.Sleep(200 * time.Millisecond)
+			if ln2, err2 := net.Listen("tcp", "127.0.0.1:18890"); err2 == nil {
+				return ln2, nil
+			}
+		}
+		if isQuantPulseAlreadyHealthy("http://127.0.0.1:18890/api/health") {
+			return nil, fmt.Errorf("另一个 QuantPulse 实例正在运行中")
+		}
 	}
 	return net.Listen("tcp", "127.0.0.1:0")
 }

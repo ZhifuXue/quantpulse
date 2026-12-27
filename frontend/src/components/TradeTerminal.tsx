@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { api } from '../lib/api';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { api, extractElevationError } from '../lib/api';
 import {
   formatBrokerShortName,
   formatDataSource,
@@ -30,6 +30,7 @@ interface Props {
   account: AccountSnapshot;
   positions: Position[];
   orders: Order[];
+  killSwitchActive?: boolean;
   theme: 'light' | 'dark';
   colorScheme: 'cn_red_up' | 'intl_green_up';
   uiMode?: 'beginner' | 'pro';
@@ -37,6 +38,7 @@ interface Props {
   onSelectInterval: (iv: string) => void;
   onWatchlistChanged: (wl: WatchlistItem[]) => void;
   onOrderSuccess: (acct?: AccountSnapshot, positions?: Position[]) => void;
+  onPrivilegeRequired?: (reason: string, target?: string, autoTrigger?: boolean) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -56,6 +58,7 @@ export const TradeTerminal: React.FC<Props> = ({
   account,
   positions,
   orders,
+  killSwitchActive = false,
   theme,
   colorScheme,
   uiMode = 'beginner',
@@ -63,6 +66,7 @@ export const TradeTerminal: React.FC<Props> = ({
   onSelectInterval,
   onWatchlistChanged,
   onOrderSuccess,
+  onPrivilegeRequired,
   onNotify,
 }) => {
   const [bars, setBars] = useState<Bar[]>([]);
@@ -91,21 +95,38 @@ export const TradeTerminal: React.FC<Props> = ({
   const [limitPx, setLimitPx] = useState<string>('');
   const [stopLoss, setStopLoss] = useState<string>('');
   const [takeProfit, setTakeProfit] = useState<string>('');
+  const [confirmLiveOrder, setConfirmLiveOrder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const prevSymbolRef = useRef<string>(activeSymbol);
 
   useEffect(() => {
     if (account.brokerId) setBrokerId(account.brokerId);
   }, [account.brokerId]);
 
+  // Reset symbol-scoped ticket inputs only when the symbol itself changes (NOT when switching chart interval!)
+  useEffect(() => {
+    setStopLoss('');
+    setTakeProfit('');
+    setLiveQuote(null);
+    setConfirmLiveOrder(false);
+  }, [activeSymbol]);
+
+  const accountOrders = useMemo(
+    () => (orders || []).filter((o) => (o.brokerId || 'paper').toLowerCase() === (brokerId || 'paper').toLowerCase()),
+    [orders, brokerId]
+  );
+
   useEffect(() => {
     let alive = true;
+    const symbolChanged = prevSymbolRef.current !== activeSymbol;
+    prevSymbolRef.current = activeSymbol;
     api
       .getKlines(activeSymbol, activeInterval, 220)
       .then((res) => {
         if (!alive) return;
         setBars(res.bars || []);
         setLiveQuote(res.quote || null);
-        if (res.quote && res.quote.price > 0) {
+        if (symbolChanged && res.quote && res.quote.price > 0) {
           setLimitPx(res.quote.price.toFixed(res.quote.price < 10 ? 3 : 2));
           if (res.quote.market === 'CN_STOCK') setQty('100');
           else if (res.quote.market === 'CRYPTO') setQty('0.1');
@@ -164,7 +185,34 @@ export const TradeTerminal: React.FC<Props> = ({
     return () => window.clearTimeout(t);
   }, [searchText]);
 
+  const isRealBrokerSelected = (brokerId || 'paper').toLowerCase() !== 'paper';
+
   const submitOrder = async (dryRun: boolean) => {
+    if (killSwitchActive) {
+      onNotify('当前处于「紧急全部停止」保护状态，请先解除暂停后再下单');
+      return;
+    }
+    const qtyNum = Number(qty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      onNotify('请填写大于 0 的有效委托数量');
+      return;
+    }
+    const limitNum = ordType === 'LIMIT' ? Number(limitPx) : currentQuote?.price || 0;
+    if (ordType === 'LIMIT' && (!Number.isFinite(limitNum) || limitNum <= 0)) {
+      onNotify('限价单请填写大于 0 的有效委托价格');
+      return;
+    }
+    const slNum = stopLoss.trim() ? Number(stopLoss) : 0;
+    const tpNum = takeProfit.trim() ? Number(takeProfit) : 0;
+    if ((stopLoss.trim() && (!Number.isFinite(slNum) || slNum <= 0)) || (takeProfit.trim() && (!Number.isFinite(tpNum) || tpNum <= 0))) {
+      onNotify('止损价 / 止盈价必须为大于 0 的有效数字');
+      return;
+    }
+    if (!dryRun && isRealBrokerSelected && !confirmLiveOrder) {
+      setConfirmLiveOrder(true);
+      return;
+    }
+    setConfirmLiveOrder(false);
     setSubmitting(true);
     try {
       const res = await api.placeOrder({
@@ -172,10 +220,10 @@ export const TradeTerminal: React.FC<Props> = ({
         symbol: activeSymbol,
         side,
         type: ordType,
-        quantity: Number(qty),
-        price: ordType === 'LIMIT' ? Number(limitPx) : currentQuote?.price || 0,
-        stopLoss: stopLoss ? Number(stopLoss) : 0,
-        takeProfit: takeProfit ? Number(takeProfit) : 0,
+        quantity: qtyNum,
+        price: limitNum,
+        stopLoss: slNum,
+        takeProfit: tpNum,
         reason: dryRun ? '下单前安全检查' : '手动下单',
         dryRun,
       });
@@ -189,6 +237,10 @@ export const TradeTerminal: React.FC<Props> = ({
         onOrderSuccess(res.account, res.positions);
       }
     } catch (e: unknown) {
+      const elev = extractElevationError(e);
+      if (elev) {
+        onPrivilegeRequired?.(elev.reason, elev.target, true);
+      }
       onNotify(`下单提醒：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSubmitting(false);
@@ -209,7 +261,7 @@ export const TradeTerminal: React.FC<Props> = ({
   };
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '230px minmax(0, 1fr) 278px', gap: 14, alignItems: 'start' }}>
+    <div className="qp-terminal-grid">
       {/* Left: Search + Watchlist */}
       <div className="qp-card" style={{ padding: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -434,7 +486,7 @@ export const TradeTerminal: React.FC<Props> = ({
                 className={`qp-seg-btn ${bottomTab === 'orders' ? 'active' : ''}`}
                 onClick={() => setBottomTab('orders')}
               >
-                📋 最近买卖 ({orders.length})
+                📋 最近买卖 ({accountOrders.length})
               </button>
             </div>
 
@@ -572,7 +624,7 @@ export const TradeTerminal: React.FC<Props> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.slice(0, 8).map((o) => {
+                  {accountOrders.slice(0, 8).map((o) => {
                     const st = formatOrderStatus(o.status);
                     const sideCN = formatOrderSide(o.side);
                     const stockName = formatSymbolName(o.symbol, watchlist);
@@ -595,10 +647,10 @@ export const TradeTerminal: React.FC<Props> = ({
                       </tr>
                     );
                   })}
-                  {orders.length === 0 && (
+                  {accountOrders.length === 0 && (
                     <tr>
                       <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
-                        还没有买卖记录，可以在右侧直接买入或卖出
+                        当前账户还没有买卖记录，可以在右侧直接买入或卖出
                       </td>
                     </tr>
                   )}
@@ -718,15 +770,58 @@ export const TradeTerminal: React.FC<Props> = ({
               </div>
             </details>
 
-            <button
-              type="button"
-              className={`qp-btn ${side === 'BUY' ? 'qp-btn-buy' : 'qp-btn-sell'}`}
-              style={{ width: '100%', height: 40, fontSize: 14, fontWeight: 700, marginTop: 2 }}
-              disabled={submitting}
-              onClick={() => submitOrder(false)}
-            >
-              {submitting ? '正在提交...' : side === 'BUY' ? `确认买入 ${activeName}` : `确认卖出 ${activeName}`}
-            </button>
+            {confirmLiveOrder ? (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--danger-soft)',
+                  border: '1px solid var(--danger-border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 650, color: 'var(--danger)', lineHeight: 1.5 }}>
+                  ⚠️ 确认向实盘账户【{formatBrokerShortName(brokerId, brokers)}】提交：
+                  {side === 'BUY' ? '买入' : '卖出'} {activeName} × {qty}？
+                </div>
+                <div className="qp-grid-2">
+                  <button
+                    type="button"
+                    className="qp-btn qp-btn-sm"
+                    onClick={() => setConfirmLiveOrder(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="qp-btn qp-btn-sm qp-btn-danger armed"
+                    style={{ fontWeight: 700 }}
+                    disabled={submitting || killSwitchActive}
+                    onClick={() => submitOrder(false)}
+                  >
+                    {submitting ? '提交中...' : '确认实盘下单'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className={`qp-btn ${side === 'BUY' ? 'qp-btn-buy' : 'qp-btn-sell'}`}
+                style={{ width: '100%', height: 40, fontSize: 14, fontWeight: 700, marginTop: 2 }}
+                disabled={submitting || killSwitchActive}
+                onClick={() => submitOrder(false)}
+              >
+                {killSwitchActive
+                  ? '已触发紧急暂停（无法下单）'
+                  : submitting
+                    ? '正在提交...'
+                    : side === 'BUY'
+                      ? `确认买入 ${activeName}`
+                      : `确认卖出 ${activeName}`}
+              </button>
+            )}
           </div>
         </div>
 

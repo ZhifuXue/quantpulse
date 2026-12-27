@@ -3,7 +3,9 @@ package broker
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -205,3 +207,201 @@ func TestParseWin32HoldingsTSV_GuotouColumnsAndETFPriceFormat(t *testing.T) {
 		t.Fatalf("UTF-16LE roundtrip = %q, want %q", decoded, orig)
 	}
 }
+
+func TestAll22CNBrokersAndRegionalDetection(t *testing.T) {
+	// Every broker in CNBrokerCatalog must have a valid official PC download URL
+	cat := CNBrokerCatalog()
+	if len(cat) < 22 {
+		t.Fatalf("expected >= 22 CN broker presets, got %d", len(cat))
+	}
+	for _, b := range cat {
+		if b.OfficialDownloadURL == "" || (!strings.HasPrefix(b.OfficialDownloadURL, "https://") && !strings.HasPrefix(b.OfficialDownloadURL, "http://")) {
+			t.Fatalf("broker %s (%s) missing valid OfficialDownloadURL: %q", b.ID, b.Name, b.OfficialDownloadURL)
+		}
+	}
+
+	// Verify window/path detection + brand mapping across ALL 22 major + regional CN brokers
+	majorCases := []struct {
+		title  string
+		path   string
+		wantID string
+	}{
+		{"国投交易", `C:\Program Files (x86)\国投交易\Trade.exe`, "guotou"},
+		{"安睿版V9", `D:\new_axzq\TdxW.exe`, "guotou"},
+		{"国泰海通富易交易软件", `C:\gtja\Fuyi.exe`, "gtja"},
+		{"国泰君安锐智版", `D:\rz_gtja\TdxW.exe`, "gtja"},
+		{"通财PC独立交易", `C:\gtht\Tongcai.exe`, "gtja"},
+		{"海通证券e海通财PC端", `D:\htsec\ehtc.exe`, "haitong"},
+		{"中信证券至信新版", `D:\zhixin\TdxW.exe`, "citic"},
+		{"至胜金融终端", `D:\citics\zhisheng.exe`, "citic"},
+		{"招商证券智远一户通", `C:\cmschina\zd_zszq\TdxW.exe`, "cms"},
+		{"中国银河证券海王星", `D:\chinastock\hwx\TdxW.exe`, "galaxy"},
+		{"银河双子星金融终端", `D:\yh_szx\TdxW.exe`, "galaxy"},
+		{"广发证券操盘手", `D:\gfzq\gf_cps.exe`, "gf"},
+		{"广发易淘金PC版", `D:\gf\yitaojin.exe`, "gf"},
+		{"广发至诚版", `D:\gfzq_zc\TdxW.exe`, "gf"},
+		{"东方财富终端", `D:\eastmoney\swc8\mainfree.exe`, "dongcai"},
+		{"东方财富独立交易端", `D:\eastmoney\emtrade.exe`, "dongcai"},
+		{"华泰证券专业版Ⅲ", `D:\htsc\zd_htsc\TdxW.exe`, "huatai"},
+		{"平安证券智投版", `D:\pingan\zhitou\TdxW.exe`, "pingan"},
+		{"平安慧赢交易", `D:\pazq\huiying.exe`, "pingan"},
+		{"国信金太阳智能版", `D:\guosen\jty\TdxW.exe`, "guosen"},
+		{"国金证券独立下单", `D:\gjzq\xiadan.exe`, "gjzq"},
+		{"中信建投蜻蜓点金", `D:\csc108\qtdj\TdxW.exe`, "csc"},
+		{"方正证券小方PC端", `D:\foundersc\xiaofang.exe`, "founder"},
+		{"金长江财智版", `D:\cjsc\jcj\TdxW.exe`, "cjsc"},
+		{"申万宏源大赢家", `D:\swhy\dyj.exe`, "swhy"},
+		{"光大证券金阳光", `D:\ebscn\jyg\TdxW.exe`, "ebscn"},
+		{"兴业证券知己理财", `D:\xyzq\zhiji\TdxW.exe`, "xyzq"},
+		{"中泰证券齐富通", `D:\zts\qft\TdxW.exe`, "zts"},
+		{"东吴证券秀财", `D:\dwzq\xiucai\TdxW.exe`, "dwzq"},
+		{"中金财富E财富", `D:\ciccwm\ecaifu.exe`, "cicc"},
+	}
+	for _, tc := range majorCases {
+		if !IsLikelyCNBrokerWindow(tc.title, tc.path) {
+			t.Fatalf("IsLikelyCNBrokerWindow(%q, %q) = false, want true", tc.title, tc.path)
+		}
+		preset, ok := DetectCNBrokerFromHint(tc.title + " " + tc.path)
+		if !ok || preset.ID != tc.wantID {
+			t.Fatalf("DetectCNBrokerFromHint(%q, %q) = (%v, %q), want %q", tc.title, tc.path, ok, preset.ID, tc.wantID)
+		}
+		if !BrokerHintMatchesWindow(tc.wantID, tc.title, tc.path) {
+			t.Fatalf("BrokerHintMatchesWindow(%q, %q, %q) = false, want true", tc.wantID, tc.title, tc.path)
+		}
+	}
+
+	// Universal multi-broker terminals (PTrade & 同花顺远航版) must be recognized as valid trading windows
+	for _, univ := range []struct {
+		title string
+		path  string
+	}{
+		{"恒生PTrade量化终端", `D:\PTrade\PTrade.exe`},
+		{"同花顺远航版", `C:\ths\hexin.exe`},
+	} {
+		if !IsLikelyCNBrokerWindow(univ.title, univ.path) {
+			t.Fatalf("IsLikelyCNBrokerWindow(%q, %q) = false, want true", univ.title, univ.path)
+		}
+	}
+
+	// Verify regional Chinese brokerages are also recognized AND resolved to their exact official name!
+	regionalCases := []struct {
+		title    string
+		wantPart string
+	}{
+		{"东方赢家金融终端", "东方证券"},
+		{"财通证券通达信", "财通证券"},
+		{"浙商证券同花顺", "浙商证券"},
+		{"国元点金交易", "国元证券"},
+		{"华西证券华彩人生", "华西证券"},
+		{"信达证券天下汇", "信达证券"},
+	}
+	for _, rc := range regionalCases {
+		if !IsLikelyCNBrokerWindow(rc.title, "") {
+			t.Fatalf("expected regional broker window %q to match IsLikelyCNBrokerWindow", rc.title)
+		}
+		if preset, ok := DetectCNBrokerFromHint(rc.title); !ok || !strings.Contains(preset.Name, rc.wantPart) {
+			t.Fatalf("DetectCNBrokerFromHint(%q) = (%v, %q), want %q", rc.title, ok, preset.Name, rc.wantPart)
+		}
+	}
+
+	// Verify BrokerHintMatchesWindow does NOT cross-match wrong broker
+	if BrokerHintMatchesWindow("招商证券", "国投交易", `C:\国投交易\Trade.exe`) {
+		t.Fatalf("expected BrokerHintMatchesWindow(招商证券, 国投交易) = false")
+	}
+	if !IsStandaloneModernTradeWindow("东方财富独立交易端", `D:\eastmoney\emtrade.exe`) {
+		t.Fatalf("expected EastMoney standalone trade window to match IsStandaloneModernTradeWindow")
+	}
+	if !IsStandaloneModernTradeWindow("国泰海通富易交易软件", `C:\gtja\Fuyi.exe`) {
+		t.Fatalf("expected GTHT Fuyi to match IsStandaloneModernTradeWindow")
+	}
+}
+
+func TestParseUIAPortfolio_EastMoneyAndGTHTFuyiLabels(t *testing.T) {
+	// EastMoney / GTHT Fuyi alternative column & summary headers
+	nodes := []UIANode{
+		{ControlType: "Text", Name: "可买金额", X: 600, Y: 100, W: 70, H: 20},
+		{ControlType: "Text", Name: "28500.50", X: 690, Y: 100, W: 90, H: 20},
+		{ControlType: "Text", Name: "总资产", X: 600, Y: 130, W: 70, H: 20},
+		{ControlType: "Text", Name: "38500.50", X: 690, Y: 130, W: 90, H: 20},
+		{ControlType: "Text", Name: "股票市值", X: 600, Y: 160, W: 70, H: 20},
+		{ControlType: "Text", Name: "10000.00", X: 690, Y: 160, W: 90, H: 20},
+		{ControlType: "Text", Name: "参考浮盈", X: 600, Y: 190, W: 70, H: 20},
+		{ControlType: "Text", Name: "420.00", X: 690, Y: 190, W: 90, H: 20},
+
+		{ControlType: "HeaderItem", Name: "标的代码", X: 200, Y: 300, W: 70, H: 22},
+		{ControlType: "HeaderItem", Name: "股票名称", X: 280, Y: 300, W: 90, H: 22},
+		{ControlType: "HeaderItem", Name: "当前拥股", X: 380, Y: 300, W: 70, H: 22},
+		{ControlType: "HeaderItem", Name: "可用股份", X: 460, Y: 300, W: 70, H: 22},
+		{ControlType: "HeaderItem", Name: "保本价", X: 540, Y: 300, W: 70, H: 22},
+		{ControlType: "HeaderItem", Name: "当前价", X: 620, Y: 300, W: 70, H: 22},
+		{ControlType: "HeaderItem", Name: "最新市值", X: 700, Y: 300, W: 80, H: 22},
+		{ControlType: "HeaderItem", Name: "浮动盈亏", X: 790, Y: 300, W: 80, H: 22},
+
+		{ControlType: "Text", Name: "510300", X: 200, Y: 332, W: 70, H: 22},
+		{ControlType: "Text", Name: "沪深300ETF", X: 280, Y: 332, W: 90, H: 22},
+		{ControlType: "Text", Name: "2500", X: 380, Y: 332, W: 70, H: 22},
+		{ControlType: "Text", Name: "2500", X: 460, Y: 332, W: 70, H: 22},
+		{ControlType: "Text", Name: "3.832", X: 540, Y: 332, W: 70, H: 22},
+		{ControlType: "Text", Name: "4.000", X: 620, Y: 332, W: 70, H: 22},
+		{ControlType: "Text", Name: "10000.00", X: 700, Y: 332, W: 80, H: 22},
+		{ControlType: "Text", Name: "420.00", X: 790, Y: 332, W: 80, H: 22},
+	}
+
+	if !IsUIAWindowLoggedIn(nodes) {
+		t.Fatalf("expected IsUIAWindowLoggedIn = true for EastMoney/Fuyi layout")
+	}
+	cash, hasCash, mv, hasMV, eq, hasEq, unreal, pos := ParseUIAPortfolio("ths", nodes)
+	if !hasCash || math.Abs(cash-28500.50) > 1e-6 {
+		t.Fatalf("cash = (%v, %.2f), want 28500.50", hasCash, cash)
+	}
+	if !hasEq || math.Abs(eq-38500.50) > 1e-6 || !hasMV || math.Abs(mv-10000.00) > 1e-6 {
+		t.Fatalf("equity/mv = (%.2f, %.2f), want (38500.50, 10000.00)", eq, mv)
+	}
+	if math.Abs(unreal-420.00) > 1e-6 {
+		t.Fatalf("unreal = %.2f, want 420.00", unreal)
+	}
+	if len(pos) != 1 || pos[0].Symbol != "sh510300" || pos[0].Quantity != 2500 || math.Abs(pos[0].AvgCost-3.832) > 1e-6 {
+		t.Fatalf("unexpected EastMoney/Fuyi position: %+v", pos)
+	}
+}
+
+func TestPickBrokerLoginExecutableAndElevationError(t *testing.T) {
+	scan := &LocalEnvScanResult{
+		XiadanPaths: []string{
+			`C:\同花顺\xiadan.exe`,
+			`D:\国金证券\xiadan.exe`,
+		},
+		TDXPaths: []string{
+			`C:\Program Files (x86)\国投交易\Trade.exe`,
+			`D:\eastmoney\emtrade.exe`,
+			`D:\cmschina\zd_zszq\TdxW.exe`,
+		},
+	}
+
+	// Selecting 国金证券 should pick 国金's own xiadan.exe ahead of generic 同花顺 xiadan.exe
+	gj := ResolveCNBroker("国金证券")
+	if got := pickBrokerLoginExecutable(scan, gj); !strings.Contains(got, "国金证券") {
+		t.Fatalf("pickBrokerLoginExecutable(国金证券) = %q, want 国金证券 xiadan.exe", got)
+	}
+
+	// Selecting 东方财富 should pick emtrade.exe (standalone matched client)
+	dc := ResolveCNBroker("东方财富")
+	if got := pickBrokerLoginExecutable(scan, dc); !strings.Contains(strings.ToLower(got), "emtrade.exe") {
+		t.Fatalf("pickBrokerLoginExecutable(东方财富) = %q, want emtrade.exe", got)
+	}
+
+	// Selecting 国投证券 should pick 国投交易\Trade.exe
+	gt := ResolveCNBroker("国投证券")
+	if got := pickBrokerLoginExecutable(scan, gt); !strings.Contains(got, "国投交易") {
+		t.Fatalf("pickBrokerLoginExecutable(国投证券) = %q, want 国投交易", got)
+	}
+
+	// ElevationRequiredError unwrapping through wrapped errors
+	orig := &ElevationRequiredError{Target: "国泰海通富易", Reason: "需要管理员权限"}
+	wrapped := fmt.Errorf("connect failed: %w", orig)
+	unwrapped, ok := AsElevationRequired(wrapped)
+	if !ok || unwrapped.Target != "国泰海通富易" || unwrapped.Reason != "需要管理员权限" {
+		t.Fatalf("AsElevationRequired failed: ok=%v got=%+v", ok, unwrapped)
+	}
+}
+

@@ -29,6 +29,9 @@ type PersistedState struct {
 	RiskConfig        types.RiskConfig                       `json:"riskConfig"`
 	AIConfig          types.AIConfig                         `json:"aiConfig"`
 	BrokerProfiles    map[string]types.BrokerProfile         `json:"brokerProfiles"`
+	BrokerPeakEquity  map[string]float64                     `json:"brokerPeakEquity,omitempty"`
+	BrokerDayStart    map[string]float64                     `json:"brokerDayStart,omitempty"`
+	BrokerDayKey      string                                 `json:"brokerDayKey,omitempty"`
 	LiveSyncAccounts  map[string]types.AccountSnapshot       `json:"liveSyncAccounts,omitempty"`
 	LiveSyncPositions map[string]map[string]types.Position   `json:"liveSyncPositions,omitempty"`
 	PaperAccount      types.AccountSnapshot                  `json:"paperAccount"`
@@ -93,8 +96,18 @@ func New(dataDir string) (*Store, error) {
 	if err := s.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		bak := fmt.Sprintf("%s.corrupt.%d", s.statePath, time.Now().Unix())
 		_ = os.Rename(s.statePath, bak)
-		s.state = defaultState()
-		_ = s.saveLocked()
+		restored := false
+		for _, cand := range []string{s.statePath + ".bak", s.statePath + ".pre-update"} {
+			if rerr := s.loadFromPath(cand); rerr == nil {
+				restored = true
+				_ = s.saveLocked()
+				break
+			}
+		}
+		if !restored {
+			s.state = defaultState()
+			_ = s.saveLocked()
+		}
 	}
 	return s, nil
 }
@@ -172,7 +185,7 @@ func defaultState() PersistedState {
 			ActiveSymbol:   "sh600519",
 			ActiveInterval: "1d",
 			UIMode:         "beginner",
-			RiskProfile:    "aggressive",
+			RiskProfile:    "balanced",
 		},
 	}
 }
@@ -236,8 +249,38 @@ func (s *Store) AppendAudit(level, category, msg, details string) types.AuditEve
 	return ev
 }
 
+// CreatePreUpdateBackup writes verified snapshots of state.json, vault.enc, and .vault.salt to *.pre-update
+// right before an in-place update so accounts, encrypted API keys, holdings, and running trading tasks can NEVER be lost.
+func (s *Store) CreatePreUpdateBackup() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.saveLocked(); err != nil {
+		return err
+	}
+	copyBackup := func(src, dst string, perm os.FileMode) error {
+		raw, err := os.ReadFile(src)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		return writeFileAtomicSyncStore(dst, raw, perm)
+	}
+	if err := copyBackup(s.statePath, s.statePath+".pre-update", 0o644); err != nil {
+		return err
+	}
+	_ = copyBackup(filepath.Join(s.dataDir, "vault.enc"), filepath.Join(s.dataDir, "vault.enc.pre-update"), 0o600)
+	_ = copyBackup(filepath.Join(s.dataDir, ".vault.salt"), filepath.Join(s.dataDir, ".vault.salt.pre-update"), 0o600)
+	return nil
+}
+
 func (s *Store) load() error {
-	raw, err := os.ReadFile(s.statePath)
+	return s.loadFromPath(s.statePath)
+}
+
+func (s *Store) loadFromPath(path string) error {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
@@ -250,6 +293,12 @@ func (s *Store) load() error {
 	}
 	if st.BrokerProfiles == nil {
 		st.BrokerProfiles = make(map[string]types.BrokerProfile)
+	}
+	if st.BrokerPeakEquity == nil {
+		st.BrokerPeakEquity = make(map[string]float64)
+	}
+	if st.BrokerDayStart == nil {
+		st.BrokerDayStart = make(map[string]float64)
 	}
 	if st.LiveSyncAccounts == nil {
 		st.LiveSyncAccounts = make(map[string]types.AccountSnapshot)
@@ -270,10 +319,36 @@ func (s *Store) load() error {
 		st.Preferences = defaultState().Preferences
 	}
 	if st.Preferences.RiskProfile == "" {
-		st.Preferences.RiskProfile = "aggressive"
+		st.Preferences.RiskProfile = "balanced"
 	}
 	s.state = st
 	return nil
+}
+
+func writeFileAtomicSyncStore(dst string, data []byte, perm os.FileMode) error {
+	tmp := dst + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = f.Sync()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	for i := 0; i < 5; i++ {
+		if err := os.Rename(tmp, dst); err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(25*(i+1)) * time.Millisecond)
+	}
+	_ = os.Remove(tmp)
+	return os.WriteFile(dst, data, perm)
 }
 
 func (s *Store) saveLocked() error {
@@ -281,17 +356,9 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.statePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
+	// Preserve previous valid state.json as rolling backup before overwriting
+	if prev, perr := os.ReadFile(s.statePath); perr == nil && len(prev) > 20 && json.Valid(prev) {
+		_ = writeFileAtomicSyncStore(s.statePath+".bak", prev, 0o644)
 	}
-	var renameErr error
-	for i := 0; i < 5; i++ {
-		if renameErr = os.Rename(tmp, s.statePath); renameErr == nil {
-			return nil
-		}
-		time.Sleep(time.Duration(25*(i+1)) * time.Millisecond)
-	}
-	_ = os.Remove(tmp)
-	return os.WriteFile(s.statePath, raw, 0o644)
+	return writeFileAtomicSyncStore(s.statePath, raw, 0o644)
 }

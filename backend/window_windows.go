@@ -17,6 +17,7 @@ import (
 	"github.com/jchv/go-webview2"
 	"github.com/jchv/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
+	"quantpulse/internal/syspriv"
 )
 
 const winMainTitle = "QuantPulse 脉动量化 — 全市场智能量化交易终端"
@@ -75,9 +76,16 @@ func closePlatformNativeWindow() {
 	winMu.Unlock()
 
 	if w != nil {
+		done := make(chan struct{})
 		w.Dispatch(func() {
 			w.Terminate()
+			close(done)
 		})
+		select {
+		case <-done:
+			time.Sleep(180 * time.Millisecond)
+		case <-time.After(600 * time.Millisecond):
+		}
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
@@ -139,15 +147,31 @@ func preloadWebView2LoaderOnDisk(dataDir string) error {
 	return lastErr
 }
 
+func isWinProcessElevated() bool {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
+		return false
+	}
+	defer token.Close()
+	return token.IsElevated()
+}
+
 func resolveWritableWebViewDataDir(dataDir string) string {
+	// CRITICAL: Microsoft Edge WebView2 refuses to share a single UserDataFolder between
+	// elevated (Admin) and non-elevated processes! Isolate by elevation level so post-update
+	// and post-UAC relaunches NEVER fail to open the window.
+	sub := "webview2"
+	if isWinProcessElevated() {
+		sub = "webview2-admin"
+	}
 	candidates := []string{}
 	if dataDir != "" {
-		candidates = append(candidates, filepath.Join(dataDir, "webview2"))
+		candidates = append(candidates, filepath.Join(dataDir, sub))
 	}
 	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
-		candidates = append(candidates, filepath.Join(localApp, "QuantPulse", "webview2"))
+		candidates = append(candidates, filepath.Join(localApp, "QuantPulse", sub))
 	}
-	candidates = append(candidates, filepath.Join(os.TempDir(), "quantpulse-webview2"))
+	candidates = append(candidates, filepath.Join(os.TempDir(), "quantpulse-"+sub))
 
 	for _, dir := range candidates {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -278,10 +302,14 @@ func runPlatformNativeWindow(localURL, dataDir string) {
 	}
 
 	// Tier 2: Dedicated standalone Edge/Chrome App Window with isolated --user-data-dir
-	// so an already-open browser NEVER hijacks the process and causes cmd.Wait() to exit in 50ms!
-	profileDir := filepath.Join(dataDir, "browser-profile")
+	// Separate elevated vs non-elevated profile folders so Admin relaunch NEVER collides with a locked non-admin profile!
+	profName := "browser-profile"
+	if syspriv.IsCurrentProcessAdmin() {
+		profName = "browser-profile-admin"
+	}
+	profileDir := filepath.Join(dataDir, profName)
 	if dataDir == "" {
-		profileDir = filepath.Join(os.TempDir(), "quantpulse-browser-profile")
+		profileDir = filepath.Join(os.TempDir(), "quantpulse-"+profName)
 	}
 	_ = os.MkdirAll(profileDir, 0o755)
 
