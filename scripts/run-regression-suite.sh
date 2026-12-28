@@ -19,8 +19,11 @@ PORT=18945
 SERVER_PID=""
 
 cleanup() {
-  if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; fi
-  rm -rf "$TMP_BIN" "$TMP_DATA"
+  if [ -n "$SERVER_PID" ]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  rm -rf "$TMP_BIN" "$TMP_DATA" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -288,7 +291,9 @@ st, rp2 = req("/api/autopilot/risk-profile", "POST", {"riskProfile": "balanced",
 assert st == 200 and rp2["ok"] and rp2["risk"]["maxDrawdownPct"] == 9.5, f"risk-profile restore failed: {st} {rp2}"
 st, th = req("/api/diagnostics/trade-health?brokerId=paper&probe=1")
 assert st == 200 and th["ok"] and th["health"]["probedLive"] and len(th["health"].get("checks") or []) == 5 and th["health"]["verdict"], f"trade-health failed: {st} {th}"
-print(f"  [PASS] Risk-profile lever, next-open trading plan & 5-point live trade-health diagnostics verified ({th['health']['verdictBadge']})")
+st, rb = req("/api/autopilot/rebalance-budgets", "POST", {"brokerId": "paper", "riskProfile": "balanced"})
+assert st == 200 and rb["ok"] and rb["result"]["tradableCount"] >= 1 and rb["result"]["utilizationPct"] >= 95.0, f"rebalance-budgets failed: {st} {rb}"
+print(f"  [PASS] Risk-profile lever, next-open trading plan, 5-point trade-health & dynamic optimal budget rebalance verified ({rb['result']['tradableCount']}/{rb['result']['totalBots']} tradable, {rb['result']['utilizationPct']:.0f}% util)")
 
 # Test Manual Override Endpoints (stop-all without kill-switch, 1-click close position, HK integer shares, cancel-order guard, paper reset)
 st, sa = req("/api/bots/stop-all", "POST", {"deleteAll": False})

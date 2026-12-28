@@ -434,12 +434,22 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 				openPrefix, formatQty(item.HeldQty), stopPx, extra)
 
 		case sig.Action == "BUY" && price > 0 && unitNotional > 0:
-			targetW := math.Min(0.92, math.Max(0.15, sig.TargetWeight))
-			planAmt := math.Min(budget*targetW, math.Max(acct.BuyingPower*0.95, 0))
-			if planAmt <= 0 {
-				planAmt = budget * targetW
+			rcfg := d.guardian.Config()
+			borrowableIdle, accountDeployRemain, totalInvestedVal := 0.0, math.Max(0, equity*deployPct), 0.0
+			if item.BotID != "" {
+				borrowableIdle, accountDeployRemain, totalInvestedVal = d.computeIdleBorrowPool(item.BotID, bid, positions, equity)
 			}
-			qty := roundPlanQtyForBroker(tg.mkt, bid, planAmt/unitNotional)
+			bpForPlan := acct.BuyingPower
+			if bpForPlan <= 0 && equity > 0 {
+				bpForPlan = equity
+			}
+			buyPlan := computeDynamicBuyPlan(
+				tg.mkt, tg.sym, bid,
+				sig.TargetWeight, budget, borrowableIdle, accountDeployRemain, totalInvestedVal,
+				0, unitNotional, unitNotional,
+				bpForPlan, equity, rcfg.MaxSingleOrderPct, rcfg.MaxSymbolExposurePct, isMTLot,
+			)
+			qty := buyPlan.Qty
 			maxChase := price * 1.038 // Never chase > +3.8% opening gap!
 			stopPx := price * (1.0 - math.Min(slPct, hardStopPct))
 			tpPx := price * 1.10
@@ -447,12 +457,16 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 
 			if qty <= 0 && (tg.mkt == types.MarketCNStock || tg.mkt == types.MarketHKStock) {
 				item.PlannedAction = "PROTECT_CASH"
-				item.ActionLabel = "🧊 资金不足1手 · 暂观望"
-				item.PlainReason = fmt.Sprintf("当前可用资金不足买入 100 股整手（约需 %.0f），不会勉强下单。", price*100)
+				item.ActionLabel = "🧊 资金/风控不足1手 · 暂观望"
+				if buyPlan.CapCause == "RISK_CAP" {
+					item.PlainReason = fmt.Sprintf("100 股整手约需 ¥%.0f，超过当前风控单票上限（¥%.0f），不会勉强下单；可切换进取档或换低价 ETF。", buyPlan.MinLotCost, buyPlan.MaxAllowed)
+				} else {
+					item.PlainReason = fmt.Sprintf("账户总可用资金不足买入 100 股整手（约需 ¥%.0f，可配 ¥%.0f），不会勉强下单。", buyPlan.MinLotCost, buyPlan.MaxAllowed)
+				}
 			} else if qty <= 0 {
 				item.PlannedAction = "PROTECT_CASH"
 				item.ActionLabel = "🧊 仓位预算过小 · 暂观望"
-				item.PlainReason = "当前单笔分配预算不足最小交易单位（0.01手），暂不勉强建仓。"
+				item.PlainReason = "当前可用资金不足最小交易单位，暂不勉强建仓。"
 			} else {
 				item.PlannedAction = "BUY"
 				item.ActionLabel = "🟢 计划开盘逢低买入"
@@ -462,8 +476,12 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 				item.StopLossPrice = stopPx
 				item.BreakevenPrice = bePx
 				item.TakeProfitPrice = tpPx
-				item.PlainReason = fmt.Sprintf("%s：多因子共振买点（%s），若价格不高于 %.3f（防追高）自动买入 %s（占用预算约 %.0f），同步挂载硬止损 %.3f 与涨超 +%.1f%% 自动保本锁。",
-					openPrefix, plainSignalText(sig.Reason), maxChase, formatQty(qty), qty*unitNotional, stopPx, beTrigger*100)
+				dynTag := ""
+				if buyPlan.AdjustNote != "" {
+					dynTag = "，" + buyPlan.AdjustNote
+				}
+				item.PlainReason = fmt.Sprintf("%s：多因子共振买点（%s），若价格不高于 %.3f（防追高）自动买入 %s（占用预算约 %.0f%s），同步挂载硬止损 %.3f 与涨超 +%.1f%% 自动保本锁。",
+					openPrefix, plainSignalText(sig.Reason), maxChase, formatQty(qty), qty*unitNotional, dynTag, stopPx, beTrigger*100)
 			}
 
 		default:

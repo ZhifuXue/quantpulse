@@ -597,7 +597,7 @@ export interface TradeHealthReport {
   headline: string;
   explanation: string;
   actionHint?: string;
-  actionType?: 'wake_broker' | 'elevate' | 'unlock_risk' | 'start_autopilot' | 'none' | string;
+  actionType?: 'wake_broker' | 'elevate' | 'unlock_risk' | 'start_autopilot' | 'optimize_budget' | 'none' | string;
   marketOpen: boolean;
   marketStatusLabel: string;
   totalRunningBots: number;
@@ -611,6 +611,30 @@ export interface TradeHealthReport {
   checks: TradeHealthCheck[];
   botDigests: BotHealthDigest[];
   recentIssues?: TradeHealthIssue[];
+}
+
+export interface BudgetAllocationItem {
+  botId?: string;
+  symbol: string;
+  name: string;
+  oldBudget: number;
+  newBudget: number;
+  minLotCost: number;
+  estLots: number;
+  affordable: boolean;
+  note?: string;
+}
+
+export interface BudgetOptimizeResult {
+  brokerId: string;
+  totalEquity: number;
+  deployBudget: number;
+  utilizedBudget: number;
+  utilizationPct: number;
+  tradableCount: number;
+  totalBots: number;
+  summary: string;
+  items: BudgetAllocationItem[];
 }
 
 export interface RiskConfig {

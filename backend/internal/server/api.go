@@ -630,6 +630,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/autopilot/one-click", s.handleOneClickAutopilot)
 	mux.HandleFunc("/api/autopilot/plan", s.handleAutopilotPlan)
 	mux.HandleFunc("/api/autopilot/risk-profile", s.handleSetRiskProfile)
+	mux.HandleFunc("/api/autopilot/rebalance-budgets", s.handleRebalanceBudgets)
 	mux.HandleFunc("/api/diagnostics/trade-health", s.handleTradeHealth)
 	mux.HandleFunc("/api/smart-orders", s.handleSmartOrders)
 	mux.HandleFunc("/api/smart-orders/action", s.handleSmartOrderAction)
@@ -3345,23 +3346,104 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	createdBots := make([]types.BotInstance, 0, len(uniqueSyms))
 	notes := make([]string, 0)
 
-	seenSyms := make(map[string]bool, len(uniqueSyms))
-	for _, rawSym := range uniqueSyms {
-		sym := rawSym
-		mkt := market.ClassifySymbol(sym)
-		origCanon := market.CanonicalSymbol(sym, mkt)
-		_, isAlreadyHeld := heldCanon[origCanon]
-		// Auto-guard A-share 100-lot affordability ONLY for flat (unheld) candidates — NEVER abandon guardianship of an already-held stock!
-		if mkt == types.MarketCNStock && !isAlreadyHeld {
-			if q, qerr := s.Router.GetQuote(ctx, sym, ""); qerr == nil && q.Price > 0 && perCap < q.Price*105.0 {
-				fallback := "sh510300"
-				if strings.EqualFold(origCanon, "sh510300") {
-					fallback = "sz159915"
-				}
-				notes = append(notes, fmt.Sprintf("单票资金 ¥%.0f 不足买入 %s 1手(约¥%.0f)，已自动替换为跨板块高流动性优选标的 %s", perCap, sym, q.Price*105.0, fallback))
-				sym = fallback
+	// Step A: Pre-evaluate live prices & optimal lot-aware budgets BEFORE substituting any symbol!
+	// If equal split fell below 100 shares for a stock, dynamic water-filling often makes it 100% tradable
+	// without throwing away the user's chosen stock!
+	recRiskForAlloc := recommendedRiskForProfile(req.RiskProfile, s.Guardian.Config())
+	type candEntry struct {
+		sym        string
+		mkt        types.MarketClass
+		canon      string
+		minLot     float64
+		heldVal    float64
+		isHeld     bool
+	}
+	cands := make([]candEntry, 0, len(uniqueSyms))
+	preSlots := make([]autopilot.BudgetSlot, 0, len(uniqueSyms))
+	for i, rawSym := range uniqueSyms {
+		mkt := market.ClassifySymbol(rawSym)
+		ck := market.CanonicalSymbol(rawSym, mkt)
+		hp, isHeld := heldCanon[ck]
+		hv := 0.0
+		if isHeld {
+			hv = hp.MarketValue
+			if hv <= 0 && hp.AvgCost > 0 {
+				hv = math.Abs(hp.Quantity) * hp.AvgCost
 			}
 		}
+		px := 0.0
+		if q, qerr := s.Router.GetQuote(ctx, rawSym, ""); qerr == nil && q.Price > 0 {
+			px = q.Price
+		}
+		minLot, _ := autopilot.MinLotCostForSymbol(mkt, rawSym, req.BrokerID, px)
+		cands = append(cands, candEntry{
+			sym:     rawSym,
+			mkt:     mkt,
+			canon:   ck,
+			minLot:  minLot,
+			heldVal: hv,
+			isHeld:  isHeld,
+		})
+		preSlots = append(preSlots, autopilot.BudgetSlot{
+			Key:        ck,
+			Symbol:     rawSym,
+			Name:       s.lookupDisplayName(rawSym),
+			Market:     mkt,
+			MinLotCost: minLot,
+			HeldValue:  hv,
+			Priority:   i,
+		})
+	}
+	preAlloc := autopilot.ComputeOptimalLotBudgets(req.TotalCapital, req.TotalCapital, recRiskForAlloc.MaxSymbolExposurePct, preSlots)
+
+	// Step B: Only swap a flat CN stock to an ETF if EVEN optimal water-filling cannot fund 100 shares
+	fallbackPool := []string{"sh510300", "sz159915", "sh512880", "sh518880"}
+	resolvedSyms := make([]string, 0, len(cands))
+	resolvedSeen := make(map[string]bool, len(cands))
+	finalSlots := make([]autopilot.BudgetSlot, 0, len(cands))
+	for i, c := range cands {
+		sym := c.sym
+		mkt := c.mkt
+		minLot := c.minLot
+		if mkt == types.MarketCNStock && !c.isHeld && minLot > 0 && preAlloc[c.canon] < minLot {
+			fallback := ""
+			for _, fb := range fallbackPool {
+				fbKey := market.CanonicalSymbol(fb, types.MarketCNStock)
+				if !resolvedSeen[fbKey] && !strings.EqualFold(c.canon, fbKey) {
+					fallback = fb
+					break
+				}
+			}
+			if fallback == "" {
+				fallback = "sh510300"
+			}
+			notes = append(notes, fmt.Sprintf("即使动态统筹总预算 ¥%.0f，%s 1手(约¥%.0f)仍超出单票可配额，已自动替换为高流动性优选 ETF %s", req.TotalCapital, sym, minLot, fallback))
+			sym = fallback
+			if q, qerr := s.Router.GetQuote(ctx, sym, ""); qerr == nil && q.Price > 0 {
+				minLot, _ = autopilot.MinLotCostForSymbol(mkt, sym, req.BrokerID, q.Price)
+			}
+		}
+		ck := market.CanonicalSymbol(sym, mkt)
+		if resolvedSeen[ck] {
+			continue
+		}
+		resolvedSeen[ck] = true
+		resolvedSyms = append(resolvedSyms, sym)
+		finalSlots = append(finalSlots, autopilot.BudgetSlot{
+			Key:        ck,
+			Symbol:     sym,
+			Name:       s.lookupDisplayName(sym),
+			Market:     mkt,
+			MinLotCost: minLot,
+			HeldValue:  c.heldVal,
+			Priority:   i,
+		})
+	}
+	finalAlloc := autopilot.ComputeOptimalLotBudgets(req.TotalCapital, req.TotalCapital, recRiskForAlloc.MaxSymbolExposurePct, finalSlots)
+
+	seenSyms := make(map[string]bool, len(resolvedSyms))
+	for _, sym := range resolvedSyms {
+		mkt := market.ClassifySymbol(sym)
 		symKey := market.CanonicalSymbol(sym, mkt)
 		if seenSyms[symKey] {
 			continue
@@ -3382,6 +3464,11 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 			botRiskLevel = 92
 		}
 
+		allocCash := finalAlloc[symKey]
+		if allocCash <= 0 {
+			allocCash = perCap
+		}
+
 		// In-place CreateBot upsert updates strategy/interval/risk/allocation WITHOUT deleting TrailingStopPrice, StoppedDay, or LastOrderAt!
 		bot, berr := s.Daemon.CreateBot(autopilot.CreateBotRequest{
 			Name:            fmt.Sprintf("%s · %s", best.DisplayName, best.StrategyName),
@@ -3392,7 +3479,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 			PollIntervalSec: preset.RecommendedPollSec,
 			StrategyID:      best.StrategyID,
 			RiskLevel:       botRiskLevel,
-			AllocatedCash:   perCap,
+			AllocatedCash:   allocCash,
 			UseAI:           req.UseAI,
 			AutoStart:       true,
 		})
@@ -3659,3 +3746,51 @@ func (s *Server) handleSetRiskProfile(w http.ResponseWriter, r *http.Request) {
 		"plan":        plan,
 	})
 }
+
+func (s *Server) handleRebalanceBudgets(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		BrokerID    string `json:"brokerId"`
+		RiskProfile string `json:"riskProfile"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	snap := s.Store.Snapshot()
+	bid := strings.ToLower(strings.TrimSpace(req.BrokerID))
+	if bid == "" {
+		bid = strings.ToLower(strings.TrimSpace(snap.Preferences.DefaultBroker))
+	}
+	if bid == "" {
+		bid = "paper"
+	}
+	prof := strings.ToLower(strings.TrimSpace(req.RiskProfile))
+	if prof == "" {
+		prof = snap.Preferences.RiskProfile
+		if prof == "" {
+			prof = "balanced"
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	res, allBots, err := s.Daemon.OptimizeBrokerBudgets(ctx, bid, prof)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	plan := s.Daemon.BuildTradingPlan(ctx, bid, prof)
+	s.Broadcast("bots", allBots)
+	s.Broadcast("tradingPlan", plan)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": res.Summary,
+		"result":  res,
+		"bots":    allBots,
+		"plan":    plan,
+	})
+}
+

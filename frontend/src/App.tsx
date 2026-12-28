@@ -817,6 +817,23 @@ export default function App() {
     }
   };
 
+  const handleRebalanceBudgets = async () => {
+    try {
+      const bid = activeBrokerRef.current || 'paper';
+      const prof = data?.preferences.riskProfile || 'balanced';
+      const res = await api.rebalanceBudgets(bid, prof);
+      if (res.ok) {
+        setData((prev) => (prev ? { ...prev, bots: res.bots || prev.bots } : prev));
+        if (res.plan) {
+          setTradingPlan(res.plan);
+        }
+        notify(res.message || res.result?.summary || '已按 100 股整手门槛最优重算预算');
+      }
+    } catch (e: unknown) {
+      notify(`重算预算失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   const toggleTheme = async () => {
     if (!data) return;
     const next = data.preferences.theme === 'dark' ? 'light' : 'dark';
@@ -1184,6 +1201,7 @@ export default function App() {
               onSwitchAccount={handleSwitchAccount}
               onWakeBroker={handleWakeBroker}
               onChangeRiskProfile={handleChangeRiskProfile}
+              onRebalanceBudgets={handleRebalanceBudgets}
               onRefreshPlan={() => refreshTradingPlan(activeBrokerId, riskProfile)}
               onOpenSymbol={(sym) => {
                 setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, activeSymbol: sym } } : prev));

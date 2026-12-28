@@ -341,6 +341,18 @@ export const api = {
       body: JSON.stringify({ riskProfile, brokerId }),
     }),
 
+  rebalanceBudgets: (brokerId: string, riskProfile = '') =>
+    request<{
+      ok: boolean;
+      message: string;
+      result: import('../types/quant').BudgetOptimizeResult;
+      bots: BotInstance[];
+      plan: import('../types/quant').TradingPlanSnapshot;
+    }>('/api/autopilot/rebalance-budgets', {
+      method: 'POST',
+      body: JSON.stringify({ brokerId, riskProfile }),
+    }),
+
   saveScript: (script: Partial<CustomScript>) =>
     request<{ ok: boolean; script: CustomScript; scripts: CustomScript[] }>('/api/scripts', {
       method: 'POST',

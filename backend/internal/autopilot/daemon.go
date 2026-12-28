@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -538,12 +539,14 @@ func (d *Daemon) PausePaperBots() int {
 	return paused
 }
 
-// ApplyRiskProfile immediately recalibrates all bots on brokerID (riskLevel & allocated budget)
+// ApplyRiskProfile immediately recalibrates all bots on brokerID (riskLevel & optimal lot-aware allocated budget)
 // whenever the user flips the Homepage conservative / balanced / aggressive lever.
-// Divides deployable equity across all matched bots on that broker so resuming a paused bot never exceeds 100% allocation.
+// Preserves exact equal split when every bot already affords >= 1 lot, and automatically water-fills 100-share floors
+// whenever equal split would starve higher-priced stocks below 1 lot!
 func (d *Daemon) ApplyRiskProfile(brokerID, riskProfile string, equity float64) []types.BotInstance {
 	bid := strings.ToLower(strings.TrimSpace(brokerID))
 	profLabel, riskLvl, deployPct, _, _ := RiskProfileParams(riskProfile)
+	rcfg := d.guardian.Config()
 
 	d.mu.Lock()
 	var matched []*types.BotInstance
@@ -552,20 +555,48 @@ func (d *Daemon) ApplyRiskProfile(brokerID, riskProfile string, equity float64) 
 			matched = append(matched, b)
 		}
 	}
-	divCount := len(matched)
-	perCap := 0.0
-	if equity > 0 && divCount > 0 {
-		perCap = math.Round((equity * deployPct) / float64(divCount))
-		if perCap < 100 {
-			perCap = math.Round(equity * deployPct)
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].Status != matched[j].Status {
+			return matched[i].Status == "running"
 		}
+		if matched[i].CreatedAt != matched[j].CreatedAt {
+			return matched[i].CreatedAt < matched[j].CreatedAt
+		}
+		return matched[i].ID < matched[j].ID
+	})
+
+	var optimal map[string]float64
+	if equity > 0 && len(matched) > 0 {
+		deployBudget := math.Round(equity * deployPct)
+		if deployBudget <= 0 {
+			deployBudget = equity
+		}
+		slots := make([]BudgetSlot, 0, len(matched))
+		for i, b := range matched {
+			minLot := 0.0
+			if b.LastPrice > 0 {
+				minLot, _ = MinLotCostForSymbol(b.Market, b.Symbol, b.BrokerID, b.LastPrice)
+			}
+			slots = append(slots, BudgetSlot{
+				Key:        b.ID,
+				Symbol:     b.Symbol,
+				Name:       b.DisplayName,
+				Market:     b.Market,
+				MinLotCost: minLot,
+				Priority:   i,
+			})
+		}
+		optimal = ComputeOptimalLotBudgets(deployBudget, equity, rcfg.MaxSymbolExposurePct, slots)
 	}
+
 	for _, b := range matched {
 		b.RiskLevel = riskLvl
-		if perCap > 0 {
-			b.AllocatedCash = perCap
+		if optimal != nil {
+			if newBud, ok := optimal[b.ID]; ok {
+				b.AllocatedCash = newBud
+			}
 		}
-		b.LastReason = fmt.Sprintf("已切换至【%s】防亏参数（仓位比例 %.0f%%）", profLabel, deployPct*100)
+		b.LastReason = fmt.Sprintf("已切换至【%s】防亏参数（仓位比例 %.0f%%，预算已按整手最优分配）", profLabel, deployPct*100)
 		delete(d.closedPlanBuilt, b.ID)
 	}
 	d.mu.Unlock()
@@ -576,6 +607,137 @@ func (d *Daemon) ApplyRiskProfile(brokerID, riskProfile string, equity float64) 
 		d.onEvent("bots", list)
 	}
 	return list
+}
+
+// computeIdleBorrowPool sums unused AllocatedCash from currently flat (0-position) sibling bots on the same broker
+// that haven't placed a recent BUY order, plus the remaining portfolio deploy headroom under the active risk profile.
+func (d *Daemon) computeIdleBorrowPool(botID, brokerID string, positions []types.Position, eqBase float64) (borrowableIdle, accountDeployRemain, totalInvestedVal float64) {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" {
+		bid = "paper"
+	}
+	heldCanon := make(map[string]bool, len(positions))
+	for _, p := range positions {
+		if math.Abs(p.Quantity) > 1e-8 {
+			heldCanon[market.CanonicalSymbol(p.Symbol, p.Market)] = true
+			mv := p.MarketValue
+			if mv <= 0 && p.CurrentPrice > 0 {
+				mv = math.Abs(p.Quantity) * p.CurrentPrice
+			}
+			totalInvestedVal += mv
+		}
+	}
+
+	nowSec := time.Now().UTC().Unix()
+	d.mu.RLock()
+	for id, other := range d.bots {
+		if id == botID || other.Status != "running" {
+			continue
+		}
+		oBid := strings.ToLower(strings.TrimSpace(other.BrokerID))
+		if oBid == "" {
+			oBid = "paper"
+		}
+		if oBid != bid {
+			continue
+		}
+		if heldCanon[market.CanonicalSymbol(other.Symbol, other.Market)] {
+			continue
+		}
+		// Never borrow from a sibling that submitted a BUY in the last 180s (order may still be filling)
+		oSKey := symOrderKey(oBid, other.Symbol, other.Market)
+		if (d.lastOrderSide[id] == types.SideBuy && nowSec-d.lastOrderAt[id] < 180) ||
+			(d.lastOrderSide[oSKey] == types.SideBuy && nowSec-d.lastOrderAt[oSKey] < 180) {
+			continue
+		}
+		if other.AllocatedCash > 0 {
+			borrowableIdle += other.AllocatedCash
+		}
+	}
+	d.mu.RUnlock()
+
+	prof := d.store.Snapshot().Preferences.RiskProfile
+	if prof == "" {
+		prof = "balanced"
+	}
+	_, _, deployPct, _, _ := RiskProfileParams(prof)
+	if eqBase > 0 && deployPct > 0 {
+		accountDeployRemain = math.Max(0, eqBase*deployPct-totalInvestedVal)
+	}
+	return borrowableIdle, accountDeployRemain, totalInvestedVal
+}
+
+// syncDynamicBorrowedBudgets updates AllocatedCash across bots on brokerID after a dynamic idle-cash BUY succeeds,
+// keeping the homepage "已买仓位 / 预算" bar honest (<= 100%) and reflecting the new live capital split.
+func (d *Daemon) syncDynamicBorrowedBudgets(botID, brokerID string, usedVal float64, positions []types.Position) {
+	if usedVal <= 0 {
+		return
+	}
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" {
+		bid = "paper"
+	}
+	heldCanon := make(map[string]bool, len(positions))
+	for _, p := range positions {
+		if math.Abs(p.Quantity) > 1e-8 {
+			heldCanon[market.CanonicalSymbol(p.Symbol, p.Market)] = true
+		}
+	}
+
+	changed := false
+	d.mu.Lock()
+	cur, ok := d.bots[botID]
+	if ok && usedVal > cur.AllocatedCash+1.0 {
+		need := math.Ceil(usedVal - cur.AllocatedCash)
+		var donors []*types.BotInstance
+		donorTotal := 0.0
+		for id, other := range d.bots {
+			if id == botID || other.Status != "running" {
+				continue
+			}
+			oBid := strings.ToLower(strings.TrimSpace(other.BrokerID))
+			if oBid == "" {
+				oBid = "paper"
+			}
+			if oBid != bid {
+				continue
+			}
+			if heldCanon[market.CanonicalSymbol(other.Symbol, other.Market)] {
+				continue
+			}
+			if other.AllocatedCash > 1.0 {
+				donors = append(donors, other)
+				donorTotal += other.AllocatedCash
+			}
+		}
+		if donorTotal > 0 {
+			takeTotal := math.Min(need, donorTotal)
+			taken := 0.0
+			for i, donor := range donors {
+				share := math.Round(takeTotal * (donor.AllocatedCash / donorTotal))
+				if i == len(donors)-1 {
+					share = math.Round(takeTotal - taken)
+				}
+				if share > donor.AllocatedCash {
+					share = donor.AllocatedCash
+				}
+				if share < 0 {
+					share = 0
+				}
+				donor.AllocatedCash = math.Max(0, math.Round(donor.AllocatedCash-share))
+				delete(d.closedPlanBuilt, donor.ID)
+				taken += share
+			}
+		}
+		cur.AllocatedCash = math.Round(usedVal)
+		delete(d.closedPlanBuilt, cur.ID)
+		changed = true
+	}
+	d.mu.Unlock()
+
+	if changed {
+		d.persistBots()
+	}
 }
 
 func closedPlanKey(sess market.MarketSessionInfo, b *types.BotInstance) string {
@@ -1290,129 +1452,89 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				orderErrMsg = oerr.Error()
 			}
 		}
-		targetVal := budget * math.Min(0.96, math.Max(0.08, sig.TargetWeight))
-		deltaVal := targetVal - curQty*unitNotional
-		// Auto-fit deltaVal inside available buying power with real commission + marketable-limit headroom (0.985 - ¥10)
-		// so real broker orders ALWAYS fit on the first shot without "资金不足" rejections!
-		if acct.BuyingPower > 0 {
-			safeBP := acct.BuyingPower * 0.985
-			if bot.Market == types.MarketCNStock && safeBP > 50 {
-				safeBP -= 10.0
-			}
-			if deltaVal > safeBP {
-				deltaVal = safeBP
-			}
-		}
 		eqBase := acct.Equity
 		if eqBase <= 0 {
 			eqBase = budget
 		}
-		if rcfg.MaxSingleOrderPct > 0 && eqBase > 0 {
-			maxSingle := eqBase * (rcfg.MaxSingleOrderPct / 100.0) * 0.985
-			if deltaVal > maxSingle {
-				deltaVal = maxSingle
-			}
+		ordType, ordPx := cnClampedOrderSpec(bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy, lastPrice, q.PrevClose)
+		sizingPx := lastPrice
+		if ordType == types.OrderLimit && ordPx > sizingPx {
+			sizingPx = ordPx
 		}
-		if rcfg.MaxSymbolExposurePct > 0 && eqBase > 0 {
-			maxAdd := eqBase*(rcfg.MaxSymbolExposurePct/100.0)*0.985 - curQty*unitNotional
-			if deltaVal > maxAdd {
-				deltaVal = maxAdd
-			}
+		sizingUnit := types.BotUnitNotional(bot.Market, bot.Symbol, bot.BrokerID, sizingPx)
+		if sizingUnit <= 0 {
+			sizingUnit = sizingPx
 		}
-		if deltaVal > budget*0.03 {
-			ordType, ordPx := cnClampedOrderSpec(bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy, lastPrice, q.PrevClose)
-			sizingPx := lastPrice
-			if ordType == types.OrderLimit && ordPx > sizingPx {
-				sizingPx = ordPx
+		borrowableIdle, accountDeployRemain, totalInvestedVal := d.computeIdleBorrowPool(botID, bot.BrokerID, positions, eqBase)
+		buyPlan := computeDynamicBuyPlan(
+			bot.Market, bot.Symbol, bot.BrokerID,
+			sig.TargetWeight, budget, borrowableIdle, accountDeployRemain, totalInvestedVal,
+			curQty, unitNotional, sizingUnit,
+			acct.BuyingPower, eqBase, rcfg.MaxSingleOrderPct, rcfg.MaxSymbolExposurePct, isMTLot,
+		)
+		shouldPlaceBuy := buyPlan.Qty > 0 && (curQty <= 1e-8 || buyPlan.DeltaVal > budget*0.03)
+		if shouldPlaceBuy && d.canExecuteBotOrder(botID) {
+			if buyPlan.AdjustNote != "" {
+				sig.Reason = sig.Reason + " · " + buyPlan.AdjustNote
 			}
-			sizingUnit := types.BotUnitNotional(bot.Market, bot.Symbol, bot.BrokerID, sizingPx)
-			if sizingUnit <= 0 {
-				sizingUnit = sizingPx
+			var sl, tp float64
+			if sig.StopLossPct > 0 {
+				sl = lastPrice * (1.0 - sig.StopLossPct)
 			}
-			qty := deltaVal / sizingUnit
-			switch bot.Market {
-			case types.MarketCNStock, types.MarketHKStock:
-				qty = math.Floor(qty/100.0) * 100.0
-			case types.MarketUSStock:
-				qty = math.Floor(qty)
-			case types.MarketForex:
-				if isMTLot {
-					qty = math.Floor(qty*100.0) / 100.0
-				} else {
-					qty = math.Round(qty*10000) / 10000
+			if sig.TakeProfitPct > 0 {
+				tp = lastPrice * (1.0 + sig.TakeProfitPct)
+			}
+			aiSummary := ""
+			if aiDec != nil {
+				aiSummary = aiDec.Reasoning
+			}
+			ord, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+				ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
+				BrokerID:      bot.BrokerID,
+				Symbol:        bot.Symbol,
+				Market:        bot.Market,
+				Side:          types.SideBuy,
+				Type:          ordType,
+				Quantity:      buyPlan.Qty,
+				Price:         ordPx,
+				StopLoss:      sl,
+				TakeProfit:    tp,
+				StrategyID:    bot.StrategyID,
+				BotID:         bot.ID,
+				Reason:        sig.Reason,
+				AISummary:     aiSummary,
+			})
+			if oerr == nil {
+				d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy)
+				executed = true
+				if buyPlan.BorrowedIdle > 10 || buyPlan.ToppedUp1Lot {
+					d.syncDynamicBorrowedBudgets(botID, bot.BrokerID, curQty*unitNotional+buyPlan.Qty*sizingUnit, positions)
+					if buyPlan.AdjustNote != "" {
+						d.store.AppendAudit("INFO", "BOT", fmt.Sprintf("[%s] %s", bot.Symbol, buyPlan.AdjustNote),
+							fmt.Sprintf("qty=%.2f borrowed=%.0f toppedUp=%v", buyPlan.Qty, buyPlan.BorrowedIdle, buyPlan.ToppedUp1Lot))
+					}
 				}
-			default:
-				qty = math.Round(qty*10000) / 10000
-			}
-			if qty > 0 && d.canExecuteBotOrder(botID) {
-				var sl, tp float64
+				// Anchor trailing stop to real AvgFillPrice when available!
+				anchorPx := lastPrice
+				if ord.AvgFillPrice > 0 {
+					anchorPx = ord.AvgFillPrice
+				}
 				if sig.StopLossPct > 0 {
-					sl = lastPrice * (1.0 - sig.StopLossPct)
-				}
-				if sig.TakeProfitPct > 0 {
-					tp = lastPrice * (1.0 + sig.TakeProfitPct)
-				}
-				aiSummary := ""
-				if aiDec != nil {
-					aiSummary = aiDec.Reasoning
-				}
-				ord, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
-					ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
-					BrokerID:      bot.BrokerID,
-					Symbol:        bot.Symbol,
-					Market:        bot.Market,
-					Side:          types.SideBuy,
-					Type:          ordType,
-					Quantity:      qty,
-					Price:         ordPx,
-					StopLoss:      sl,
-					TakeProfit:    tp,
-					StrategyID:    bot.StrategyID,
-					BotID:         bot.ID,
-					Reason:        sig.Reason,
-					AISummary:     aiSummary,
-				})
-				if oerr == nil {
-					d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy)
-					executed = true
-					// Anchor trailing stop to real AvgFillPrice when available!
-					anchorPx := lastPrice
-					if ord.AvgFillPrice > 0 {
-						anchorPx = ord.AvgFillPrice
-					}
-					if sig.StopLossPct > 0 {
-						filledSL := anchorPx * (1.0 - sig.StopLossPct)
-						if filledSL > nextTrailingStop {
-							nextTrailingStop = filledSL
-						}
-					}
-				} else {
-					orderErrMsg = oerr.Error()
-					if elevErr, isElev := broker.AsElevationRequired(oerr); isElev && d.onEvent != nil {
-						d.onEvent("privilegeRequired", map[string]any{
-							"needsElevation": true,
-							"target":         elevErr.Target,
-							"reason":         elevErr.Reason,
-							"source":         "autopilot_order",
-						})
+					filledSL := anchorPx * (1.0 - sig.StopLossPct)
+					if filledSL > nextTrailingStop {
+						nextTrailingStop = filledSL
 					}
 				}
-			} else if qty <= 0 {
-				// NEVER silently drop a BUY signal when available cash / budget cannot afford 1 minimum lot!
-				minLotCost := sizingUnit
-				lotLabel := "最小交易单位"
-				if bot.Market == types.MarketCNStock || bot.Market == types.MarketHKStock {
-					minLotCost = sizingUnit * 100.0
-					lotLabel = "100 股（1手）"
-				} else if isMTLot {
-					minLotCost = sizingUnit * 0.01
-					lotLabel = "0.01 手"
+			} else {
+				orderErrMsg = oerr.Error()
+				if elevErr, isElev := broker.AsElevationRequired(oerr); isElev && d.onEvent != nil {
+					d.onEvent("privilegeRequired", map[string]any{
+						"needsElevation": true,
+						"target":         elevErr.Target,
+						"reason":         elevErr.Reason,
+						"source":         "autopilot_order",
+					})
 				}
-				skipCategory = "INSUFFICIENT_LOT"
-				skipDetail = fmt.Sprintf("策略触发买点，但当前可用买力/单票预算不足买入%s（约需 ¥%.0f，当前可配 ¥%.0f），已跳过下单以免废单",
-					lotLabel, minLotCost, math.Max(0, deltaVal))
-				sig.Reason = skipDetail
-				d.appendThrottledBotAudit(botID, "INSUFFICIENT_LOT", "WARN", fmt.Sprintf("[%s] %s", bot.Symbol, skipDetail))
 			}
 		} else if curQty > 1e-8 {
 			skipCategory = "HOLDING_PROTECT"
@@ -1424,8 +1546,19 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				}
 			}
 		} else {
+			// NEVER silently drop a BUY signal when even dynamic borrowing cannot afford 1 minimum lot!
 			skipCategory = "INSUFFICIENT_LOT"
-			skipDetail = fmt.Sprintf("策略触发买点，但当前可用买力或单票风控上限偏紧（可配 ¥%.0f），暂未下单", math.Max(0, deltaVal))
+			switch buyPlan.CapCause {
+			case "RISK_CAP":
+				skipDetail = fmt.Sprintf("策略触发买点，但 %s 约需 ¥%.0f，超过当前风控单笔/单票上限（¥%.0f），为严守本金风控暂未下单；可切换进取档或换低价 ETF",
+					buyPlan.LotLabel, buyPlan.MinLotCost, math.Max(0, buyPlan.MaxAllowed))
+			case "DEPLOY_CAP":
+				skipDetail = fmt.Sprintf("策略触发买点，但账户已有持仓接近当前档位总仓位上限（剩余可用额度不足 %s ¥%.0f），暂不加仓以免超配",
+					buyPlan.LotLabel, buyPlan.MinLotCost)
+			default:
+				skipDetail = fmt.Sprintf("策略触发买点，已尝试动态调配账户闲置资金，但总可用买力仍不足买入 %s（约需 ¥%.0f，当前最大可配 ¥%.0f），已跳过下单以免废单",
+					buyPlan.LotLabel, buyPlan.MinLotCost, math.Max(0, buyPlan.MaxAllowed))
+			}
 			sig.Reason = skipDetail
 			d.appendThrottledBotAudit(botID, "INSUFFICIENT_LOT", "WARN", fmt.Sprintf("[%s] %s", bot.Symbol, skipDetail))
 		}

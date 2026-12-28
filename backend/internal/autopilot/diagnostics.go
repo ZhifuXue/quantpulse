@@ -219,6 +219,7 @@ func (d *Daemon) BuildTradeHealthReport(ctx context.Context, brokerID string, ac
 		totErrorCycles   int64
 		totOrdersPlaced  int64
 		unaffordableSyms []string
+		suboptimalSlots  []string
 		lastBotIssueAt   int64
 		lastBotIssueMsg  string
 	)
@@ -245,6 +246,11 @@ func (d *Daemon) BuildTradeHealthReport(ctx context.Context, brokerID string, ac
 	if bpAvail <= 0 {
 		bpAvail = acct.Cash
 	}
+	equityAvail := acct.Equity
+	if equityAvail <= 0 {
+		equityAvail = bpAvail
+	}
+	rcfg := d.guardian.Config()
 
 	digests := make([]types.BotHealthDigest, 0, len(brokerBots))
 	for _, b := range brokerBots {
@@ -289,31 +295,41 @@ func (d *Daemon) BuildTradeHealthReport(ctx context.Context, brokerID string, ac
 		minLotCost := 0.0
 		affordable := true
 		if px > 0 && math.Abs(pos.Quantity) <= 1e-8 && b.Status == "running" {
-			unitN := types.BotUnitNotional(b.Market, b.Symbol, bid, px)
-			if unitN <= 0 {
-				unitN = px
-			}
-			switch b.Market {
-			case types.MarketCNStock, types.MarketHKStock:
-				minLotCost = math.Round(unitN * 100.0 * 1.01)
-			case types.MarketUSStock:
-				minLotCost = math.Round(unitN * 1.01)
-			case types.MarketForex:
-				if bid == "mt4" || bid == "mt5" {
-					minLotCost = math.Round(unitN * 0.01 * 1.02)
+			minLotCost, _ = MinLotCostForSymbol(b.Market, b.Symbol, bid, px)
+			if minLotCost > 0 {
+				maxAccountLotCap := math.MaxFloat64
+				if bpAvail > 0 {
+					safeBP := bpAvail * 0.985
+					if b.Market == types.MarketCNStock && safeBP > 50 {
+						safeBP -= 10.0
+					}
+					if safeBP < maxAccountLotCap {
+						maxAccountLotCap = safeBP
+					}
 				}
-			}
-			effBudget := b.AllocatedCash
-			if bpAvail > 0 && (effBudget <= 0 || bpAvail < effBudget) {
-				effBudget = bpAvail
-			}
-			if minLotCost > 0 && effBudget > 0 && effBudget < minLotCost {
-				affordable = false
+				if equityAvail > 0 && rcfg.MaxSingleOrderPct > 0 {
+					capSingle := equityAvail * (rcfg.MaxSingleOrderPct / 100.0) * 0.985
+					if capSingle < maxAccountLotCap {
+						maxAccountLotCap = capSingle
+					}
+				}
+				if equityAvail > 0 && rcfg.MaxSymbolExposurePct > 0 {
+					capSym := equityAvail * (rcfg.MaxSymbolExposurePct / 100.0) * 0.985
+					if capSym < maxAccountLotCap {
+						maxAccountLotCap = capSym
+					}
+				}
 				lbl := b.DisplayName
 				if lbl == "" {
 					lbl = b.Symbol
 				}
-				unaffordableSyms = append(unaffordableSyms, fmt.Sprintf("%s（1手约需 ¥%.0f，当前可配 ¥%.0f）", lbl, minLotCost, effBudget))
+				if maxAccountLotCap != math.MaxFloat64 && maxAccountLotCap < minLotCost {
+					affordable = false
+					unaffordableSyms = append(unaffordableSyms, fmt.Sprintf("%s（1手约需 ¥%.0f，账户/风控可配 ¥%.0f）", lbl, minLotCost, math.Max(0, maxAccountLotCap)))
+				} else if b.AllocatedCash > 0 && b.AllocatedCash < minLotCost {
+					// Account CAN afford 1 lot via dynamic borrowing / rebalance, only the static equal split is too tight!
+					suboptimalSlots = append(suboptimalSlots, fmt.Sprintf("%s（1手约需 ¥%.0f，当前分配 ¥%.0f）", lbl, minLotCost, b.AllocatedCash))
+				}
 			}
 		}
 
@@ -401,7 +417,7 @@ func (d *Daemon) BuildTradeHealthReport(ctx context.Context, brokerID string, ac
 		botsCheck.Summary = fmt.Sprintf("%d 个策略已就绪，等待开盘自动唤醒", runningBots)
 	}
 
-	// 5. Affordability Check (100-share A-share/HK minimum lot)
+	// 5. Affordability Check (100-share A-share/HK minimum lot + dynamic budget balance)
 	affordCheck := types.TradeHealthCheck{
 		Key:    "affordability",
 		Label:  "资金与整手买入门槛",
@@ -409,18 +425,21 @@ func (d *Daemon) BuildTradeHealthReport(ctx context.Context, brokerID string, ac
 	}
 	if len(unaffordableSyms) > 0 {
 		affordCheck.Status = "warn"
-		affordCheck.Summary = fmt.Sprintf("%d 只标的当前资金不足买 1 手（100股）", len(unaffordableSyms))
+		affordCheck.Summary = fmt.Sprintf("%d 只标的当前账户可用资金/风控上限不足买 1 手（100股）", len(unaffordableSyms))
 		affordCheck.Detail = "触发买点也会被安全跳过以免废单：" + strings.Join(unaffordableSyms, "；") + "。建议换用低价 ETF（如沪深300ETF）或适当减少同时托管股票数量。"
+	} else if len(suboptimalSlots) > 0 {
+		affordCheck.Status = "warn"
+		affordCheck.Summary = fmt.Sprintf("%d 只标的单票均分预算不足 1 手，但账户总资金足够（可一键最优重算）", len(suboptimalSlots))
+		affordCheck.Detail = "盘中触发买点时系统会自动借调空仓标的闲置资金补足 100 股，也可点击「一键最优重算预算」立即按整手最优重排：" + strings.Join(suboptimalSlots, "；")
 	} else if bpAvail <= 0 && len(positions) == 0 && runningBots > 0 && brokerOnline {
 		affordCheck.Status = "warn"
 		affordCheck.Summary = "可用资金为 ¥0，无法开新仓"
 		affordCheck.Detail = "请确认券商账户中有可用资金或已正确同步余额。"
 	} else {
-		affordCheck.Summary = fmt.Sprintf("可用资金 ¥%.0f，全部监控标的满足最小建仓门槛", bpAvail)
+		affordCheck.Summary = fmt.Sprintf("可用资金 ¥%.0f，全部监控标的满足最小建仓门槛（盘中支持动态借调闲置资金）", bpAvail)
 	}
 
 	// 6. Risk Guardian & Today's Preserved Issues Check
-	rcfg := d.guardian.Config()
 	riskCheck := types.TradeHealthCheck{
 		Key:    "risk",
 		Label:  "风控守卫与今日报错记录",
@@ -558,8 +577,20 @@ func (d *Daemon) BuildTradeHealthReport(ctx context.Context, brokerID string, ac
 			rep.Headline = fmt.Sprintf("当前有 %d 只标的可用资金不足买入 100 股（1手）", len(unaffordableSyms))
 			rep.Explanation = affordCheck.Detail
 		}
-		rep.ActionHint = "可切换更亲民的低价 ETF 或减少同时托管标的数以集中资金"
-		rep.ActionType = "start_autopilot"
+		if len(suboptimalSlots) > 0 && len(unaffordableSyms) == 0 {
+			rep.ActionHint = "点击右侧「一键最优重算预算」，自动把账户总预算按整手门槛动态调配到最优"
+			rep.ActionType = "optimize_budget"
+		} else {
+			rep.ActionHint = "可切换更亲民的低价 ETF 或减少同时托管标的数以集中资金"
+			rep.ActionType = "start_autopilot"
+		}
+	case len(suboptimalSlots) > 0:
+		rep.Verdict = "warning_skipped"
+		rep.VerdictBadge = "🟡 单票预算均分偏紧（一键重算即可最优分配）"
+		rep.Headline = fmt.Sprintf("有 %d 只标的单票均分预算不足 1 手，但账户总资金足够整手建仓", len(suboptimalSlots))
+		rep.Explanation = affordCheck.Detail
+		rep.ActionHint = "点击右侧「一键最优重算预算」，立即按整手门槛将总预算调配到最优"
+		rep.ActionType = "optimize_budget"
 	case totOpenCycles == 0 && isPostOpenWeekday:
 		rep.Verdict = "warning_idle"
 		rep.VerdictBadge = "🟡 今日盘中未运行巡检（0 次心跳）"

@@ -56,6 +56,7 @@ interface Props {
   ) => Promise<{ cached?: boolean; offlineReason?: string } | void>;
   onWakeBroker?: () => Promise<void>;
   onChangeRiskProfile: (profile: 'conservative' | 'balanced' | 'aggressive') => Promise<void>;
+  onRebalanceBudgets?: () => Promise<void>;
   onRefreshPlan: () => Promise<void>;
   onOpenSymbol: (symbol: string) => void;
   onBotAction: (id: string, action: 'start' | 'pause' | 'run_once') => Promise<void>;
@@ -274,6 +275,7 @@ export const CommandCenter: React.FC<Props> = ({
   onSwitchAccount,
   onWakeBroker,
   onChangeRiskProfile,
+  onRebalanceBudgets,
   onRefreshPlan,
   onOpenSymbol,
   onBotAction,
@@ -287,6 +289,7 @@ export const CommandCenter: React.FC<Props> = ({
   const [switchingBroker, setSwitchingBroker] = useState(false);
   const [refreshingLive, setRefreshingLive] = useState(false);
   const [wakingBroker, setWakingBroker] = useState(false);
+  const [rebalancingBudgets, setRebalancingBudgets] = useState(false);
   const [tradeHealth, setTradeHealth] = useState<TradeHealthReport | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const healthReqIdRef = useRef<number>(0);
@@ -338,7 +341,10 @@ export const CommandCenter: React.FC<Props> = ({
   const botTelemetrySig = useMemo(
     () =>
       accountBots
-        .map((b) => `${b.id}:${b.status}:${b.todayOpenCycles || 0}:${b.todayErrorCycles || 0}:${b.todaySkippedCycles || 0}:${b.tradesExecuted || 0}`)
+        .map(
+          (b) =>
+            `${b.id}:${b.status}:${Math.round(b.allocatedCash || 0)}:${b.todayOpenCycles || 0}:${b.todayErrorCycles || 0}:${b.todaySkippedCycles || 0}:${b.tradesExecuted || 0}`
+        )
         .join('|'),
     [accountBots]
   );
@@ -362,6 +368,17 @@ export const CommandCenter: React.FC<Props> = ({
       if (healthReqIdRef.current === reqId) {
         setHealthLoading(false);
       }
+    }
+  };
+
+  const handleRebalanceBudgetsClick = async () => {
+    if (!onRebalanceBudgets || rebalancingBudgets) return;
+    setRebalancingBudgets(true);
+    try {
+      await onRebalanceBudgets();
+      await runTradeHealthCheck(false, false);
+    } finally {
+      setRebalancingBudgets(false);
     }
   };
 
@@ -878,6 +895,18 @@ export const CommandCenter: React.FC<Props> = ({
                       调整标的/启动托管 →
                     </button>
                   )}
+                  {tradeHealth.actionType === 'optimize_budget' && onRebalanceBudgets && (
+                    <button
+                      type="button"
+                      id="btn-health-rebalance-budgets"
+                      className="qp-btn qp-btn-sm qp-btn-primary"
+                      disabled={rebalancingBudgets}
+                      onClick={handleRebalanceBudgetsClick}
+                      title="按每只股票 100 股（1手）门槛将总预算动态水桶重排到最优"
+                    >
+                      {rebalancingBudgets ? '重算预算中...' : '✨ 一键最优重算预算'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     id="btn-run-trade-health"
@@ -1015,12 +1044,25 @@ export const CommandCenter: React.FC<Props> = ({
             </h2>
             <div className="pf-card-sub">
               {accountBots.length > 0
-                ? '仅显示当前所选账户的策略；休市时自动静默休眠，开盘瞬间自动唤醒执行'
+                ? '仅显示当前所选账户的策略；盘中触发买点支持动态借调空仓标的闲置资金补足整手，休市时自动静默休眠'
                 : `当前【${accountLabel}】暂无托管策略；开启后将在这里实时显示信号、仓位与止损保护线`}
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {accountBots.length >= 2 && onRebalanceBudgets && (
+              <button
+                type="button"
+                id="btn-rebalance-budgets"
+                className="qp-btn qp-btn-sm"
+                style={{ borderColor: 'var(--accent)', color: 'var(--accent)', fontWeight: 600 }}
+                disabled={rebalancingBudgets}
+                onClick={handleRebalanceBudgetsClick}
+                title="按每只股票 100 股（1手）门槛将总预算动态水桶重排到最优，绝不浪费小额资金"
+              >
+                {rebalancingBudgets ? '重算中...' : '✨ 一键最优重算预算'}
+              </button>
+            )}
             {accountBots.length > 0 &&
               (confirmStopAll ? (
                 <div className="pf-inline-confirm">
@@ -1178,6 +1220,14 @@ export const CommandCenter: React.FC<Props> = ({
                     <div className="pf-bar-track">
                       <div className="pf-bar-fill" style={{ width: `${fillPct}%` }} />
                     </div>
+                    {invested <= 0 &&
+                      livePx > 0 &&
+                      (b.market === 'CN_STOCK' || b.market === 'HK_STOCK') &&
+                      budget < livePx * 100 * 1.015 && (
+                        <div style={{ marginTop: 4, fontSize: 11, color: 'var(--warn, #d97706)', lineHeight: 1.4 }}>
+                          💡 单手约需 {money(Math.ceil(livePx * 100 * 1.015))} · 盘中买点将自动借调空仓标的闲置预算补足 100 股
+                        </div>
+                      )}
                   </div>
 
                   {/* Live Signal, Plain-Chinese Reason & Today's Telemetry */}

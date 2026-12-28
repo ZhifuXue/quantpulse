@@ -465,7 +465,7 @@ func (s *Server) AutoStartFullAutopilotForBroker(
 		}
 	})
 
-	// 4. Compute live capital allocation matched to user's selected risk profile
+	// 4. Compute optimal lot-aware capital allocation matched to user's selected risk profile
 	totalEq := 100000.0
 	if acct != nil {
 		if acct.Equity > 0 {
@@ -482,6 +482,39 @@ func (s *Server) AutoStartFullAutopilotForBroker(
 	if perCap < 100 {
 		perCap = deployCap
 	}
+
+	posValByCanon := make(map[string]float64, len(positions))
+	for _, p := range positions {
+		if math.Abs(p.Quantity) > 1e-8 {
+			ck := market.CanonicalSymbol(p.Symbol, p.Market)
+			mv := p.MarketValue
+			if mv <= 0 && p.CurrentPrice > 0 {
+				mv = math.Abs(p.Quantity) * p.CurrentPrice
+			}
+			posValByCanon[ck] = mv
+		}
+	}
+	qCtx, qCancel := context.WithTimeout(context.Background(), 4*time.Second)
+	budgetSlots := make([]autopilot.BudgetSlot, 0, len(targets))
+	for i, t := range targets {
+		px := 0.0
+		if q, qerr := s.Router.GetQuote(qCtx, t.Symbol, ""); qerr == nil && q.Price > 0 {
+			px = q.Price
+		}
+		minLot, _ := autopilot.MinLotCostForSymbol(t.Market, t.Symbol, bid, px)
+		ck := market.CanonicalSymbol(t.Symbol, t.Market)
+		budgetSlots = append(budgetSlots, autopilot.BudgetSlot{
+			Key:        ck,
+			Symbol:     t.Symbol,
+			Name:       t.Name,
+			Market:     t.Market,
+			MinLotCost: minLot,
+			HeldValue:  posValByCanon[ck],
+			Priority:   i,
+		})
+	}
+	qCancel()
+	optimalBudgets := autopilot.ComputeOptimalLotBudgets(deployCap, totalEq, recRisk.MaxSymbolExposurePct, budgetSlots)
 
 	// 5. Preserve ANY existing user/running bots on this broker (never wipe ratcheted TrailingStopPrice,
 	// custom script bindings, or execution history when reconnecting!), while adding guardianship for newly discovered holdings.
@@ -515,6 +548,10 @@ func (s *Server) AutoStartFullAutopilotForBroker(
 			if disp == "" || disp == p.Symbol {
 				disp = s.lookupDisplayName(p.Symbol)
 			}
+			alloc := optimalBudgets[ck]
+			if alloc <= 0 {
+				alloc = math.Max(perCap, posValByCanon[ck])
+			}
 			bot, err := s.Daemon.CreateBot(autopilot.CreateBotRequest{
 				Name:            fmt.Sprintf("%s · 全自动智驾托管", disp),
 				BrokerID:        bid,
@@ -524,7 +561,7 @@ func (s *Server) AutoStartFullAutopilotForBroker(
 				PollIntervalSec: preset.RecommendedPollSec,
 				StrategyID:      "symbol_apex_fusion",
 				RiskLevel:       riskLevel,
-				AllocatedCash:   perCap,
+				AllocatedCash:   alloc,
 				UseAI:           useAI,
 				AutoStart:       true,
 			})
@@ -552,6 +589,11 @@ func (s *Server) AutoStartFullAutopilotForBroker(
 			if disp == "" || disp == t.Symbol {
 				disp = s.lookupDisplayName(t.Symbol)
 			}
+			ck := market.CanonicalSymbol(t.Symbol, t.Market)
+			alloc := optimalBudgets[ck]
+			if alloc <= 0 {
+				alloc = perCap
+			}
 			bot, err := s.Daemon.CreateBot(autopilot.CreateBotRequest{
 				Name:            fmt.Sprintf("%s · 全自动智驾托管", disp),
 				BrokerID:        bid,
@@ -561,7 +603,7 @@ func (s *Server) AutoStartFullAutopilotForBroker(
 				PollIntervalSec: preset.RecommendedPollSec,
 				StrategyID:      "symbol_apex_fusion",
 				RiskLevel:       riskLevel,
-				AllocatedCash:   perCap,
+				AllocatedCash:   alloc,
 				UseAI:           useAI,
 				AutoStart:       true,
 			})
