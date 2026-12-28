@@ -286,7 +286,9 @@ st, pl = req("/api/autopilot/plan?brokerId=paper&riskProfile=conservative")
 assert st == 200 and pl["ok"] and len(pl["plan"].get("capitalGuards") or []) >= 4 and len(pl["plan"].get("items") or []) >= 1, f"trading plan failed: {st} {pl}"
 st, rp2 = req("/api/autopilot/risk-profile", "POST", {"riskProfile": "balanced", "brokerId": "paper"})
 assert st == 200 and rp2["ok"] and rp2["risk"]["maxDrawdownPct"] == 9.5, f"risk-profile restore failed: {st} {rp2}"
-print(f"  [PASS] Risk-profile lever & next-open trading plan verified ({len(pl['plan']['items'])} planned items, {len(pl['plan']['capitalGuards'])} shields)")
+st, th = req("/api/diagnostics/trade-health?brokerId=paper&probe=1")
+assert st == 200 and th["ok"] and th["health"]["probedLive"] and len(th["health"].get("checks") or []) == 5 and th["health"]["verdict"], f"trade-health failed: {st} {th}"
+print(f"  [PASS] Risk-profile lever, next-open trading plan & 5-point live trade-health diagnostics verified ({th['health']['verdictBadge']})")
 
 # Test Manual Override Endpoints (stop-all without kill-switch, 1-click close position, HK integer shares, cancel-order guard, paper reset)
 st, sa = req("/api/bots/stop-all", "POST", {"deleteAll": False})

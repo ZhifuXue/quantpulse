@@ -526,12 +526,54 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 }
 
 func plainSignalText(raw string) string {
+	return PlainSignalReason(raw)
+}
+
+// PlainSignalReason translates internal strategy jargon (ER, skew, fractal dimension, specialist codenames)
+// into clear, jargon-free everyday Chinese so users immediately understand WHY a strategy waited or acted.
+func PlainSignalReason(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "多专家融合信号确认"
+		return "策略正在盯盘等待高胜率信号"
 	}
-	if len([]rune(s)) > 48 {
-		return string([]rune(s)[:48]) + "..."
+	switch {
+	case strings.Contains(s, "熊市趋势避险拦截诱多反抽"):
+		return "当前处于下跌/弱势趋势中，策略主动空仓避险，防止盲目抄底被套"
+	case strings.Contains(s, "极度绞肉震荡拦截"):
+		return "当前股价上下反复拉锯噪音过大，策略主动空仓避免来回挨打"
+	case strings.Contains(s, "多专家巡航待机"):
+		return "今日走势以横盘或偏弱震荡为主，未出现放量突破或超卖低吸买点，继续空仓等待"
+	case strings.Contains(s, "弱势空头趋势"):
+		return "股价仍处于长期均线下方，未形成稳健上升趋势，暂不盲目抄底"
+	case strings.Contains(s, "混沌湍流过滤"):
+		return "当前盘面波动杂乱无明确方向，策略过滤杂波、耐心等待清晰趋势"
+	case strings.Contains(s, "涨停封板拒追"):
+		return "股价接近涨停，为防炸板与 T+1 被套，策略自动拒绝追高"
+	case strings.Contains(s, "涨停封板惜售"):
+		return "持仓股强势封板，策略自动锁仓惜售，继续放大盈利"
+	case strings.Contains(s, "防追高护盾"):
+		return s
+	case strings.Contains(s, "开盘90秒"):
+		return s
+	case strings.Contains(s, "防亏冷静期"):
+		return s
+	case strings.Contains(s, "防同周期反复磨损"):
+		return s
+	case strings.Contains(s, "防重复委托锁"):
+		return s
+	case strings.Contains(s, "监控半方差偏度") || strings.Contains(s, "dVol=") || strings.Contains(s, "半方差"):
+		return "当前涨跌动能尚不占优、波动结构未形成强突破，继续空仓耐心等待买点"
+	case strings.Contains(s, "熊市浴火凤凰") || strings.Contains(s, "恐慌两阶段"):
+		return "检测到超跌衰竭后的反转买点，符合低吸建仓条件"
+	case strings.Contains(s, "专家共振") || strings.Contains(s, "主核[") || strings.Contains(s, "副核["):
+		return "多因子趋势与量价共振触发高胜率买点"
+	case strings.Contains(s, "多专家共识持有") || strings.Contains(s, "空头共识持有"):
+		return "趋势仍健康，继续持有并动态上移止损保护线"
+	case strings.Contains(s, "多专家离场") || strings.Contains(s, "止盈") || strings.Contains(s, "回补"):
+		return "趋势转弱或达到止盈条件，触发保护性卖出"
+	}
+	if len([]rune(s)) > 58 {
+		return string([]rune(s)[:58]) + "..."
 	}
 	return s
 }

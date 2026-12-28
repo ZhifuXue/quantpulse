@@ -456,7 +456,7 @@
         <div class="cta-top">
           <div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
-              <span class="tag tag-blue mono" id="ver-badge">v1.5.4</span>
+              <span class="tag tag-blue mono" id="ver-badge">v1.5.5</span>
               <span class="tag tag-green">零门槛 · 自带免费模拟盘</span>
               <span class="tag" id="detected-os">正在识别您的电脑系统...</span>
             </div>
@@ -476,7 +476,7 @@
       <!-- QP-DOC-STAMP-START -->
       <div class="sync-strip">
         <span class="tag tag-green">文档随发版自动同步</span>
-        <span id="guide-sync-meta" class="mono">v1.5.4 · 支持 9 大交易接口 · 6 套官方桥接 · 8 大原生策略 / 12 专核 · 12 大 AI 模型</span>
+        <span id="guide-sync-meta" class="mono">v1.5.5 · 支持 9 大交易接口 · 6 套官方桥接 · 8 大原生策略 / 12 专核 · 12 大 AI 模型</span>
         <span style="font-size:12px;">每次构建自动校验 <span class="mono">docs/index.html</span> 与 <span class="mono">README.md</span> 接入说明</span>
       </div>
       <!-- QP-DOC-STAMP-END -->
@@ -946,6 +946,10 @@ python quantpulse_ptrade_bridge.py --signal-dir C:\QuantPulse_PTrade --port 1866
         <details class="faq-item" open>
           <summary>Q6：连了真钱账户，如果重打开软件时券商还没登录、中途切换/更新策略，怎么保证资金安全不误下单？</summary>
           <p>软件内置多重真金白银防线：① <strong>未登录绝不假冒在线、绝不丢持仓</strong>：重打开软件若券商客户端尚未打开或会话超时锁屏，首页直接保留你的真实持仓并明确标示<strong>「🟡 上次离线快照 · 券商未登录在线」</strong>（附<strong>「⚡ 一键唤醒/重连券商」</strong>按钮，绝不把你踢回模拟盘，也绝不在未登录或持仓读取异常时盲目发单）；一旦你登录券商软件，后台秒级无感恢复<strong>「🟢 实盘已直连」</strong>；② <strong>中途换策略/改档位不断档</strong>：原地热切换策略或修改脚本时，完整继承已上移的<strong>保本锁盈止损线</strong>与防重单冷却期，对已有持仓持续守护不漏管、对轮换出的空仓自动安全暂停；③ <strong>硬风控死锁 + 紧急全停</strong>：绝不要提币权限，所有委托必过 T+1、整手、合约乘数及最大回撤硬风控，顶栏常驻<strong>「紧急全部停止」</strong>一键全停。</p>
+        </details>
+        <details class="faq-item" open>
+          <summary>Q7：开市一天一单没下，我怎么知道是因为没好机会，还是软件/券商出了故障？</summary>
+          <p><strong>首页 1 秒一眼分清，绝不用盲猜：</strong>在首页<strong>「今日未下单原因诊断」</strong>卡片中，系统会实时给出明确结论——<strong>「🟢 系统 100% 正常 · 今日主动空仓等机会」</strong>（显示今日盘中真实巡检次数、行情/券商/100股门槛/风控 5 项全绿且 0 次报错，并在每只股票卡片下用大白话写明今日为何观望）、<strong>「🟡 曾出买点但被资金不足 1 手或防追高/冷静期护盾拦截」</strong>，或<strong>「🔴 检测到异常阻碍下单」</strong>（例如券商未登录、需管理员权限或风控熔断，并保留当日所有报错时间线，绝不会被下一次观望抹掉）。随时可点<strong>「🩺 一键链路自检（不发真单）」</strong>，零资金消耗 2 秒实测全链路！</p>
         </details>
       </div>
     </section>

@@ -24,6 +24,7 @@ import type {
   Position,
   Quote,
   RiskConfig,
+  TradeHealthReport,
   TradingPlanSnapshot,
   WatchlistItem,
 } from '../types/quant';
@@ -261,6 +262,7 @@ export const CommandCenter: React.FC<Props> = ({
   quotes,
   watchlist,
   brokers,
+  risk,
   riskProfile,
   riskChanging,
   tradingPlan,
@@ -285,6 +287,9 @@ export const CommandCenter: React.FC<Props> = ({
   const [switchingBroker, setSwitchingBroker] = useState(false);
   const [refreshingLive, setRefreshingLive] = useState(false);
   const [wakingBroker, setWakingBroker] = useState(false);
+  const [tradeHealth, setTradeHealth] = useState<TradeHealthReport | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const healthReqIdRef = useRef<number>(0);
   const [sortKey, setSortKey] = useState<SortKey>('value');
   const [orderFilter, setOrderFilter] = useState<OrderFilter>('all');
   const [confirmPosKey, setConfirmPosKey] = useState<string>('');
@@ -329,6 +334,41 @@ export const CommandCenter: React.FC<Props> = ({
     () => (orders || []).filter((o) => (o.brokerId || 'paper').toLowerCase() === activeBrokerId.toLowerCase()),
     [orders, activeBrokerId]
   );
+
+  const botTelemetrySig = useMemo(
+    () =>
+      accountBots
+        .map((b) => `${b.id}:${b.status}:${b.todayOpenCycles || 0}:${b.todayErrorCycles || 0}:${b.todaySkippedCycles || 0}:${b.tradesExecuted || 0}`)
+        .join('|'),
+    [accountBots]
+  );
+
+  const runTradeHealthCheck = async (probe: boolean, announce = false) => {
+    const reqId = ++healthReqIdRef.current;
+    setHealthLoading(true);
+    try {
+      const res = await api.getTradeHealth(activeBrokerId, probe);
+      if (healthReqIdRef.current === reqId && res.ok && res.health) {
+        setTradeHealth(res.health);
+        if (announce) {
+          onNotify(`交易链路体检完成：${res.health.verdictBadge}`);
+        }
+      }
+    } catch (e: unknown) {
+      if (announce) {
+        onNotify(`自检暂未完成：${e instanceof Error ? e.message : String(e)}`);
+      }
+    } finally {
+      if (healthReqIdRef.current === reqId) {
+        setHealthLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    runTradeHealthCheck(false, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBrokerId, botTelemetrySig, accountOrders.length, risk.killSwitchActive, portfolioCached]);
 
   const realBrokers = brokers.filter((b) => {
     if (b.id === 'paper') return false;
@@ -788,6 +828,124 @@ export const CommandCenter: React.FC<Props> = ({
           ))}
         </div>
 
+        {/* Live Trade-Health Verdict: Instantly tells the user "No Setup" vs "Blocked/Bug" */}
+        {tradeHealth && (() => {
+          const healthTone =
+            tradeHealth.verdict === 'error_blocked'
+              ? 'error'
+              : tradeHealth.verdict === 'warning_skipped' || tradeHealth.verdict === 'warning_idle'
+                ? 'warn'
+                : 'ok';
+          const badgeTone = healthTone === 'error' ? 'red' : healthTone === 'warn' ? 'amber' : 'green';
+          return (
+            <div className={`pf-health-box ${healthTone}`} id="panel-trade-health">
+              <div className="pf-health-top">
+                <div style={{ flex: 1, minWidth: 230 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)' }}>
+                      🩺 今日未下单原因诊断（没机会 vs 有故障）
+                    </span>
+                    <span className={`qp-tag ${badgeTone}`} id="badge-trade-health-verdict">
+                      {tradeHealth.verdictBadge}
+                    </span>
+                    {tradeHealth.probedLive && (
+                      <span className="qp-tag blue" style={{ fontSize: 10.5 }}>
+                        已实时实测 · {formatClock(tradeHealth.checkedAt)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="pf-health-headline">{tradeHealth.headline}</div>
+                  <div className="pf-health-desc">{tradeHealth.explanation}</div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  {tradeHealth.actionType === 'wake_broker' && isRealMode && (
+                    <button
+                      type="button"
+                      className="qp-btn qp-btn-sm qp-btn-primary"
+                      disabled={wakingBroker}
+                      onClick={handleWakeBrokerClick}
+                    >
+                      {wakingBroker ? '唤醒中...' : '⚡ 一键唤醒/重连券商'}
+                    </button>
+                  )}
+                  {tradeHealth.actionType === 'unlock_risk' && (
+                    <button type="button" className="qp-btn qp-btn-sm qp-btn-danger" onClick={() => onJumpTab('risk')}>
+                      前往解除风控 →
+                    </button>
+                  )}
+                  {tradeHealth.actionType === 'start_autopilot' && (
+                    <button type="button" className="qp-btn qp-btn-sm qp-btn-primary" onClick={() => onJumpTab('autopilot')}>
+                      调整标的/启动托管 →
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    id="btn-run-trade-health"
+                    className="qp-btn qp-btn-sm"
+                    disabled={healthLoading}
+                    onClick={() => runTradeHealthCheck(true, true)}
+                    title="零资金消耗，2秒实测行情、券商连接、100股门槛与风控是否完全畅通"
+                  >
+                    {healthLoading ? '实测体检中...' : '🩺 一键链路自检（不发真单）'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pf-health-chips">
+                {tradeHealth.checks.map((c) => (
+                  <span key={c.key} className={`pf-health-chip ${c.status}`} title={c.detail || c.summary}>
+                    <span>{c.status === 'ok' ? '✅' : c.status === 'warn' ? '⚠️' : '❌'}</span>
+                    <span>{c.label}</span>
+                  </span>
+                ))}
+                <span className="pf-health-chip" style={{ fontWeight: 500 }}>
+                  今日盘中巡检 <strong>{tradeHealth.todayOpenCycles}</strong> 次 · 观望{' '}
+                  <strong>{tradeHealth.todayHoldCycles}</strong> · 买点{' '}
+                  <strong>{tradeHealth.todayBuySignals}</strong> · 跳过{' '}
+                  <strong>{tradeHealth.todaySkippedCycles}</strong> · 报错{' '}
+                  <strong>{tradeHealth.todayErrorCycles}</strong>
+                </span>
+              </div>
+
+              <details
+                className="pf-health-drawer"
+                open={healthTone === 'error' || (tradeHealth.recentIssues && tradeHealth.recentIssues.length > 0 && healthTone === 'warn')}
+              >
+                <summary>
+                  📋 查看 5 项实盘体检明细与今日异常/拦截记录
+                  {tradeHealth.recentIssues && tradeHealth.recentIssues.length > 0
+                    ? `（今日共 ${tradeHealth.recentIssues.length} 条记录）`
+                    : '（今日 0 次系统异常）'}
+                </summary>
+                <div className="pf-health-detail-list">
+                  {tradeHealth.checks.map((c) => (
+                    <div key={c.key} className="pf-health-detail-row">
+                      <strong>
+                        {c.status === 'ok' ? '✅' : c.status === 'warn' ? '⚠️' : '❌'} {c.label}：
+                      </strong>
+                      <span>{c.summary}</span>
+                      {c.detail && <div style={{ marginTop: 2, opacity: 0.9 }}>{c.detail}</div>}
+                    </div>
+                  ))}
+                  {tradeHealth.recentIssues && tradeHealth.recentIssues.length > 0 && (
+                    <div className="pf-health-detail-row" style={{ borderColor: 'rgba(245, 158, 11, 0.35)' }}>
+                      <strong>📌 今日拦截/报错时间线：</strong>
+                      {tradeHealth.recentIssues.slice(0, 6).map((iss, idx) => (
+                        <div key={idx} style={{ marginTop: 3 }}>
+                          <span className="mono" style={{ marginRight: 6 }}>
+                            {formatClock(iss.timestamp) || iss.timeStr}
+                          </span>
+                          <span>{iss.message}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </details>
+            </div>
+          );
+        })()}
+
         {planLoading && !tradingPlan ? (
           <div style={{ padding: '14px 4px', fontSize: 13, color: 'var(--text-muted)' }}>
             正在基于最新真实行情与多专家模型生成【{accountLabel}】开盘自动交易计划...
@@ -1022,7 +1180,7 @@ export const CommandCenter: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Live Signal & Protection Line */}
+                  {/* Live Signal, Plain-Chinese Reason & Today's Telemetry */}
                   <div className="pf-quant-signal">
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                       <span>
@@ -1030,10 +1188,33 @@ export const CommandCenter: React.FC<Props> = ({
                         {b.trailingStopPrice && b.trailingStopPrice > 0 ? ` · 🛡 止损线 ${formatPrice(b.trailingStopPrice)}` : ''}
                       </span>
                       <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                        {formatRelativeTime(b.lastRunAt)} · 已巡检 {b.cyclesRun || 0} 次
+                        {formatRelativeTime(b.lastRunAt)} · 累计巡检 {b.cyclesRun || 0} 次
                       </span>
                     </div>
-                    {b.lastError && <div className="pf-bot-err">提示：{b.lastError}</div>}
+                    {(b.lastNoTradeDetail || b.lastReason) && (
+                      <div className="pf-bot-why">
+                        {b.lastNoTradeDetail || b.lastReason}
+                      </div>
+                    )}
+                    {((b.todayOpenCycles || 0) > 0 || (b.todayErrorCycles || 0) > 0 || (b.todaySkippedCycles || 0) > 0) && (
+                      <div className="pf-bot-tele">
+                        <span>今日盘中巡检 {b.todayOpenCycles || 0} 次</span>
+                        <span>· 观望 {b.todayHoldCycles || 0}</span>
+                        <span>· 买点 {b.todayBuySignals || 0}</span>
+                        {(b.todaySkippedCycles || 0) > 0 && <span>· 跳过 {b.todaySkippedCycles}</span>}
+                        {(b.todayErrorCycles || 0) > 0 && (
+                          <span style={{ color: 'var(--danger)', fontWeight: 650 }}>
+                            · 报错 {b.todayErrorCycles}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {b.lastError && <div className="pf-bot-err">当前异常：{b.lastError}</div>}
+                    {!b.lastError && b.lastIssueReason && b.lastIssueReason !== (b.lastNoTradeDetail || b.lastReason) && (
+                      <div className="pf-bot-issue">
+                        今日曾记录受阻{b.lastIssueAt ? `（${formatClock(b.lastIssueAt)}）` : ''}：{b.lastIssueReason}
+                      </div>
+                    )}
                   </div>
 
                   {/* Direct Per-Script Manual Controls */}

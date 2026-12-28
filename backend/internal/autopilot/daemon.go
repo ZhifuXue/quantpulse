@@ -36,6 +36,7 @@ type Daemon struct {
 	stoppedDay      map[string]string     // botID -> YYYY-MM-DD (CST) when stopped out, prevents same-day revenge-trading
 	lastOrderAt     map[string]int64      // botID -> unix sec of last submitted live order (prevents duplicate order while broker fills!)
 	lastOrderSide   map[string]types.Side // botID -> side of last submitted live order
+	lastAuditErrAt  map[string]int64      // botID|category -> unix sec of last WARN audit log (throttles repetitive intraday alerts)
 
 	opMu      sync.Mutex
 	opCond    *sync.Cond
@@ -68,6 +69,7 @@ func NewDaemon(
 		stoppedDay:      make(map[string]string),
 		lastOrderAt:     make(map[string]int64),
 		lastOrderSide:   make(map[string]types.Side),
+		lastAuditErrAt:  make(map[string]int64),
 		stopCh:          make(chan struct{}),
 		onEvent:         onEvent,
 	}
@@ -647,7 +649,7 @@ func (d *Daemon) runAllActive() {
 					log.Printf("[daemon] recovered panic in RunBotOnce(%s): %v\n%s", botID, rec, string(debug.Stack()))
 				}
 			}()
-			ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
 			defer cancel()
 			_, _ = d.RunBotOnce(ctx, botID)
 		}(id)
@@ -812,13 +814,13 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	}
 	bars, barSrc, err := d.router.GetKlines(ctx, bot.Symbol, bot.Interval, 240, preferredSrc)
 	if err != nil || len(bars) < 25 {
-		d.recordBotErr(botID, fmt.Sprintf("行情拉取不足: %v", err))
+		d.recordBotErrCat(botID, "DATA_ERROR", fmt.Sprintf("行情拉取不足: %v", err), isClosedLive)
 		return bot, err
 	}
 	q, _ := d.router.GetQuote(ctx, bot.Symbol, preferredSrc)
 	// CRITICAL SAFETY: NEVER evaluate or place real-money orders using synthetic offline_sim prices!
 	if !isPaper && (barSrc == "offline_sim" || q.Source == "offline_sim") {
-		d.recordBotErr(botID, "实时行情通道暂不可用（已拒绝使用离线仿真价格交易，待行情恢复自动继续）")
+		d.recordBotErrCat(botID, "DATA_ERROR", "实时行情通道暂不可用（已拒绝使用离线仿真价格交易，待行情恢复自动继续）", isClosedLive)
 		return bot, fmt.Errorf("live market data offline for %s", bot.Symbol)
 	}
 	lastPrice := q.Price
@@ -826,7 +828,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		lastPrice = bars[len(bars)-1].Close
 	}
 	if math.IsNaN(lastPrice) || math.IsInf(lastPrice, 0) || lastPrice <= 0 {
-		d.recordBotErr(botID, "实时行情价格无效，跳过本次执行")
+		d.recordBotErrCat(botID, "DATA_ERROR", "实时行情价格无效，跳过本次执行", isClosedLive)
 		return bot, fmt.Errorf("invalid market price for %s", bot.Symbol)
 	}
 
@@ -839,16 +841,19 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 
 	ad, err := d.brokers.Get(bot.BrokerID)
 	if err != nil {
-		d.recordBotErr(botID, "未找到对应交易账户，请检查账户设置")
+		d.recordBotErrCat(botID, "BROKER_OFFLINE", "未找到对应交易账户，请检查账户设置", isClosedLive)
 		return bot, err
 	}
+	// Routine polling reads use WithSilentWin32Read so flat accounts NEVER steal Windows focus every 45s;
+	// actual order placement below still uses normal interactive ctx.
+	readCtx := broker.WithSilentWin32Read(ctx)
 	liveAccountFetched := false
-	acct, err := ad.GetAccount(ctx)
+	acct, err := ad.GetAccount(readCtx)
 	if err == nil {
 		liveAccountFetched = true
 	} else if !isPaper {
 		if elevErr, isElev := broker.AsElevationRequired(err); isElev {
-			d.recordBotErr(botID, elevErr.Reason)
+			d.recordBotErrCat(botID, "BROKER_OFFLINE", elevErr.Reason, isClosedLive)
 			if d.onEvent != nil {
 				d.onEvent("privilegeRequired", map[string]any{
 					"needsElevation": true,
@@ -860,11 +865,11 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			return bot, err
 		}
 		// Only attempt auto-reconnect while market is OPEN so closed-market sleep NEVER touches/wakes desktop brokerage windows!
-		if !isClosedLive && d.brokers.TryAutoReconnect(ctx, bot.BrokerID) {
+		if !isClosedLive && d.brokers.TryAutoReconnect(readCtx, bot.BrokerID) {
 			if d.onEvent != nil {
 				d.onEvent("brokers", d.brokers.ListProfiles())
 			}
-			acct, err = ad.GetAccount(ctx)
+			acct, err = ad.GetAccount(readCtx)
 			if err == nil {
 				liveAccountFetched = true
 			}
@@ -872,7 +877,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	}
 	if err != nil {
 		if elevErr, isElev := broker.AsElevationRequired(err); isElev {
-			d.recordBotErr(botID, elevErr.Reason)
+			d.recordBotErrCat(botID, "BROKER_OFFLINE", elevErr.Reason, isClosedLive)
 			if d.onEvent != nil {
 				d.onEvent("privilegeRequired", map[string]any{
 					"needsElevation": true,
@@ -891,7 +896,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				acct = types.AccountSnapshot{BrokerID: bot.BrokerID, Equity: bot.AllocatedCash, BuyingPower: bot.AllocatedCash}
 			}
 		} else {
-			d.recordBotErr(botID, "券商接口暂时离线，软件正在后台自动重连（请保持券商客户端处于登录状态）")
+			d.recordBotErrCat(botID, "BROKER_OFFLINE", fmt.Sprintf("券商接口暂时离线或未登录（%v），软件正在后台自动重连", err), false)
 			return bot, err
 		}
 	}
@@ -901,7 +906,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	var availQty float64
 	var avgCost float64
 	botCanon := market.CanonicalSymbol(bot.Symbol, bot.Market)
-	positions, perr := ad.GetPositions(ctx)
+	positions, perr := ad.GetPositions(readCtx)
 	if perr != nil && isClosedLive && !isPaper {
 		snap := d.store.Snapshot()
 		if cachedPos, hasPos := snap.LastDirectPositions[strings.ToLower(bot.BrokerID)]; hasPos {
@@ -918,7 +923,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	if perr != nil {
 		// CRITICAL SAFETY: NEVER proceed with curQty=0 when GetPositions fails!
 		// Treating a transient position-read hiccup as curQty=0 would wipe TrailingStopPrice and cause double-BUYs.
-		d.recordBotErr(botID, "实盘持仓读取暂时异常，已跳过本轮执行以防重复买入或重置止损线（下轮自动恢复）")
+		d.recordBotErrCat(botID, "BROKER_OFFLINE", "实盘持仓读取暂时异常，已跳过本轮执行以防重复买入或重置止损线（下轮自动恢复）", isClosedLive)
 		return bot, perr
 	}
 	if liveAccountFetched && !isPaper && ad.Profile().Mode != "live_sync" {
@@ -994,7 +999,11 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					d.stoppedDay[botID] = dayKey
 					d.stoppedDay[sKey] = dayKey
 					if cur, exists := d.bots[botID]; exists {
+						resetDailyTelemetryIfNeeded(cur, dayKey)
 						cur.CyclesRun++
+						cur.TodayOpenCycles++
+						cur.TodaySellSignals++
+						cur.TodayOrdersPlaced++
 						cur.TradesExecuted++
 						cur.LastRunAt = now.Unix()
 						cur.LastPrice = lastPrice
@@ -1008,13 +1017,15 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 						}
 						cur.LastSignal = "CLOSE"
 						cur.LastReason = stopDesc
+						cur.LastNoTradeCategory = "TRADED"
+						cur.LastNoTradeDetail = stopDesc
 						cur.LastError = ""
 						bot = *cur
 					}
 					d.mu.Unlock()
 					d.persistBots()
-					freshAcct, aerr := ad.GetAccount(ctx)
-					freshPos, fperr := ad.GetPositions(ctx)
+					freshAcct, aerr := ad.GetAccount(readCtx)
+					freshPos, fperr := ad.GetPositions(readCtx)
 					if !isPaper && aerr == nil && fperr == nil && ad.Profile().Mode != "live_sync" {
 						d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
 					}
@@ -1029,6 +1040,9 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 						d.onEvent("orders", d.store.Snapshot().Orders)
 					}
 					return bot, nil
+				} else {
+					d.recordBotErrCat(botID, "ORDER_ERROR", fmt.Sprintf("止损平仓触发但下单受阻：%v", oerr), false)
+					return bot, oerr
 				}
 			}
 		}
@@ -1056,7 +1070,11 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				d.stoppedDay[botID] = dayKey
 				d.stoppedDay[sKey] = dayKey
 				if cur, exists := d.bots[botID]; exists {
+					resetDailyTelemetryIfNeeded(cur, dayKey)
 					cur.CyclesRun++
+					cur.TodayOpenCycles++
+					cur.TodaySellSignals++
+					cur.TodayOrdersPlaced++
 					cur.TradesExecuted++
 					cur.LastRunAt = now.Unix()
 					cur.LastPrice = lastPrice
@@ -1069,13 +1087,15 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					}
 					cur.LastSignal = "CLOSE"
 					cur.LastReason = fmt.Sprintf("空头动态棘轮保护线触发平空 (%.4f >= %.4f)", lastPrice, nextTrailingStop)
+					cur.LastNoTradeCategory = "TRADED"
+					cur.LastNoTradeDetail = cur.LastReason
 					cur.LastError = ""
 					bot = *cur
 				}
 				d.mu.Unlock()
 				d.persistBots()
-				freshAcct, aerr := ad.GetAccount(ctx)
-				freshPos, fperr := ad.GetPositions(ctx)
+				freshAcct, aerr := ad.GetAccount(readCtx)
+				freshPos, fperr := ad.GetPositions(readCtx)
 				if !isPaper && aerr == nil && fperr == nil && ad.Profile().Mode != "live_sync" {
 					d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
 				}
@@ -1090,6 +1110,9 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					d.onEvent("orders", d.store.Snapshot().Orders)
 				}
 				return bot, nil
+			} else {
+				d.recordBotErrCat(botID, "ORDER_ERROR", fmt.Sprintf("空头止损平仓触发但下单受阻：%v", oerr), false)
+				return bot, oerr
 			}
 		}
 	}
@@ -1109,7 +1132,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	// Resolve strategy evaluator (built-in or custom JS/Python script)
 	sig, evalErr := d.evaluateStrategy(ctx, bot, bars, curWeight)
 	if evalErr != nil {
-		d.recordBotErr(botID, evalErr.Error())
+		d.recordBotErrCat(botID, "DATA_ERROR", evalErr.Error(), isClosedLive)
 		return bot, evalErr
 	}
 
@@ -1158,6 +1181,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			cur.TrailingStopPrice = nextTrailingStop
 			cur.LastSignal = planSig
 			cur.LastReason = planDesc
+			cur.LastNoTradeCategory = "MARKET_CLOSED"
+			cur.LastNoTradeDetail = planDesc
 			cur.LastError = ""
 			d.closedPlanBuilt[botID] = closedPlanKey(sess, cur)
 			bot = *cur
@@ -1169,6 +1194,11 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		}
 		return bot, nil
 	}
+
+	rawAction := sig.Action
+	shieldBlocked := false
+	skipCategory := ""
+	skipDetail := ""
 
 	// Anti-Loss Shield #3, #4, #5 & #6 on live BUY entries:
 	//  - Opening-bell 90s call-auction noise shield (09:30:00–09:31:30 CST for CN/HK BUY only; stop-loss SELLs still run at 09:30:00!)
@@ -1183,14 +1213,17 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		stoppedSym := d.stoppedDay[sKey]
 		d.mu.RUnlock()
 		if market.IsInOpeningNoiseWindow(bot.Market, nowUTC) {
+			shieldBlocked = true
 			sig.Action = "HOLD"
 			sig.TargetWeight = 0
 			sig.Reason = "🛡️ 开盘90秒集合竞价稳态保护：等待 09:31:30 价格稳定后自动逢低买入（止损单不受影响）"
 		} else if stoppedBot == todayKey || stoppedSym == todayKey {
+			shieldBlocked = true
 			sig.Action = "HOLD"
 			sig.TargetWeight = 0
 			sig.Reason = "🛡️ 防亏冷静期：该标的今日已触发止损离场，当日暂停重复买入，明日开盘自动恢复"
 		} else if lastBarTS > 0 && bot.LastExitBarTimestamp == lastBarTS {
+			shieldBlocked = true
 			sig.Action = "HOLD"
 			sig.TargetWeight = 0
 			sig.Reason = "🛡️ 防同周期反复磨损：本根K线刚完成平仓，等待下一根新K线确认后再评估建仓"
@@ -1201,10 +1234,15 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				chaseLimit = 6.5
 			}
 			if q.ChangePct >= chaseLimit {
+				shieldBlocked = true
 				sig.Action = "HOLD"
 				sig.TargetWeight = 0
 				sig.Reason = fmt.Sprintf("🛡️ 防追高护盾：当前已大涨 +%.2f%%，为防高开回落受 T+1 限制被套，放弃追高等待回踩", q.ChangePct)
 			}
+		}
+		if shieldBlocked {
+			skipCategory = "RISK_OR_SHIELD"
+			skipDetail = sig.Reason
 		}
 	}
 
@@ -1222,6 +1260,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		}
 		if !d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy, 60) {
 			sig.Reason = "🛡️ 防重复委托锁：存在近期已提交或未成交委托，等待券商回报同步，绝不重复买入"
+			skipCategory = "RISK_OR_SHIELD"
+			skipDetail = sig.Reason
 			break
 		}
 		if curQty < -1e-8 {
@@ -1357,12 +1397,37 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 						})
 					}
 				}
+			} else if qty <= 0 {
+				// NEVER silently drop a BUY signal when available cash / budget cannot afford 1 minimum lot!
+				minLotCost := sizingUnit
+				lotLabel := "最小交易单位"
+				if bot.Market == types.MarketCNStock || bot.Market == types.MarketHKStock {
+					minLotCost = sizingUnit * 100.0
+					lotLabel = "100 股（1手）"
+				} else if isMTLot {
+					minLotCost = sizingUnit * 0.01
+					lotLabel = "0.01 手"
+				}
+				skipCategory = "INSUFFICIENT_LOT"
+				skipDetail = fmt.Sprintf("策略触发买点，但当前可用买力/单票预算不足买入%s（约需 ¥%.0f，当前可配 ¥%.0f），已跳过下单以免废单",
+					lotLabel, minLotCost, math.Max(0, deltaVal))
+				sig.Reason = skipDetail
+				d.appendThrottledBotAudit(botID, "INSUFFICIENT_LOT", "WARN", fmt.Sprintf("[%s] %s", bot.Symbol, skipDetail))
 			}
-		} else if curQty > 1e-8 && sig.StopLossPct > 0 {
-			candSL := lastPrice * (1.0 - sig.StopLossPct)
-			if candSL > nextTrailingStop {
-				nextTrailingStop = candSL
+		} else if curQty > 1e-8 {
+			skipCategory = "HOLDING_PROTECT"
+			skipDetail = "已按目标仓位满配持有，继续移动止盈保护，暂无需加仓"
+			if sig.StopLossPct > 0 {
+				candSL := lastPrice * (1.0 - sig.StopLossPct)
+				if candSL > nextTrailingStop {
+					nextTrailingStop = candSL
+				}
 			}
+		} else {
+			skipCategory = "INSUFFICIENT_LOT"
+			skipDetail = fmt.Sprintf("策略触发买点，但当前可用买力或单票风控上限偏紧（可配 ¥%.0f），暂未下单", math.Max(0, deltaVal))
+			sig.Reason = skipDetail
+			d.appendThrottledBotAudit(botID, "INSUFFICIENT_LOT", "WARN", fmt.Sprintf("[%s] %s", bot.Symbol, skipDetail))
 		}
 	case "CLOSE", "SELL":
 		if !d.canExecuteBotOrder(botID) {
@@ -1404,6 +1469,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			}
 			if sellQty <= 1e-8 && bot.Market == types.MarketCNStock && curQty > 0 && availQty <= 1e-8 {
 				sig.Reason = "触发卖出信号，受 A 股 T+1 规则限制（今日买入明日可卖），明日开盘自动执行"
+				skipCategory = "RISK_OR_SHIELD"
+				skipDetail = sig.Reason
 			}
 			if sellQty > 1e-8 {
 				ordType, ordPx := cnClampedOrderSpec(bot.BrokerID, bot.Symbol, bot.Market, types.SideSell, lastPrice, q.PrevClose)
@@ -1435,6 +1502,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		} else if curQty < -1e-8 && sig.Action == "CLOSE" {
 			if !d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy, 45) {
 				sig.Reason = "🛡️ 防重复委托锁：45 秒内已有平空回补委托，等待券商回报同步"
+				skipCategory = "RISK_OR_SHIELD"
+				skipDetail = sig.Reason
 				break
 			}
 			coverQty := -curQty
@@ -1470,6 +1539,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		if curQty > 1e-8 {
 			if !d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell, 45) {
 				sig.Reason = "🛡️ 防重复委托锁：45 秒内已有避险平多委托，等待券商回报同步"
+				skipCategory = "RISK_OR_SHIELD"
+				skipDetail = sig.Reason
 				break
 			}
 			sellQty := curQty
@@ -1478,6 +1549,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			}
 			if sellQty <= 1e-8 && bot.Market == types.MarketCNStock && availQty <= 1e-8 {
 				sig.Reason = "触发避险平多信号，受 A 股 T+1 规则限制，明日开盘自动执行"
+				skipCategory = "RISK_OR_SHIELD"
+				skipDetail = sig.Reason
 				break
 			}
 			if sellQty > 1e-8 {
@@ -1589,22 +1662,67 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		}
 	}
 
-	now := time.Now().UTC().Unix()
+	nowTime := time.Now().UTC()
+	now := nowTime.Unix()
+	todayKey := market.CurrentTradingDayKey(nowTime)
+	plainWhy := PlainSignalReason(sig.Reason)
 	d.mu.Lock()
 	if cur, exists := d.bots[botID]; exists {
+		resetDailyTelemetryIfNeeded(cur, todayKey)
 		cur.CyclesRun++
+		cur.TodayOpenCycles++
+		switch rawAction {
+		case "BUY":
+			cur.TodayBuySignals++
+		case "SELL", "CLOSE", "SHORT":
+			cur.TodaySellSignals++
+		default:
+			cur.TodayHoldCycles++
+		}
 		cur.LastRunAt = now
 		cur.LastPrice = lastPrice
 		cur.TrailingStopPrice = nextTrailingStop
 		cur.LastSignal = sig.Action
-		cur.LastReason = sig.Reason
+		cur.LastReason = plainWhy
 		cur.LastAIDecision = aiDec
 		cur.LastError = orderErrMsg
 		if exitedOnBar {
 			cur.LastExitBarTimestamp = lastBarTS
 		}
-		if executed {
+		switch {
+		case executed:
 			cur.TradesExecuted++
+			cur.TodayOrdersPlaced++
+			cur.LastNoTradeCategory = "TRADED"
+			cur.LastNoTradeDetail = "已自动提交委托：" + plainWhy
+		case orderErrMsg != "":
+			cur.TodayErrorCycles++
+			cur.LastNoTradeCategory = "ORDER_ERROR"
+			cur.LastNoTradeDetail = orderErrMsg
+			cur.LastIssueAt = now
+			cur.LastIssueReason = orderErrMsg
+		case shieldBlocked || skipCategory == "RISK_OR_SHIELD" || skipCategory == "INSUFFICIENT_LOT":
+			cur.TodaySkippedCycles++
+			if skipCategory == "" {
+				skipCategory = "RISK_OR_SHIELD"
+			}
+			if skipDetail == "" {
+				skipDetail = plainWhy
+			}
+			cur.LastNoTradeCategory = skipCategory
+			cur.LastNoTradeDetail = skipDetail
+			cur.LastIssueAt = now
+			cur.LastIssueReason = skipDetail
+		case skipCategory == "HOLDING_PROTECT" || curQty > 1e-8:
+			cur.LastNoTradeCategory = "HOLDING_PROTECT"
+			if skipDetail != "" {
+				cur.LastNoTradeDetail = skipDetail
+			} else {
+				cur.LastNoTradeDetail = "持仓守护中：" + plainWhy
+			}
+		default:
+			cur.LastNoTradeCategory = "WAITING_SIGNAL"
+			cur.LastNoTradeDetail = plainWhy
 		}
 		bot = *cur
 	}
@@ -1612,8 +1730,8 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	d.persistBots()
 
 	if executed {
-		freshAcct, aerr := ad.GetAccount(ctx)
-		freshPos, fperr := ad.GetPositions(ctx)
+		freshAcct, aerr := ad.GetAccount(readCtx)
+		freshPos, fperr := ad.GetPositions(readCtx)
 		if !isPaper && aerr == nil && fperr == nil && ad.Profile().Mode != "live_sync" {
 			d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
 		}
@@ -1668,13 +1786,64 @@ func (d *Daemon) evaluateStrategy(ctx context.Context, bot types.BotInstance, ba
 	return builtin.Eval(bars, bot.RiskLevel, curWeight), nil
 }
 
+func resetDailyTelemetryIfNeeded(b *types.BotInstance, dayKey string) {
+	if b.TelemetryDay == dayKey {
+		return
+	}
+	b.TelemetryDay = dayKey
+	b.TodayOpenCycles = 0
+	b.TodayHoldCycles = 0
+	b.TodayBuySignals = 0
+	b.TodaySellSignals = 0
+	b.TodaySkippedCycles = 0
+	b.TodayErrorCycles = 0
+	b.TodayOrdersPlaced = 0
+	b.LastIssueAt = 0
+	b.LastIssueReason = ""
+}
+
+func (d *Daemon) appendThrottledBotAudit(botID, category, level, msg string) {
+	now := time.Now().UTC().Unix()
+	key := botID + "|" + category
+	d.mu.Lock()
+	last := d.lastAuditErrAt[key]
+	if now-last < 600 {
+		d.mu.Unlock()
+		return
+	}
+	d.lastAuditErrAt[key] = now
+	d.mu.Unlock()
+	d.store.AppendAudit(level, "BOT", msg, category)
+}
+
 func (d *Daemon) recordBotErr(botID, msg string) {
+	d.recordBotErrCat(botID, "ORDER_ERROR", msg, false)
+}
+
+func (d *Daemon) recordBotErrCat(botID, category, msg string, isClosedLive bool) {
+	nowTime := time.Now().UTC()
+	now := nowTime.Unix()
+	todayKey := market.CurrentTradingDayKey(nowTime)
+	sym := ""
 	d.mu.Lock()
 	if b, ok := d.bots[botID]; ok {
+		sym = b.Symbol
 		b.LastError = msg
-		b.LastRunAt = time.Now().UTC().Unix()
+		b.LastRunAt = now
+		b.LastNoTradeCategory = category
+		b.LastNoTradeDetail = msg
+		if !isClosedLive {
+			resetDailyTelemetryIfNeeded(b, todayKey)
+			b.TodayOpenCycles++
+			b.TodayErrorCycles++
+			b.LastIssueAt = now
+			b.LastIssueReason = msg
+		}
 	}
 	d.mu.Unlock()
+	if !isClosedLive {
+		d.appendThrottledBotAudit(botID, category, "ERROR", fmt.Sprintf("[%s] %s", sym, msg))
+	}
 	d.persistBots()
 	if d.onEvent != nil {
 		d.onEvent("bots", d.ListBots())

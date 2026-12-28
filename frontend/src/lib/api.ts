@@ -323,6 +323,11 @@ export const api = {
       }`
     ),
 
+  getTradeHealth: (brokerId: string, probe = false) =>
+    request<{ ok: boolean; health: import('../types/quant').TradeHealthReport }>(
+      `/api/diagnostics/trade-health?brokerId=${encodeURIComponent(brokerId)}${probe ? '&probe=1' : ''}`
+    ),
+
   setRiskProfile: (riskProfile: 'conservative' | 'balanced' | 'aggressive', brokerId: string) =>
     request<{
       ok: boolean;

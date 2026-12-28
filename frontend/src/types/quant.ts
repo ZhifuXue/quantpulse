@@ -528,6 +528,89 @@ export interface BotInstance {
   lastRunAt: number;
   createdAt: number;
   lastError?: string;
+  telemetryDay?: string;
+  todayOpenCycles?: number;
+  todayHoldCycles?: number;
+  todayBuySignals?: number;
+  todaySellSignals?: number;
+  todaySkippedCycles?: number;
+  todayErrorCycles?: number;
+  todayOrdersPlaced?: number;
+  lastNoTradeCategory?: string;
+  lastNoTradeDetail?: string;
+  lastIssueAt?: number;
+  lastIssueReason?: string;
+}
+
+export interface TradeHealthCheck {
+  key: string;
+  label: string;
+  status: 'ok' | 'warn' | 'error' | string;
+  summary: string;
+  detail?: string;
+}
+
+export interface BotHealthDigest {
+  botId: string;
+  symbol: string;
+  displayName: string;
+  market: MarketClass;
+  status: string;
+  strategyId: string;
+  lastPrice: number;
+  minLotCost?: number;
+  allocatedCash: number;
+  affordable: boolean;
+  heldQty: number;
+  todayOpenCycles: number;
+  todayHoldCycles: number;
+  todayBuySignals: number;
+  todaySellSignals: number;
+  todaySkippedCycles: number;
+  todayErrorCycles: number;
+  todayOrdersPlaced: number;
+  lastSignal: string;
+  lastNoTradeCategory: string;
+  lastNoTradeDetail: string;
+  lastIssueAt?: number;
+  lastIssueReason?: string;
+  lastRunAt: number;
+}
+
+export interface TradeHealthIssue {
+  timestamp: number;
+  timeStr: string;
+  level: string;
+  category: string;
+  message: string;
+  details?: string;
+}
+
+export interface TradeHealthReport {
+  brokerId: string;
+  brokerLabel: string;
+  tradingDay: string;
+  checkedAt: number;
+  probedLive: boolean;
+  verdict: 'healthy_waiting' | 'healthy_traded' | 'warning_skipped' | 'warning_idle' | 'error_blocked' | string;
+  verdictBadge: string;
+  headline: string;
+  explanation: string;
+  actionHint?: string;
+  actionType?: 'wake_broker' | 'elevate' | 'unlock_risk' | 'start_autopilot' | 'none' | string;
+  marketOpen: boolean;
+  marketStatusLabel: string;
+  totalRunningBots: number;
+  todayOpenCycles: number;
+  todayHoldCycles: number;
+  todayBuySignals: number;
+  todaySellSignals: number;
+  todaySkippedCycles: number;
+  todayErrorCycles: number;
+  todayOrdersPlaced: number;
+  checks: TradeHealthCheck[];
+  botDigests: BotHealthDigest[];
+  recentIssues?: TradeHealthIssue[];
 }
 
 export interface RiskConfig {

@@ -630,6 +630,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/autopilot/one-click", s.handleOneClickAutopilot)
 	mux.HandleFunc("/api/autopilot/plan", s.handleAutopilotPlan)
 	mux.HandleFunc("/api/autopilot/risk-profile", s.handleSetRiskProfile)
+	mux.HandleFunc("/api/diagnostics/trade-health", s.handleTradeHealth)
 	mux.HandleFunc("/api/smart-orders", s.handleSmartOrders)
 	mux.HandleFunc("/api/smart-orders/action", s.handleSmartOrderAction)
 	mux.HandleFunc("/api/webhook/config", s.handleWebhookConfig)
@@ -2840,10 +2841,25 @@ func errString(err error) string {
 }
 
 func (s *Server) lookupDisplayName(sym string) string {
+	canon := market.CanonicalSymbol(sym, market.ClassifySymbol(sym))
 	snap := s.Store.Snapshot()
 	for _, w := range snap.Watchlist {
-		if strings.EqualFold(w.Symbol, sym) {
-			return w.Name
+		if strings.EqualFold(w.Symbol, sym) || market.CanonicalSymbol(w.Symbol, w.Market) == canon {
+			if strings.TrimSpace(w.Name) != "" {
+				return w.Name
+			}
+		}
+	}
+	for _, entry := range cnSmartUniverse {
+		if strings.EqualFold(entry.Symbol, sym) || market.CanonicalSymbol(entry.Symbol, types.MarketCNStock) == canon {
+			return entry.Name
+		}
+	}
+	for _, fs := range strategy.ListFlagshipFusionSymbols() {
+		if strings.EqualFold(fs.Symbol, sym) || market.CanonicalSymbol(fs.Symbol, fs.Market) == canon {
+			if strings.TrimSpace(fs.DisplayName) != "" {
+				return fs.DisplayName
+			}
 		}
 	}
 	return sym
@@ -3501,6 +3517,43 @@ func (s *Server) handleAutopilotPlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
 		"plan": plan,
+	})
+}
+
+func (s *Server) handleTradeHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "GET or POST required")
+		return
+	}
+	snap := s.Store.Snapshot()
+	brokerID := strings.TrimSpace(r.URL.Query().Get("brokerId"))
+	probeStr := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("probe")))
+	activeProbe := probeStr == "1" || probeStr == "true" || r.Method == http.MethodPost
+	if r.Method == http.MethodPost {
+		var body struct {
+			BrokerID string `json:"brokerId"`
+			Probe    *bool  `json:"probe"`
+		}
+		_ = decodeBody(r, &body)
+		if strings.TrimSpace(body.BrokerID) != "" {
+			brokerID = strings.TrimSpace(body.BrokerID)
+		}
+		if body.Probe != nil {
+			activeProbe = *body.Probe
+		}
+	}
+	if brokerID == "" {
+		brokerID = snap.Preferences.DefaultBroker
+	}
+	if brokerID == "" {
+		brokerID = "paper"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	report := s.Daemon.BuildTradeHealthReport(ctx, brokerID, activeProbe)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"health": report,
 	})
 }
 

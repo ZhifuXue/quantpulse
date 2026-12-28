@@ -130,11 +130,10 @@ else
 
   echo "==> [3a/5] Syncing deliverables in-place (with version rename, zero duplicates) to Drive folder ($DRIVE_FOLDER_ID)..."
   mkdir -p "$ROOT/dist"
-  EXISTING_JSON="$(gdrive readonly ls "$DRIVE_FOLDER_ID" --json 2>/dev/null || echo '[]')"
-  python3 - "$ROOT/dist/release" "$DRIVE_FOLDER_ID" "$DRIVE_MAP" "$EXISTING_JSON" <<'PY'
+  python3 - "$ROOT/dist/release" "$DRIVE_FOLDER_ID" "$DRIVE_MAP" <<'PY'
 import json, os, re, subprocess, sys, time
 
-rel_dir, folder_id, map_path, existing_raw = sys.argv[1:5]
+rel_dir, folder_id, map_path = sys.argv[1:4]
 
 def canonical_slot(name: str) -> str:
     return re.sub(r"-\d+\.\d+\.\d+(?=-|\.)", "-VERSION", name)
@@ -146,7 +145,7 @@ def run_gdrive_retry(cmd, capture=False):
         if res.returncode == 0:
             if not capture and res.stdout.strip():
                 print(res.stdout.strip(), flush=True)
-            time.sleep(1.0)
+            time.sleep(1.2)
             return res.stdout
         err_text = (res.stderr or "") + (res.stdout or "")
         transient = any(k in err_text for k in ("RATE_LIMIT_EXCEEDED", "rateLimitExceeded", "Quota exceeded", "429", "503", "500"))
@@ -158,19 +157,31 @@ def run_gdrive_retry(cmd, capture=False):
         sys.stderr.write(err_text)
         raise subprocess.CalledProcessError(res.returncode, cmd, res.stdout, res.stderr)
 
-try:
-    existing_items = json.loads(existing_raw)
-    if isinstance(existing_items, dict):
-        existing_items = existing_items.get("files", existing_items.get("items", []))
-except Exception:
-    existing_items = []
-
+# Always load persisted canonical Drive IDs first so transient ls errors NEVER create duplicate uploads!
 name_to_id = {}
 slot_to_item = {}
+if os.path.exists(map_path):
+    try:
+        saved_map = json.load(open(map_path, "r", encoding="utf-8"))
+        for fname, fid in saved_map.items():
+            if isinstance(fname, str) and isinstance(fid, str) and fid:
+                name_to_id[fname] = fid
+                slot_to_item[canonical_slot(fname)] = (fname, fid)
+    except Exception:
+        pass
+
+existing_raw = run_gdrive_retry(["gdrive", "readonly", "ls", folder_id, "--json"], capture=True)
+existing_items = json.loads(existing_raw)
+if isinstance(existing_items, dict):
+    existing_items = existing_items.get("files", existing_items.get("items", []))
+
 for it in existing_items:
     if isinstance(it, dict) and it.get("name") and it.get("id"):
-        name_to_id[it["name"]] = it["id"]
-        slot_to_item[canonical_slot(it["name"])] = (it["name"], it["id"])
+        # Live Drive listing refreshes exact current filename for each canonical slot
+        slot = canonical_slot(it["name"])
+        if slot not in slot_to_item or slot_to_item[slot][1] == it["id"]:
+            name_to_id[it["name"]] = it["id"]
+            slot_to_item[slot] = (it["name"], it["id"])
 
 targets = sorted(os.listdir(rel_dir))
 file_ids = {}

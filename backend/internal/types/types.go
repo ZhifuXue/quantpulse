@@ -322,6 +322,97 @@ type BotInstance struct {
 	LastRunAt            int64       `json:"lastRunAt"`
 	CreatedAt            int64       `json:"createdAt"`
 	LastError            string      `json:"lastError,omitempty"`
+
+	// Daily live-execution telemetry (Beijing trading day YYYY-MM-DD) so users can ALWAYS distinguish
+	// "healthy waiting for a high-probability setup" vs "blocked by funds/shield" vs "broker/system error"!
+	TelemetryDay        string `json:"telemetryDay,omitempty"`
+	TodayOpenCycles     int64  `json:"todayOpenCycles,omitempty"`
+	TodayHoldCycles     int64  `json:"todayHoldCycles,omitempty"`
+	TodayBuySignals     int64  `json:"todayBuySignals,omitempty"`
+	TodaySellSignals    int64  `json:"todaySellSignals,omitempty"`
+	TodaySkippedCycles  int64  `json:"todaySkippedCycles,omitempty"`
+	TodayErrorCycles    int64  `json:"todayErrorCycles,omitempty"`
+	TodayOrdersPlaced   int64  `json:"todayOrdersPlaced,omitempty"`
+	LastNoTradeCategory string `json:"lastNoTradeCategory,omitempty"` // WAITING_SIGNAL | HOLDING_PROTECT | MARKET_CLOSED | INSUFFICIENT_LOT | RISK_OR_SHIELD | BROKER_OFFLINE | DATA_ERROR | ORDER_ERROR | TRADED
+	LastNoTradeDetail   string `json:"lastNoTradeDetail,omitempty"`
+	LastIssueAt         int64  `json:"lastIssueAt,omitempty"`
+	LastIssueReason     string `json:"lastIssueReason,omitempty"`
+}
+
+// TradeHealthCheck represents one step in the 5-point live trading pipeline self-test.
+type TradeHealthCheck struct {
+	Key     string `json:"key"`    // quotes | broker | bots | affordability | risk
+	Label   string `json:"label"`  // Plain-Chinese title
+	Status  string `json:"status"` // ok | warn | error
+	Summary string `json:"summary"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// BotHealthDigest summarizes today's execution telemetry and plain-Chinese no-order reason for one bot.
+type BotHealthDigest struct {
+	BotID               string      `json:"botId"`
+	Symbol              string      `json:"symbol"`
+	DisplayName         string      `json:"displayName"`
+	Market              MarketClass `json:"market"`
+	Status              string      `json:"status"`
+	StrategyID          string      `json:"strategyId"`
+	LastPrice           float64     `json:"lastPrice"`
+	MinLotCost          float64     `json:"minLotCost,omitempty"`
+	AllocatedCash       float64     `json:"allocatedCash"`
+	Affordable          bool        `json:"affordable"`
+	HeldQty             float64     `json:"heldQty"`
+	TodayOpenCycles     int64       `json:"todayOpenCycles"`
+	TodayHoldCycles     int64       `json:"todayHoldCycles"`
+	TodayBuySignals     int64       `json:"todayBuySignals"`
+	TodaySellSignals    int64       `json:"todaySellSignals"`
+	TodaySkippedCycles  int64       `json:"todaySkippedCycles"`
+	TodayErrorCycles    int64       `json:"todayErrorCycles"`
+	TodayOrdersPlaced   int64       `json:"todayOrdersPlaced"`
+	LastSignal          string      `json:"lastSignal"`
+	LastNoTradeCategory string      `json:"lastNoTradeCategory"`
+	LastNoTradeDetail   string      `json:"lastNoTradeDetail"`
+	LastIssueAt         int64       `json:"lastIssueAt,omitempty"`
+	LastIssueReason     string      `json:"lastIssueReason,omitempty"`
+	LastRunAt           int64       `json:"lastRunAt"`
+}
+
+// TradeHealthIssue captures a preserved intraday warning/error/block event from today's session.
+type TradeHealthIssue struct {
+	Timestamp int64  `json:"timestamp"`
+	TimeStr   string `json:"timeStr"`
+	Level     string `json:"level"`
+	Category  string `json:"category"`
+	Message   string `json:"message"`
+	Details   string `json:"details,omitempty"`
+}
+
+// TradeHealthReport answers the user's #1 live-trading question in 1 second:
+// "Did QuantPulse place 0 orders today because there was no good setup, or because of a bug/disconnect/fund limit?"
+type TradeHealthReport struct {
+	BrokerID           string             `json:"brokerId"`
+	BrokerLabel        string             `json:"brokerLabel"`
+	TradingDay         string             `json:"tradingDay"`
+	CheckedAt          int64              `json:"checkedAt"`
+	ProbedLive         bool               `json:"probedLive"`
+	Verdict            string             `json:"verdict"` // healthy_waiting | healthy_traded | warning_skipped | warning_idle | error_blocked
+	VerdictBadge       string             `json:"verdictBadge"`
+	Headline           string             `json:"headline"`
+	Explanation        string             `json:"explanation"`
+	ActionHint         string             `json:"actionHint,omitempty"`
+	ActionType         string             `json:"actionType,omitempty"` // wake_broker | elevate | unlock_risk | start_autopilot | none
+	MarketOpen         bool               `json:"marketOpen"`
+	MarketStatusLabel  string             `json:"marketStatusLabel"`
+	TotalRunningBots   int                `json:"totalRunningBots"`
+	TodayOpenCycles    int64              `json:"todayOpenCycles"`
+	TodayHoldCycles    int64              `json:"todayHoldCycles"`
+	TodayBuySignals    int64              `json:"todayBuySignals"`
+	TodaySellSignals   int64              `json:"todaySellSignals"`
+	TodaySkippedCycles int64              `json:"todaySkippedCycles"`
+	TodayErrorCycles   int64              `json:"todayErrorCycles"`
+	TodayOrdersPlaced  int64              `json:"todayOrdersPlaced"`
+	Checks             []TradeHealthCheck `json:"checks"`
+	BotDigests         []BotHealthDigest  `json:"botDigests"`
+	RecentIssues       []TradeHealthIssue `json:"recentIssues,omitempty"`
 }
 
 // AuditEvent records every security, risk, order, AI, and system event.
