@@ -1,0 +1,208 @@
+{
+  "app": "QuantPulse",
+  "version": "1.5.6",
+  "buildTimestamp": 1798454358,
+  "buildTimeISO": "2026-12-28T10:39:18Z",
+  "commit": "12df10e",
+  "otaTag": "ota-v1.5.6",
+  "portalUrl": "https://zhifuxue.github.io/quantpulse/",
+  "githubUrl": "https://github.com/ZhifuXue/quantpulse",
+  "driveFolderUrl": "https://drive.google.com/drive/folders/13uFeZvwZIYKsNkZW3O8yDGEvyWHZDpvS",
+  "preserveUserData": true,
+  "usageGuide": {
+    "portalQuickstartUrl": "https://zhifuxue.github.io/quantpulse/#quickstart",
+    "portalAccountsUrl": "https://zhifuxue.github.io/quantpulse/#accounts",
+    "portalAiUrl": "https://zhifuxue.github.io/quantpulse/#ai-brain",
+    "portalOtaUrl": "https://zhifuxue.github.io/quantpulse/#ota-update",
+    "lastSyncedISO": "2026-12-28T10:39:18Z",
+    "brokersSupported": 9,
+    "bridgeFiles": 6,
+    "strategiesCount": 8,
+    "specialistsCount": 12,
+    "aiProvidersCount": 12
+  },
+  "notes": "v1.5.6 实盘开市前深度审计加固与跨板块智能选股版：① A 股全市场跨板块智能选股：取消僵化的龙头股/蓝筹股固定分类，按账户真实可用资金、100 股实盘门槛、多因子趋势/波动评分与防追高规则在 18 只跨板块高流动性标的中动态精选；② 首页三档风险拨杆 + 下次开盘自动交易计划 + 顶栏一键切账户：随时切换「稳健保本 / 均衡成长 / 进取猛攻」，休市透明展示开盘倒计时与 4 道防亏护盾，实盘与模拟盘策略/订单/曲线 100% 隔离；③ 休市静默待机与后台零抢焦点：非交易时段自动休眠不反复巡检，原生 Win32 + Per-Monitor V2 UI Automation 后台静默同步持仓、PID 严格隔离弹窗且绝不抢夺前台窗口焦点；④ 零丢失无损热更新与实盘风控闭环：更新前对 state.json / vault.enc / .vault.salt 原子落盘备份 + 单实例锁防双开冲突，实盘日内亏损/最大回撤持久化风控与 10 年 30/30 全组合正收益回撤 <18% 验证通过。",
+  "packages": {
+    "win-x64-setup": {
+      "name": "QuantPulse-Setup-1.5.6-Windows-x64.exe",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Setup-1.5.6-Windows-x64.exe",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Setup-1.5.6-Windows-x64.exe",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Setup-1.5.6-Windows-x64.exe",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Setup-1.5.6-Windows-x64.exe",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Setup-1.5.6-Windows-x64.exe",
+        "https://drive.usercontent.google.com/download?id=1LuQvXtquU1-lTgA51Qs8R3okb3rQsSAs&export=download&confirm=t"
+      ],
+      "sizeBytes": 5947520,
+      "sha256": "b3a2b7df89f4bb98ada54f28b363fb54de5e0bd95d31e8ac0a337055ca7e40fa",
+      "fileId": "1LuQvXtquU1-lTgA51Qs8R3okb3rQsSAs",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=1LuQvXtquU1-lTgA51Qs8R3okb3rQsSAs&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/1LuQvXtquU1-lTgA51Qs8R3okb3rQsSAs/view"
+    },
+    "win-x64-portable": {
+      "name": "QuantPulse-Portable-1.5.6-Windows-x64.exe",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-x64.exe",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-x64.exe",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-x64.exe",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-x64.exe",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-x64.exe",
+        "https://drive.usercontent.google.com/download?id=1TDP6pEmhW0ybfHPWAoFXjKP6AeHmbV3F&export=download&confirm=t"
+      ],
+      "sizeBytes": 20523520,
+      "sha256": "df4ffbe654b0b2065aaebcaf1fc082f7bc20b0873facb27cf357b31fecbe9bbb",
+      "fileId": "1TDP6pEmhW0ybfHPWAoFXjKP6AeHmbV3F",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=1TDP6pEmhW0ybfHPWAoFXjKP6AeHmbV3F&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/1TDP6pEmhW0ybfHPWAoFXjKP6AeHmbV3F/view"
+    },
+    "win-arm64-portable": {
+      "name": "QuantPulse-Portable-1.5.6-Windows-arm64.exe",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-arm64.exe",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-arm64.exe",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-arm64.exe",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-arm64.exe",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Portable-1.5.6-Windows-arm64.exe",
+        "https://drive.usercontent.google.com/download?id=1fO_eSWwqJ-Ntx8iVRZDFFDk6L7Kvk2cl&export=download&confirm=t"
+      ],
+      "sizeBytes": 18772992,
+      "sha256": "e8f24428c11875bced91f7cb25997b741b71d2d4db6c479ae4cc59ef8091ad5a",
+      "fileId": "1fO_eSWwqJ-Ntx8iVRZDFFDk6L7Kvk2cl",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=1fO_eSWwqJ-Ntx8iVRZDFFDk6L7Kvk2cl&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/1fO_eSWwqJ-Ntx8iVRZDFFDk6L7Kvk2cl/view"
+    },
+    "mac-universal-dmg": {
+      "name": "QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+        "https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+        "https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+        "https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Installer-1.5.6-macOS-Universal.dmg",
+        "https://drive.usercontent.google.com/download?id=1-jIRB-CNoWNxP0jCOnBFK91wJzWVyNX8&export=download&confirm=t"
+      ],
+      "sizeBytes": 14233311,
+      "sha256": "8aef38a7252878848d33179036c73a9149001d776dd02a383625f328ff33b5d8",
+      "fileId": "1-jIRB-CNoWNxP0jCOnBFK91wJzWVyNX8",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=1-jIRB-CNoWNxP0jCOnBFK91wJzWVyNX8&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/1-jIRB-CNoWNxP0jCOnBFK91wJzWVyNX8/view"
+    },
+    "mac-universal-zip": {
+      "name": "QuantPulse-Mac-1.5.6-Universal.zip",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Universal.zip",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Universal.zip",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Universal.zip",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Universal.zip",
+        "https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-Universal.zip",
+        "https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-Universal.zip",
+        "https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-Universal.zip",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Universal.zip",
+        "https://drive.usercontent.google.com/download?id=1RuuwY-ta_Cc-GkdNOCSQ4Kf8u0hCATyF&export=download&confirm=t"
+      ],
+      "sizeBytes": 14305906,
+      "sha256": "3f80bf1b9f65a55b9c77dd2275215fed0096127cdff8010ab605a76a223b8314",
+      "fileId": "1RuuwY-ta_Cc-GkdNOCSQ4Kf8u0hCATyF",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=1RuuwY-ta_Cc-GkdNOCSQ4Kf8u0hCATyF&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/1RuuwY-ta_Cc-GkdNOCSQ4Kf8u0hCATyF/view"
+    },
+    "mac-arm64-zip": {
+      "name": "QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+        "https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+        "https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+        "https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-AppleSilicon-arm64.zip",
+        "https://drive.usercontent.google.com/download?id=1PmeW_-SZtiu7cd6HzPfNOEvOC_I6lOd0&export=download&confirm=t"
+      ],
+      "sizeBytes": 6936769,
+      "sha256": "bb087e6e66dc819f57c16fbf0037de42b94b14fdb9b538cff3e7bc826aa33426",
+      "fileId": "1PmeW_-SZtiu7cd6HzPfNOEvOC_I6lOd0",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=1PmeW_-SZtiu7cd6HzPfNOEvOC_I6lOd0&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/1PmeW_-SZtiu7cd6HzPfNOEvOC_I6lOd0/view"
+    },
+    "mac-x64-zip": {
+      "name": "QuantPulse-Mac-1.5.6-Intel-x64.zip",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Intel-x64.zip",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Intel-x64.zip",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Intel-x64.zip",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Intel-x64.zip",
+        "https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-Intel-x64.zip",
+        "https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-Intel-x64.zip",
+        "https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Mac-1.5.6-Intel-x64.zip",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Mac-1.5.6-Intel-x64.zip",
+        "https://drive.usercontent.google.com/download?id=18kckt4a4mnHdzJd1X7xgLa7Ws9NfCiZy&export=download&confirm=t"
+      ],
+      "sizeBytes": 7485647,
+      "sha256": "cd2fd71c7c568a9065529f6374821e4696ad8e941c520179198ad51660fb22e9",
+      "fileId": "18kckt4a4mnHdzJd1X7xgLa7Ws9NfCiZy",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=18kckt4a4mnHdzJd1X7xgLa7Ws9NfCiZy&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/18kckt4a4mnHdzJd1X7xgLa7Ws9NfCiZy/view"
+    },
+    "macos-installer": {
+      "name": "Install-macOS.command",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/Install-macOS.command",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/Install-macOS.command",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/Install-macOS.command",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/Install-macOS.command",
+        "https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/Install-macOS.command",
+        "https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/Install-macOS.command",
+        "https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/Install-macOS.command",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/Install-macOS.command",
+        "https://drive.usercontent.google.com/download?id=1unRDcxUeXQUzu51mq4FmJsnOvR66cEth&export=download&confirm=t"
+      ],
+      "sizeBytes": 2158,
+      "sha256": "d9f5503302825389ad2b84fc2205cb73f97305daa7fde55eb85f3502d75191c6",
+      "fileId": "1unRDcxUeXQUzu51mq4FmJsnOvR66cEth",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=1unRDcxUeXQUzu51mq4FmJsnOvR66cEth&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/1unRDcxUeXQUzu51mq4FmJsnOvR66cEth/view"
+    },
+    "linux-x64-portable": {
+      "name": "QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+        "https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+        "https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+        "https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-1.5.6-Linux-x86_64.tar.gz",
+        "https://drive.usercontent.google.com/download?id=12vaVzIO7VZfQN_zEKcAGXFW0qxbq7w47&export=download&confirm=t"
+      ],
+      "sizeBytes": 7306213,
+      "sha256": "08557019918f64472073cdf43e4d7b6f592beab6a82c1766e46e240aec79447b",
+      "fileId": "12vaVzIO7VZfQN_zEKcAGXFW0qxbq7w47",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=12vaVzIO7VZfQN_zEKcAGXFW0qxbq7w47&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/12vaVzIO7VZfQN_zEKcAGXFW0qxbq7w47/view"
+    },
+    "bridges-bundle": {
+      "name": "QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+      "mirrorUrl": "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+      "fallbackUrls": [
+        "https://gh-proxy.org/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+        "https://cdn.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+        "https://fastly.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+        "https://gcore.jsdelivr.net/gh/ZhifuXue/quantpulse@ota-v1.5.6/QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+        "https://raw.githubusercontent.com/ZhifuXue/quantpulse/ota-v1.5.6/QuantPulse-Bridges-MT4-MT5-THS-1.5.6.zip",
+        "https://drive.usercontent.google.com/download?id=1jVHPeT1NDbPpc0w2GtJ-H8RayVv74nOV&export=download&confirm=t"
+      ],
+      "sizeBytes": 73971,
+      "sha256": "b84ce4c62e81b78675f0a31d1f3614fb69451c8fc8ecb64edc5e47f1ea097060",
+      "fileId": "1jVHPeT1NDbPpc0w2GtJ-H8RayVv74nOV",
+      "driveUrl": "https://drive.usercontent.google.com/download?id=1jVHPeT1NDbPpc0w2GtJ-H8RayVv74nOV&export=download&confirm=t",
+      "driveViewUrl": "https://drive.google.com/file/d/1jVHPeT1NDbPpc0w2GtJ-H8RayVv74nOV/view"
+    }
+  }
+}
