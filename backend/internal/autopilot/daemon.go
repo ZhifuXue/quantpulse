@@ -82,25 +82,36 @@ func NewDaemon(
 		if b.PollIntervalSec <= 0 {
 			b.PollIntervalSec = strategy.ProfileForMarket(b.Market).RecommendedPollSec
 		}
+		sKey := symOrderKey(b.BrokerID, b.Symbol, b.Market)
 		if b.StoppedDay != "" {
 			d.stoppedDay[b.ID] = b.StoppedDay
+			d.stoppedDay[sKey] = b.StoppedDay
 		}
 		if b.LastOrderAt > 0 {
 			d.lastOrderAt[b.ID] = b.LastOrderAt
 			d.lastOrderSide[b.ID] = b.LastOrderSide
+			if b.LastOrderAt > d.lastOrderAt[sKey] {
+				d.lastOrderAt[sKey] = b.LastOrderAt
+				d.lastOrderSide[sKey] = b.LastOrderSide
+			}
 		}
 		d.bots[b.ID] = &b
 	}
 	// Cross-check recent live orders in state.json so even an abrupt OS power loss right after an order
 	// restores the exact duplicate-order cooldown on reboot!
 	for _, o := range snap.Orders {
-		if o.BotID == "" || strings.EqualFold(o.BrokerID, "paper") {
+		if strings.EqualFold(o.BrokerID, "paper") {
 			continue
 		}
 		if o.Status == types.OrderRejected || o.Status == types.OrderCanceled {
 			continue
 		}
-		if o.CreatedAt > d.lastOrderAt[o.BotID] {
+		sKey := symOrderKey(o.BrokerID, o.Symbol, o.Market)
+		if o.CreatedAt > d.lastOrderAt[sKey] {
+			d.lastOrderAt[sKey] = o.CreatedAt
+			d.lastOrderSide[sKey] = o.Side
+		}
+		if o.BotID != "" && o.CreatedAt > d.lastOrderAt[o.BotID] {
 			d.lastOrderAt[o.BotID] = o.CreatedAt
 			d.lastOrderSide[o.BotID] = o.Side
 			if b, ok := d.bots[o.BotID]; ok {
@@ -110,6 +121,17 @@ func NewDaemon(
 		}
 	}
 	return d
+}
+
+func symOrderKey(brokerID, symbol string, mkt types.MarketClass) string {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" {
+		bid = "paper"
+	}
+	if mkt == "" {
+		mkt = market.ClassifySymbol(symbol)
+	}
+	return bid + "|" + strings.ToLower(market.CanonicalSymbol(symbol, mkt))
 }
 
 func (d *Daemon) tryBeginOp() bool {
@@ -221,6 +243,9 @@ type CreateBotRequest struct {
 	AutoStart       bool    `json:"autoStart"`
 }
 
+// CreateBot creates or in-place upserts the single authoritative bot for (BrokerID, CanonicalSymbol),
+// preventing duplicate bots from fighting over the same stock while preserving TrailingStopPrice,
+// StoppedDay, LastOrderAt, and LastExitBarTimestamp across strategy updates!
 func (d *Daemon) CreateBot(req CreateBotRequest) (types.BotInstance, error) {
 	if strings.TrimSpace(req.Symbol) == "" {
 		return types.BotInstance{}, fmt.Errorf("请选择交易标的")
@@ -255,30 +280,67 @@ func (d *Daemon) CreateBot(req CreateBotRequest) (types.BotInstance, error) {
 	if req.AutoStart {
 		status = "running"
 	}
-	bot := &types.BotInstance{
-		ID:              fmt.Sprintf("bot_%d", now.UnixNano()),
-		Name:            name,
-		BrokerID:        req.BrokerID,
-		Symbol:          req.Symbol,
-		DisplayName:     req.DisplayName,
-		Market:          mkt,
-		Interval:        req.Interval,
-		PollIntervalSec: pollSec,
-		StrategyID:      req.StrategyID,
-		RiskLevel:       req.RiskLevel,
-		AllocatedCash:   req.AllocatedCash,
-		UseAI:           req.UseAI,
-		Status:          status,
-		LastSignal:      "INIT",
-		LastReason:      fmt.Sprintf("已按 %s 最优频率 (%s / 每%ds巡检) 初始化托管机器人", preset.MarketName, req.Interval, pollSec),
-		CreatedAt:       now.Unix(),
-	}
+	reqCanon := market.CanonicalSymbol(req.Symbol, mkt)
 
+	var out types.BotInstance
+	upserted := false
 	d.mu.Lock()
-	d.bots[bot.ID] = bot
+	for _, existing := range d.bots {
+		if strings.EqualFold(existing.BrokerID, req.BrokerID) &&
+			market.CanonicalSymbol(existing.Symbol, existing.Market) == reqCanon {
+			existing.Name = name
+			existing.Symbol = req.Symbol
+			if strings.TrimSpace(req.DisplayName) != "" {
+				existing.DisplayName = req.DisplayName
+			}
+			existing.Market = mkt
+			existing.Interval = req.Interval
+			existing.PollIntervalSec = pollSec
+			existing.StrategyID = req.StrategyID
+			existing.RiskLevel = req.RiskLevel
+			existing.AllocatedCash = req.AllocatedCash
+			existing.UseAI = req.UseAI
+			existing.Status = status
+			existing.LastError = ""
+			existing.LastReason = fmt.Sprintf("策略参数已平滑热更新 (%s · %s/每%ds)，原有止损护盾与冷静期状态完整保留", req.StrategyID, req.Interval, pollSec)
+			delete(d.closedPlanBuilt, existing.ID)
+			out = *existing
+			upserted = true
+			break
+		}
+	}
+	if !upserted {
+		bot := &types.BotInstance{
+			ID:              fmt.Sprintf("bot_%d", now.UnixNano()),
+			Name:            name,
+			BrokerID:        req.BrokerID,
+			Symbol:          req.Symbol,
+			DisplayName:     req.DisplayName,
+			Market:          mkt,
+			Interval:        req.Interval,
+			PollIntervalSec: pollSec,
+			StrategyID:      req.StrategyID,
+			RiskLevel:       req.RiskLevel,
+			AllocatedCash:   req.AllocatedCash,
+			UseAI:           req.UseAI,
+			Status:          status,
+			LastSignal:      "INIT",
+			LastReason:      fmt.Sprintf("已按 %s 最优频率 (%s / 每%ds巡检) 初始化托管机器人", preset.MarketName, req.Interval, pollSec),
+			CreatedAt:       now.Unix(),
+		}
+		d.bots[bot.ID] = bot
+		out = *bot
+	}
 	d.mu.Unlock()
 	d.persistBots()
-	d.store.AppendAudit("INFO", "BOT", fmt.Sprintf("新建全托管机器人：%s (%s @ %s, %s/%ds)", bot.Name, bot.Symbol, bot.BrokerID, bot.Interval, bot.PollIntervalSec), "")
+	if upserted {
+		d.store.AppendAudit("INFO", "BOT", fmt.Sprintf("平滑热更新托管策略：%s (%s @ %s, %s/%ds)", out.Name, out.Symbol, out.BrokerID, out.Interval, out.PollIntervalSec), "")
+	} else {
+		d.store.AppendAudit("INFO", "BOT", fmt.Sprintf("新建全托管机器人：%s (%s @ %s, %s/%ds)", out.Name, out.Symbol, out.BrokerID, out.Interval, out.PollIntervalSec), "")
+	}
+	if d.onEvent != nil {
+		d.onEvent("bots", d.ListBots())
+	}
 
 	if req.AutoStart {
 		go func(id string) {
@@ -290,9 +352,22 @@ func (d *Daemon) CreateBot(req CreateBotRequest) (types.BotInstance, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			_, _ = d.RunBotOnce(ctx, id)
-		}(bot.ID)
+		}(out.ID)
 	}
-	return *bot, nil
+	return out, nil
+}
+
+// InvalidateScriptCache wakes closed-market plan caches for any bot bound to custom:<scriptID>
+// so user edits to a live custom script take effect on the very next pass.
+func (d *Daemon) InvalidateScriptCache(scriptID string) {
+	target := "custom:" + strings.TrimSpace(scriptID)
+	d.mu.Lock()
+	for id, b := range d.bots {
+		if scriptID == "" || b.StrategyID == target {
+			delete(d.closedPlanBuilt, id)
+		}
+	}
+	d.mu.Unlock()
 }
 
 func (d *Daemon) SetBotStatus(id, status string) (types.BotInstance, error) {
@@ -417,14 +492,15 @@ func (d *Daemon) StopBotsForBroker(brokerID string, deleteAll bool) []types.BotI
 
 // PauseBotsForSymbol pauses any running bot watching a specific symbol (called when user manually sells/closes a holding).
 func (d *Daemon) PauseBotsForSymbol(brokerID, symbol string) int {
-	sym := strings.ToLower(strings.TrimSpace(symbol))
+	mkt := market.ClassifySymbol(symbol)
+	targetCanon := market.CanonicalSymbol(symbol, mkt)
 	bid := strings.ToLower(strings.TrimSpace(brokerID))
 	paused := 0
 	d.mu.Lock()
 	for _, b := range d.bots {
-		if b.Status == "running" && strings.EqualFold(b.Symbol, sym) && (bid == "" || strings.EqualFold(b.BrokerID, bid)) {
+		if b.Status == "running" && market.CanonicalSymbol(b.Symbol, b.Market) == targetCanon && (bid == "" || strings.EqualFold(b.BrokerID, bid)) {
 			b.Status = "paused"
-			b.LastReason = "用户手动平仓，已自动暂停该股托管防止重复买入"
+			b.LastReason = "用户手动减仓/平仓，已自动暂停该股托管防止重复买入"
 			paused++
 		}
 	}
@@ -462,25 +538,19 @@ func (d *Daemon) PausePaperBots() int {
 
 // ApplyRiskProfile immediately recalibrates all bots on brokerID (riskLevel & allocated budget)
 // whenever the user flips the Homepage conservative / balanced / aggressive lever.
+// Divides deployable equity across all matched bots on that broker so resuming a paused bot never exceeds 100% allocation.
 func (d *Daemon) ApplyRiskProfile(brokerID, riskProfile string, equity float64) []types.BotInstance {
 	bid := strings.ToLower(strings.TrimSpace(brokerID))
 	profLabel, riskLvl, deployPct, _, _ := RiskProfileParams(riskProfile)
 
 	d.mu.Lock()
 	var matched []*types.BotInstance
-	runningMatched := 0
 	for _, b := range d.bots {
 		if bid == "" || strings.EqualFold(b.BrokerID, bid) {
 			matched = append(matched, b)
-			if b.Status == "running" {
-				runningMatched++
-			}
 		}
 	}
-	divCount := runningMatched
-	if divCount == 0 {
-		divCount = len(matched)
-	}
+	divCount := len(matched)
 	perCap := 0.0
 	if equity > 0 && divCount > 0 {
 		perCap = math.Round((equity * deployPct) / float64(divCount))
@@ -507,7 +577,7 @@ func (d *Daemon) ApplyRiskProfile(brokerID, riskProfile string, equity float64) 
 }
 
 func closedPlanKey(sess market.MarketSessionInfo, b *types.BotInstance) string {
-	return fmt.Sprintf("%s|%d|%d", sess.NextOpenLabel, b.RiskLevel, int(b.AllocatedCash))
+	return fmt.Sprintf("%s|%s|%d|%d", sess.NextOpenLabel, b.StrategyID, b.RiskLevel, int(b.AllocatedCash))
 }
 
 func (d *Daemon) runAllActive() {
@@ -591,7 +661,7 @@ func cnClampedOrderSpec(brokerID, symbol string, mkt types.MarketClass, side typ
 	if mkt != types.MarketCNStock || strings.EqualFold(brokerID, "paper") || lastPrice <= 0 {
 		return types.OrderMarket, lastPrice
 	}
-	low := strings.ToLower(strings.TrimSpace(symbol))
+	low := strings.ToLower(market.CanonicalSymbol(symbol, types.MarketCNStock))
 	isETF := strings.HasPrefix(low, "sh51") || strings.HasPrefix(low, "sh56") || strings.HasPrefix(low, "sh58") ||
 		strings.HasPrefix(low, "sh50") || strings.HasPrefix(low, "sz15") || strings.HasPrefix(low, "sz16") || strings.HasPrefix(low, "sz18")
 	tickMult := 100.0
@@ -607,14 +677,7 @@ func cnClampedOrderSpec(brokerID, symbol string, mkt types.MarketClass, side typ
 		targetPx = lastPrice * 0.996
 	}
 	if prevClose > 0 {
-		limPct := 0.10
-		switch {
-		case strings.HasPrefix(low, "bj"):
-			limPct = 0.30
-		case strings.HasPrefix(low, "sz300"), strings.HasPrefix(low, "sz301"), strings.HasPrefix(low, "sh688"),
-			strings.HasPrefix(low, "sh588"), strings.HasPrefix(low, "sz159915"):
-			limPct = 0.20
-		}
+		limPct := risk.CNBoardLimitPct(low)
 		// Auto-detect 20% board if live price already moved beyond ±10.2%
 		if math.Abs(lastPrice-prevClose)/prevClose > 0.102 && limPct < 0.20 {
 			limPct = 0.20
@@ -635,26 +698,54 @@ func cnClampedOrderSpec(brokerID, symbol string, mkt types.MarketClass, side typ
 	return types.OrderLimit, px
 }
 
-func (d *Daemon) canSubmitLiveOrder(botID, brokerID string, side types.Side, cooldownSec int64) bool {
+func (d *Daemon) canSubmitLiveOrder(botID, brokerID, symbol string, mkt types.MarketClass, side types.Side, cooldownSec int64) bool {
 	if strings.EqualFold(brokerID, "paper") {
 		return true
 	}
 	now := time.Now().UTC().Unix()
+	sKey := symOrderKey(brokerID, symbol, mkt)
 	d.mu.RLock()
 	lastAt := d.lastOrderAt[botID]
 	lastSide := d.lastOrderSide[botID]
+	symAt := d.lastOrderAt[sKey]
+	symSide := d.lastOrderSide[sKey]
 	d.mu.RUnlock()
-	return !(lastAt > 0 && lastSide == side && now-lastAt < cooldownSec)
+	if lastAt > 0 && lastSide == side && now-lastAt < cooldownSec {
+		return false
+	}
+	if symAt > 0 && symSide == side && now-symAt < cooldownSec {
+		return false
+	}
+	// Block stacking duplicate orders while a resting unfilled order (<180s) already exists on this symbol
+	targetCanon := market.CanonicalSymbol(symbol, mkt)
+	for _, o := range d.store.Snapshot().Orders {
+		if !strings.EqualFold(o.BrokerID, brokerID) {
+			continue
+		}
+		if o.Status != types.OrderSubmitted && o.Status != types.OrderPartial {
+			continue
+		}
+		if now-o.CreatedAt > 180 {
+			continue
+		}
+		if market.CanonicalSymbol(o.Symbol, o.Market) == targetCanon {
+			return false
+		}
+	}
+	return true
 }
 
-func (d *Daemon) recordLiveOrder(botID, brokerID string, side types.Side) {
+func (d *Daemon) recordLiveOrder(botID, brokerID, symbol string, mkt types.MarketClass, side types.Side) {
 	if strings.EqualFold(brokerID, "paper") {
 		return
 	}
 	now := time.Now().UTC().Unix()
+	sKey := symOrderKey(brokerID, symbol, mkt)
 	d.mu.Lock()
 	d.lastOrderAt[botID] = now
 	d.lastOrderSide[botID] = side
+	d.lastOrderAt[sKey] = now
+	d.lastOrderSide[sKey] = side
 	if cur, ok := d.bots[botID]; ok {
 		cur.LastOrderAt = now
 		cur.LastOrderSide = side
@@ -804,29 +895,44 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			return bot, err
 		}
 	}
+	lastBarTS := bars[len(bars)-1].Timestamp
+	sKey := symOrderKey(bot.BrokerID, bot.Symbol, bot.Market)
 	var curQty float64
 	var availQty float64
 	var avgCost float64
 	botCanon := market.CanonicalSymbol(bot.Symbol, bot.Market)
 	positions, perr := ad.GetPositions(ctx)
 	if perr != nil && isClosedLive && !isPaper {
-		positions = d.store.Snapshot().LastDirectPositions[strings.ToLower(bot.BrokerID)]
-		perr = nil
-	}
-	if perr == nil {
-		if liveAccountFetched && !isPaper && ad.Profile().Mode != "live_sync" {
-			d.brokers.CacheLivePortfolio(bot.BrokerID, &acct, positions)
+		snap := d.store.Snapshot()
+		if cachedPos, hasPos := snap.LastDirectPositions[strings.ToLower(bot.BrokerID)]; hasPos {
+			positions = cachedPos
+			perr = nil
+		} else if _, hasAcct := snap.LastDirectAccounts[strings.ToLower(bot.BrokerID)]; hasAcct {
+			positions = []types.Position{}
+			perr = nil
+		} else if bot.TrailingStopPrice <= 0 {
+			positions = []types.Position{}
+			perr = nil
 		}
-		for _, p := range positions {
-			if market.CanonicalSymbol(p.Symbol, p.Market) == botCanon {
-				curQty = p.Quantity
-				availQty = p.AvailableQty
-				avgCost = p.AvgCost
-				if availQty <= 0 && bot.Market != types.MarketCNStock {
-					availQty = math.Abs(p.Quantity)
-				}
-				break
+	}
+	if perr != nil {
+		// CRITICAL SAFETY: NEVER proceed with curQty=0 when GetPositions fails!
+		// Treating a transient position-read hiccup as curQty=0 would wipe TrailingStopPrice and cause double-BUYs.
+		d.recordBotErr(botID, "实盘持仓读取暂时异常，已跳过本轮执行以防重复买入或重置止损线（下轮自动恢复）")
+		return bot, perr
+	}
+	if liveAccountFetched && !isPaper && ad.Profile().Mode != "live_sync" {
+		d.brokers.CacheLivePortfolio(bot.BrokerID, &acct, positions)
+	}
+	for _, p := range positions {
+		if market.CanonicalSymbol(p.Symbol, p.Market) == botCanon {
+			curQty = p.Quantity
+			availQty = p.AvailableQty
+			avgCost = p.AvgCost
+			if availQty <= 0 && bot.Market != types.MarketCNStock {
+				availQty = math.Abs(p.Quantity)
 			}
+			break
 		}
 	}
 
@@ -834,9 +940,13 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	if budget <= 0 || (acct.Equity > 0 && budget > acct.Equity) {
 		budget = acct.Equity
 	}
+	unitNotional := types.BotUnitNotional(bot.Market, bot.Symbol, bot.BrokerID, lastPrice)
+	if unitNotional <= 0 {
+		unitNotional = lastPrice
+	}
 	curWeight := 0.0
-	if budget > 0 {
-		curWeight = (curQty * lastPrice) / budget
+	if budget > 0 && unitNotional > 0 {
+		curWeight = (curQty * unitNotional) / budget
 	}
 
 	// Enforce live cost-aware Tiered Breakeven, Profit-Lock & Hard Capital Floor BEFORE strategy evaluation!
@@ -847,7 +957,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		nextTrailingStop = 0
 	} else if curQty > 1e-8 {
 		shieldStop, shieldNote := computeCapitalShieldStopForMarket(avgCost, lastPrice, nextTrailingStop, 0, bot.RiskLevel, bot.Market)
-		if shieldStop > nextTrailingStop {
+		if shieldStop > 0 {
 			nextTrailingStop = shieldStop
 		}
 		if !isClosedLive && nextTrailingStop > 0 && lastPrice <= nextTrailingStop {
@@ -855,7 +965,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			if bot.Market == types.MarketCNStock {
 				sellQty = math.Min(curQty, availQty)
 			}
-			if sellQty > 1e-8 && d.canExecuteBotOrder(botID) && d.canSubmitLiveOrder(botID, bot.BrokerID, types.SideSell, 45) {
+			if sellQty > 1e-8 && d.canExecuteBotOrder(botID) && d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell, 45) {
 				stopDesc := fmt.Sprintf("防亏本金保护线触发平仓 (现价 %.4f <= 保护线 %.4f)", lastPrice, nextTrailingStop)
 				if shieldNote != "" {
 					stopDesc = fmt.Sprintf("%s触发平仓 (现价 %.4f <= %.4f)", shieldNote, lastPrice, nextTrailingStop)
@@ -876,19 +986,22 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					ReduceOnly:    true,
 				})
 				if oerr == nil {
-					d.recordLiveOrder(botID, bot.BrokerID, types.SideSell)
+					d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell)
 					now := time.Now().UTC()
 					dayKey := market.CurrentTradingDayKey(now)
+					soldAll := sellQty >= curQty-1e-6 && (ord.Status == types.OrderFilled || ord.FilledQty >= sellQty-1e-6)
 					d.mu.Lock()
 					d.stoppedDay[botID] = dayKey
+					d.stoppedDay[sKey] = dayKey
 					if cur, exists := d.bots[botID]; exists {
 						cur.CyclesRun++
 						cur.TradesExecuted++
 						cur.LastRunAt = now.Unix()
 						cur.LastPrice = lastPrice
 						cur.StoppedDay = dayKey
-						// Only clear trailing stop once confirmed filled (keep protecting if live broker only accepted OrderSubmitted!)
-						if ord.Status == types.OrderFilled || ord.FilledQty >= sellQty-1e-6 {
+						cur.LastExitBarTimestamp = lastBarTS
+						// Only clear trailing stop once the ENTIRE position is confirmed sold (keep protecting partial T+1 remainder!)
+						if soldAll {
 							cur.TrailingStopPrice = 0
 						} else {
 							cur.TrailingStopPrice = nextTrailingStop
@@ -902,7 +1015,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					d.persistBots()
 					freshAcct, aerr := ad.GetAccount(ctx)
 					freshPos, fperr := ad.GetPositions(ctx)
-					if !isPaper && aerr == nil && ad.Profile().Mode != "live_sync" {
+					if !isPaper && aerr == nil && fperr == nil && ad.Profile().Mode != "live_sync" {
 						d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
 					}
 					if d.onEvent != nil {
@@ -920,7 +1033,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			}
 		}
 	} else if !isClosedLive && curQty < -1e-8 && nextTrailingStop > 0 && lastPrice >= nextTrailingStop {
-		if d.canExecuteBotOrder(botID) && d.canSubmitLiveOrder(botID, bot.BrokerID, types.SideBuy, 45) {
+		if d.canExecuteBotOrder(botID) && d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy, 45) {
 			ord, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
 				ClientOrderID: fmt.Sprintf("qp_ts_%d", time.Now().UnixNano()),
 				BrokerID:      bot.BrokerID,
@@ -936,17 +1049,19 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				ReduceOnly:    true,
 			})
 			if oerr == nil {
-				d.recordLiveOrder(botID, bot.BrokerID, types.SideBuy)
+				d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy)
 				now := time.Now().UTC()
 				dayKey := market.CurrentTradingDayKey(now)
 				d.mu.Lock()
 				d.stoppedDay[botID] = dayKey
+				d.stoppedDay[sKey] = dayKey
 				if cur, exists := d.bots[botID]; exists {
 					cur.CyclesRun++
 					cur.TradesExecuted++
 					cur.LastRunAt = now.Unix()
 					cur.LastPrice = lastPrice
 					cur.StoppedDay = dayKey
+					cur.LastExitBarTimestamp = lastBarTS
 					if ord.Status == types.OrderFilled || ord.FilledQty >= -curQty-1e-6 {
 						cur.TrailingStopPrice = 0
 					} else {
@@ -961,7 +1076,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				d.persistBots()
 				freshAcct, aerr := ad.GetAccount(ctx)
 				freshPos, fperr := ad.GetPositions(ctx)
-				if !isPaper && aerr == nil && ad.Profile().Mode != "live_sync" {
+				if !isPaper && aerr == nil && fperr == nil && ad.Profile().Mode != "live_sync" {
 					d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
 				}
 				if d.onEvent != nil {
@@ -977,6 +1092,18 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				return bot, nil
 			}
 		}
+	}
+
+	// Persist any ratcheted or recalibrated TrailingStopPrice BEFORE strategy/AI evaluation
+	// so downstream script errors or AI timeouts never lose a profit-lock ratchet!
+	if math.Abs(nextTrailingStop-bot.TrailingStopPrice) > 1e-9 {
+		d.mu.Lock()
+		if cur, exists := d.bots[botID]; exists {
+			cur.TrailingStopPrice = nextTrailingStop
+		}
+		d.mu.Unlock()
+		d.persistBots()
+		bot.TrailingStopPrice = nextTrailingStop
 	}
 
 	// Resolve strategy evaluator (built-in or custom JS/Python script)
@@ -1043,30 +1170,34 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		return bot, nil
 	}
 
-	// Anti-Loss Shield #3, #4 & #5 on live BUY entries:
+	// Anti-Loss Shield #3, #4, #5 & #6 on live BUY entries:
 	//  - Opening-bell 90s call-auction noise shield (09:30:00–09:31:30 CST for CN/HK BUY only; stop-loss SELLs still run at 09:30:00!)
-	//  - Same-day post-stop-loss cooldown (never get double-whipsawed on the same day!)
+	//  - Same-day post-stop-loss cooldown (bot-level AND symbol-level — survives bot recreation!)
+	//  - Same-bar re-entry churn guard (never buy back on the exact same K-line bar after exiting!)
 	//  - Opening/intraday A-share chase-high veto (+4.2% main board / +6.5% 20cm board)
 	if sig.Action == "BUY" && curQty <= 1e-8 {
 		nowUTC := time.Now().UTC()
 		todayKey := market.CurrentTradingDayKey(nowUTC)
 		d.mu.RLock()
-		stoppedKey := d.stoppedDay[botID]
+		stoppedBot := d.stoppedDay[botID]
+		stoppedSym := d.stoppedDay[sKey]
 		d.mu.RUnlock()
 		if market.IsInOpeningNoiseWindow(bot.Market, nowUTC) {
 			sig.Action = "HOLD"
 			sig.TargetWeight = 0
 			sig.Reason = "🛡️ 开盘90秒集合竞价稳态保护：等待 09:31:30 价格稳定后自动逢低买入（止损单不受影响）"
-		} else if stoppedKey == todayKey {
+		} else if stoppedBot == todayKey || stoppedSym == todayKey {
 			sig.Action = "HOLD"
 			sig.TargetWeight = 0
-			sig.Reason = "🛡️ 防亏冷静期：该股今日已触发止损离场，当日暂停重复买入，明日开盘自动恢复"
+			sig.Reason = "🛡️ 防亏冷静期：该标的今日已触发止损离场，当日暂停重复买入，明日开盘自动恢复"
+		} else if lastBarTS > 0 && bot.LastExitBarTimestamp == lastBarTS {
+			sig.Action = "HOLD"
+			sig.TargetWeight = 0
+			sig.Reason = "🛡️ 防同周期反复磨损：本根K线刚完成平仓，等待下一根新K线确认后再评估建仓"
 		} else if bot.Market == types.MarketCNStock && q.ChangePct > 0 {
-			lowSym := strings.ToLower(bot.Symbol)
+			lowSym := strings.ToLower(botCanon)
 			chaseLimit := 4.2
-			if strings.HasPrefix(lowSym, "sz300") || strings.HasPrefix(lowSym, "sz301") || strings.HasPrefix(lowSym, "sh688") ||
-				strings.HasPrefix(lowSym, "sh689") || strings.HasPrefix(lowSym, "sh588") ||
-				strings.HasPrefix(lowSym, "sz159915") || strings.HasPrefix(lowSym, "sz159949") {
+			if risk.CNBoardLimitPct(lowSym) >= 0.19 {
 				chaseLimit = 6.5
 			}
 			if q.ChangePct >= chaseLimit {
@@ -1078,16 +1209,19 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	}
 
 	executed := false
+	exitedOnBar := false
 	orderErrMsg := ""
 	rcfg := d.guardian.Config()
 	allowShort := (bot.Market == types.MarketForex || bot.Market == types.MarketCrypto) && rcfg.AllowShortSelling
+	isMTLot := bot.Market == types.MarketForex && (strings.EqualFold(bot.BrokerID, "mt4") || strings.EqualFold(bot.BrokerID, "mt5"))
+
 	switch sig.Action {
 	case "BUY":
 		if !d.canExecuteBotOrder(botID) {
 			break
 		}
-		if !d.canSubmitLiveOrder(botID, bot.BrokerID, types.SideBuy, 60) {
-			sig.Reason = "🛡️ 防重复委托锁：60 秒内已向券商提交买入委托，等待回报同步，绝不重复买入"
+		if !d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy, 60) {
+			sig.Reason = "🛡️ 防重复委托锁：存在近期已提交或未成交委托，等待券商回报同步，绝不重复买入"
 			break
 		}
 		if curQty < -1e-8 {
@@ -1106,7 +1240,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				Reason:        "平空翻多: " + sig.Reason,
 				ReduceOnly:    true,
 			}); oerr == nil {
-				d.recordLiveOrder(botID, bot.BrokerID, types.SideBuy)
+				d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy)
 				executed = true
 				if ord.Status == types.OrderFilled || ord.FilledQty >= coverQty-1e-6 {
 					curQty = 0
@@ -1117,7 +1251,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			}
 		}
 		targetVal := budget * math.Min(0.96, math.Max(0.08, sig.TargetWeight))
-		deltaVal := targetVal - curQty*lastPrice
+		deltaVal := targetVal - curQty*unitNotional
 		// Auto-fit deltaVal inside available buying power with real commission + marketable-limit headroom (0.985 - ¥10)
 		// so real broker orders ALWAYS fit on the first shot without "资金不足" rejections!
 		if acct.BuyingPower > 0 {
@@ -1140,7 +1274,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			}
 		}
 		if rcfg.MaxSymbolExposurePct > 0 && eqBase > 0 {
-			maxAdd := eqBase*(rcfg.MaxSymbolExposurePct/100.0)*0.985 - curQty*lastPrice
+			maxAdd := eqBase*(rcfg.MaxSymbolExposurePct/100.0)*0.985 - curQty*unitNotional
 			if deltaVal > maxAdd {
 				deltaVal = maxAdd
 			}
@@ -1151,18 +1285,22 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			if ordType == types.OrderLimit && ordPx > sizingPx {
 				sizingPx = ordPx
 			}
-			qty := deltaVal / sizingPx
+			sizingUnit := types.BotUnitNotional(bot.Market, bot.Symbol, bot.BrokerID, sizingPx)
+			if sizingUnit <= 0 {
+				sizingUnit = sizingPx
+			}
+			qty := deltaVal / sizingUnit
 			switch bot.Market {
-			case types.MarketCNStock:
+			case types.MarketCNStock, types.MarketHKStock:
 				qty = math.Floor(qty/100.0) * 100.0
-			case types.MarketHKStock:
-				if qty >= 100 {
-					qty = math.Floor(qty/100.0) * 100.0
-				} else {
-					qty = math.Floor(qty)
-				}
 			case types.MarketUSStock:
 				qty = math.Floor(qty)
+			case types.MarketForex:
+				if isMTLot {
+					qty = math.Floor(qty*100.0) / 100.0
+				} else {
+					qty = math.Round(qty*10000) / 10000
+				}
 			default:
 				qty = math.Round(qty*10000) / 10000
 			}
@@ -1195,7 +1333,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					AISummary:     aiSummary,
 				})
 				if oerr == nil {
-					d.recordLiveOrder(botID, bot.BrokerID, types.SideBuy)
+					d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy)
 					executed = true
 					// Anchor trailing stop to real AvgFillPrice when available!
 					anchorPx := lastPrice
@@ -1231,13 +1369,13 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			break
 		}
 		if curQty > 1e-8 {
-			if !d.canSubmitLiveOrder(botID, bot.BrokerID, types.SideSell, 45) {
-				sig.Reason = "🛡️ 防重复委托锁：45 秒内已向券商提交卖出委托，等待回报同步"
+			if !d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell, 45) {
+				sig.Reason = "🛡️ 防重复委托锁：45 秒内已有未完成卖出委托，等待券商回报同步"
 				break
 			}
 			sellQty := curQty
-			if sig.Action == "SELL" && sig.TargetWeight > 0.02 {
-				keepQty := (budget * sig.TargetWeight) / lastPrice
+			if sig.Action == "SELL" && sig.TargetWeight > 0.02 && unitNotional > 0 {
+				keepQty := (budget * sig.TargetWeight) / unitNotional
 				if keepQty < curQty {
 					sellQty = curQty - keepQty
 					switch bot.Market {
@@ -1251,6 +1389,10 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 						}
 					case types.MarketUSStock:
 						sellQty = math.Floor(sellQty)
+					case types.MarketForex:
+						if isMTLot {
+							sellQty = math.Floor(sellQty*100.0) / 100.0
+						}
 					}
 				} else {
 					sellQty = 0
@@ -1280,9 +1422,10 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 					ReduceOnly:    true,
 				})
 				if oerr == nil {
-					d.recordLiveOrder(botID, bot.BrokerID, types.SideSell)
+					d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell)
 					executed = true
-					if (sig.Action == "CLOSE" || sellQty >= curQty-1e-6) && (ord.Status == types.OrderFilled || ord.FilledQty >= sellQty-1e-6) {
+					exitedOnBar = true
+					if sellQty >= curQty-1e-6 && (ord.Status == types.OrderFilled || ord.FilledQty >= sellQty-1e-6) {
 						nextTrailingStop = 0
 					}
 				} else {
@@ -1290,6 +1433,10 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				}
 			}
 		} else if curQty < -1e-8 && sig.Action == "CLOSE" {
+			if !d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy, 45) {
+				sig.Reason = "🛡️ 防重复委托锁：45 秒内已有平空回补委托，等待券商回报同步"
+				break
+			}
 			coverQty := -curQty
 			ord, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
 				ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
@@ -1306,8 +1453,9 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 				ReduceOnly:    true,
 			})
 			if oerr == nil {
-				d.recordLiveOrder(botID, bot.BrokerID, types.SideBuy)
+				d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideBuy)
 				executed = true
+				exitedOnBar = true
 				if ord.Status == types.OrderFilled || ord.FilledQty >= coverQty-1e-6 {
 					nextTrailingStop = 0
 				}
@@ -1320,37 +1468,59 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 			break
 		}
 		if curQty > 1e-8 {
-			ord, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
-				ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
-				BrokerID:      bot.BrokerID,
-				Symbol:        bot.Symbol,
-				Market:        bot.Market,
-				Side:          types.SideSell,
-				Type:          types.OrderMarket,
-				Quantity:      curQty,
-				Price:         lastPrice,
-				StrategyID:    bot.StrategyID,
-				BotID:         bot.ID,
-				Reason:        "避险平多: " + sig.Reason,
-				ReduceOnly:    true,
-			})
-			if oerr == nil {
-				d.recordLiveOrder(botID, bot.BrokerID, types.SideSell)
-				executed = true
-				if ord.Status == types.OrderFilled || ord.FilledQty >= curQty-1e-6 {
-					curQty = 0
-					nextTrailingStop = 0
+			if !d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell, 45) {
+				sig.Reason = "🛡️ 防重复委托锁：45 秒内已有避险平多委托，等待券商回报同步"
+				break
+			}
+			sellQty := curQty
+			if bot.Market == types.MarketCNStock {
+				sellQty = math.Min(curQty, availQty)
+			}
+			if sellQty <= 1e-8 && bot.Market == types.MarketCNStock && availQty <= 1e-8 {
+				sig.Reason = "触发避险平多信号，受 A 股 T+1 规则限制，明日开盘自动执行"
+				break
+			}
+			if sellQty > 1e-8 {
+				ordType, ordPx := cnClampedOrderSpec(bot.BrokerID, bot.Symbol, bot.Market, types.SideSell, lastPrice, q.PrevClose)
+				ord, _, oerr := d.brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+					ClientOrderID: fmt.Sprintf("qp_%d", time.Now().UnixNano()),
+					BrokerID:      bot.BrokerID,
+					Symbol:        bot.Symbol,
+					Market:        bot.Market,
+					Side:          types.SideSell,
+					Type:          ordType,
+					Quantity:      sellQty,
+					Price:         ordPx,
+					StrategyID:    bot.StrategyID,
+					BotID:         bot.ID,
+					Reason:        "避险平多: " + sig.Reason,
+					ReduceOnly:    true,
+				})
+				if oerr == nil {
+					d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell)
+					executed = true
+					exitedOnBar = true
+					if sellQty >= curQty-1e-6 && (ord.Status == types.OrderFilled || ord.FilledQty >= sellQty-1e-6) {
+						curQty = 0
+						nextTrailingStop = 0
+					}
+				} else {
+					orderErrMsg = oerr.Error()
 				}
-			} else {
-				orderErrMsg = oerr.Error()
 			}
 		}
-		if allowShort && d.canSubmitLiveOrder(botID, bot.BrokerID, types.SideSell, 60) {
+		if allowShort && d.canSubmitLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell, 60) {
 			targetW := math.Min(0.88, math.Max(0.08, math.Abs(sig.TargetWeight)))
-			curShortVal := math.Max(0, -curQty*lastPrice)
+			curShortVal := math.Max(0, -curQty*unitNotional)
 			deltaVal := budget*targetW - curShortVal
-			if deltaVal > budget*0.03 && curShortVal+deltaVal <= budget*0.92 {
-				shortQty := math.Round((deltaVal/lastPrice)*10000) / 10000
+			if deltaVal > budget*0.03 && curShortVal+deltaVal <= budget*0.92 && unitNotional > 0 {
+				rawShort := deltaVal / unitNotional
+				var shortQty float64
+				if isMTLot {
+					shortQty = math.Floor(rawShort*100.0) / 100.0
+				} else {
+					shortQty = math.Round(rawShort*10000) / 10000
+				}
 				if shortQty > 0 {
 					var sl, tp float64
 					if sig.StopLossPct > 0 {
@@ -1380,7 +1550,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 						AISummary:     aiSummary,
 					})
 					if oerr == nil {
-						d.recordLiveOrder(botID, bot.BrokerID, types.SideSell)
+						d.recordLiveOrder(botID, bot.BrokerID, bot.Symbol, bot.Market, types.SideSell)
 						executed = true
 						anchorPx := lastPrice
 						if ord.AvgFillPrice > 0 {
@@ -1430,6 +1600,9 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 		cur.LastReason = sig.Reason
 		cur.LastAIDecision = aiDec
 		cur.LastError = orderErrMsg
+		if exitedOnBar {
+			cur.LastExitBarTimestamp = lastBarTS
+		}
 		if executed {
 			cur.TradesExecuted++
 		}
@@ -1441,7 +1614,7 @@ func (d *Daemon) RunBotOnce(ctx context.Context, botID string) (types.BotInstanc
 	if executed {
 		freshAcct, aerr := ad.GetAccount(ctx)
 		freshPos, fperr := ad.GetPositions(ctx)
-		if !isPaper && aerr == nil && ad.Profile().Mode != "live_sync" {
+		if !isPaper && aerr == nil && fperr == nil && ad.Profile().Mode != "live_sync" {
 			d.brokers.CacheLivePortfolio(bot.BrokerID, &freshAcct, freshPos)
 		}
 		if d.onEvent != nil {

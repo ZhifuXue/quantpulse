@@ -274,7 +274,6 @@ export const BrokersAndAI: React.FC<Props> = ({
       if (b.id === 'paper' || Boolean(liveSyncPortfolios?.[b.id]?.account)) return true;
       if (b.mode === 'live_sync' || b.mode === 'native_win32') return true;
       if (b.mode === 'bridge') {
-        if (b.id === 'ths' || b.id === 'tencent') return true;
         return Boolean(b.connected || b.accountId || (b.meta && Object.keys(b.meta).length > 0));
       }
       if (b.mode === 'live' || b.mode === 'testnet' || b.mode === 'futures' || b.mode === 'futures_testnet') {
@@ -1206,6 +1205,7 @@ export const BrokersAndAI: React.FC<Props> = ({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
           {loggedInAccounts.map((acc) => {
             const isPaper = acc.id === 'paper';
+            const isLiveOnline = isPaper || acc.mode === 'live_sync' || acc.connected;
             const title = acc.meta?.brokerLabel
               ? `${acc.meta.brokerLabel}实盘`
               : formatBrokerShortName(acc.id, brokers);
@@ -1225,11 +1225,13 @@ export const BrokersAndAI: React.FC<Props> = ({
               >
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 13.5 }}>
-                    <span className="qp-dot ok" />
+                    <span className={`qp-dot ${isLiveOnline ? 'ok' : 'warn'}`} />
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
-                    {isPaper ? '免费百万练手账户' : formatBrokerMode(acc.mode)}
+                    {isPaper
+                      ? '免费百万练手账户'
+                      : `${formatBrokerMode(acc.mode)} · ${isLiveOnline ? '实时在线' : '离线快照 · 待登录客户端'}`}
                     {acc.accountId ? ` · 账号 ${acc.accountId}` : ''}
                   </div>
                 </div>

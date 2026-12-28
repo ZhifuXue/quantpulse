@@ -84,6 +84,7 @@ func NewBinanceAdapter(v *vault.Vault, prof types.BrokerProfile) *BinanceAdapter
 		prof.Endpoint = binanceDefaultEndpoint(prof.Mode)
 	}
 	prof.Capabilities = []string{"Spot 现货", "USDT永续合约", "精度自动对齐", "多节点容灾", "时间校偏重发", "Testnet 模拟实盘"}
+	prof.Connected = false
 	b := &BinanceAdapter{
 		vault:       v,
 		profile:     prof,
@@ -92,6 +93,15 @@ func NewBinanceAdapter(v *vault.Vault, prof types.BrokerProfile) *BinanceAdapter
 	}
 	b.rebuildHTTPClient()
 	return b
+}
+
+func (b *BinanceAdapter) SetConnectedState(ok bool, msg string) {
+	b.mu.Lock()
+	b.profile.Connected = ok
+	if msg != "" {
+		b.profile.StatusMessage = msg
+	}
+	b.mu.Unlock()
 }
 
 func (b *BinanceAdapter) isFuturesLocked() bool {
@@ -420,7 +430,8 @@ func (b *BinanceAdapter) TestConnectivity(ctx context.Context) (int64, string, e
 		modeCN = "USDT永续合约"
 	}
 	msg := fmt.Sprintf("币安%s节点 (%s) 连通正常，延迟 %dms", modeCN, base, lat)
-	if b.vault.Has("broker.binance.apiKey") && b.vault.Has("broker.binance.apiSecret") {
+	hasKeys := b.vault.Has("broker.binance.apiKey") && b.vault.Has("broker.binance.apiSecret")
+	if hasKeys {
 		acct, aerr := b.GetAccount(ctx)
 		if aerr != nil {
 			b.mu.Lock()
@@ -434,7 +445,7 @@ func (b *BinanceAdapter) TestConnectivity(ctx context.Context) (int64, string, e
 		msg += "（行情连通正常；填入 API Key 后可实盘交易）"
 	}
 	b.mu.Lock()
-	b.profile.Connected = true
+	b.profile.Connected = hasKeys
 	b.profile.LatencyMs = lat
 	b.profile.LastCheckAt = time.Now().UTC().Unix()
 	b.profile.StatusMessage = msg

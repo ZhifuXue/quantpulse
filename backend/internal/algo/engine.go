@@ -411,17 +411,19 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 				if lvl > o.GridCount {
 					lvl = o.GridCount
 				}
+				// 25% step hysteresis deadband around grid lines prevents 1-cent boundary oscillation fee bleed!
+				hyst := step * 0.25
 				if o.LastGridLevel < 0 {
 					updated.LastGridLevel = lvl
 					updated.LastNote = fmt.Sprintf("网格已锚定第 %d/%d 格（步长 %.4f）", lvl, o.GridCount, step)
 					orderChanged = true
-				} else if lvl < o.LastGridLevel {
+				} else if lvl < o.LastGridLevel && px <= o.LowerPrice+float64(o.LastGridLevel)*step-hyst {
 					fire = true
 					fireSide = types.SideBuy
 					fireQty = computeOrderQty(o, fireSide, px)
 					fireReason = fmt.Sprintf("网格低吸：跌穿第 %d → %d 格（现价 %.4f）", o.LastGridLevel, lvl, px)
 					updated.LastGridLevel = lvl
-				} else if lvl > o.LastGridLevel {
+				} else if lvl > o.LastGridLevel && px >= o.LowerPrice+float64(lvl)*step+hyst {
 					fire = true
 					fireSide = types.SideSell
 					fireQty = computeOrderQty(o, fireSide, px)
@@ -485,6 +487,11 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 			if !e.isStillActive(o.ID) {
 				continue
 			}
+			reduceOnly := fireSide == types.SideSell && (o.Market == types.MarketForex ||
+				o.Kind == types.SmartTrailingTP || o.Kind == types.SmartPriceBelow || o.Kind == types.SmartGrid)
+			if o.ReduceOnly != nil {
+				reduceOnly = *o.ReduceOnly
+			}
 			req := types.OrderRequest{
 				ClientOrderID: fmt.Sprintf("SO-%s-%d", o.ID, time.Now().UnixNano()),
 				BrokerID:      o.BrokerID,
@@ -494,7 +501,7 @@ func (e *Engine) EvaluateOnce(ctx context.Context) {
 				Type:          types.OrderMarket,
 				Quantity:      fireQty,
 				Price:         px,
-				ReduceOnly:    fireSide == types.SideSell && (o.Market == types.MarketForex || o.Kind == types.SmartTrailingTP),
+				ReduceOnly:    reduceOnly,
 				Reason:        fireReason,
 			}
 			ord, _, err := e.brokers.ExecuteGuardedOrder(ctx, req)
@@ -585,7 +592,11 @@ func (e *Engine) saveSmartOrderProgress(updated types.SmartOrder) {
 func computeOrderQty(o types.SmartOrder, side types.Side, price float64) float64 {
 	qty := o.Quantity
 	if qty <= 0 && o.OrderAmount > 0 && price > 0 {
-		qty = o.OrderAmount / price
+		unitNotional := types.BotUnitNotional(o.Market, o.Symbol, o.BrokerID, price)
+		if unitNotional <= 0 {
+			unitNotional = price
+		}
+		qty = o.OrderAmount / unitNotional
 	}
 	if qty <= 0 || math.IsNaN(qty) || math.IsInf(qty, 0) {
 		return 0
@@ -602,6 +613,9 @@ func computeOrderQty(o types.SmartOrder, side types.Side, price float64) float64
 		}
 		return math.Floor(qty/100.0) * 100.0
 	case types.MarketHKStock:
+		if side == types.SideBuy {
+			return math.Floor(qty/100.0) * 100.0
+		}
 		return math.Floor(qty)
 	case types.MarketUSStock:
 		return math.Floor(qty)

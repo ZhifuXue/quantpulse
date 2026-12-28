@@ -83,8 +83,13 @@ void WriteAccountState()
    int h = FileOpen(BridgeStateFile, FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON);
    if(h == INVALID_HANDLE) return;
 
+   bool termConn = (TerminalInfoInteger(TERMINAL_CONNECTED) != 0);
+   long loginId  = AccountInfoInteger(ACCOUNT_LOGIN);
    string json = "{";
    json += "\"brokerId\":\"mt5\",\"currency\":\"" + AccountInfoString(ACCOUNT_CURRENCY) + "\",";
+   json += "\"login\":" + IntegerToString(loginId) + ",";
+   json += "\"connected\":" + (termConn ? "true" : "false") + ",";
+   json += "\"updatedAt\":" + IntegerToString((long)TimeGMT()) + ",";
    json += "\"cash\":" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) + ",";
    json += "\"equity\":" + DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) + ",";
    json += "\"buyingPower\":" + DoubleToString(AccountInfoDouble(ACCOUNT_MARGIN_FREE), 2) + ",";
@@ -122,13 +127,14 @@ int OnInit()
    trade.SetDeviationInPoints(MaxDeviation);
    EventSetMillisecondTimer(200);
    WriteAccountState();
-   Print("[QuantPulse MT5 Bridge v1.50] Ready (Auto Filling Mode + Hedging Close + Modify/Cancel + Native IPC).");
+   Print("[QuantPulse MT5 Bridge v1.54] Ready (Auto Filling Mode + Hedging Close + Modify/Cancel + Native IPC).");
    return(INIT_SUCCEEDED);
 }
 
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   FileDelete(BridgeStateFile, FILE_COMMON);
 }
 
 void OnTick()
@@ -149,6 +155,7 @@ void OnTimer()
    string parts[];
    int n = StringSplit(line, '|', parts);
    if(n < 2) return;
+
    string action = parts[0];
    StringToUpper(action);
 
@@ -169,6 +176,12 @@ void OnTimer()
    double reqV = StringToDouble(parts[2]);
    double sl   = (n > 3) ? StringToDouble(parts[3]) : 0.0;
    double tp   = (n > 4) ? StringToDouble(parts[4]) : 0.0;
+   double symMaxVol = SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX);
+   if(symMaxVol > 0.0 && action != "CLOSE" && action != "MODIFY" && reqV > symMaxVol + 1e-8)
+   {
+      WriteReply(StringFormat("{\"ok\":false,\"error\":\"Requested volume %.2f exceeds symbol max %.2f\"}", reqV, symMaxVol));
+      return;
+   }
 
    // Auto-detect broker's supported filling policy (FOK / IOC / RETURN) — eliminates retcode=10030!
    trade.SetTypeFillingBySymbol(sym);

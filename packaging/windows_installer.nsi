@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.5.3"
+  !define APP_VERSION "1.5.4"
 !endif
 
 Name "QuantPulse 脉动量化 ${APP_VERSION}"

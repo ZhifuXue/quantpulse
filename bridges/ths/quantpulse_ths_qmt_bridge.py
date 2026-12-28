@@ -371,13 +371,16 @@ class CNBridgeBackend:
                     "peakEquity": float(asset.total_asset),
                 }
             now_ts = time.time()
-            if self._gui_acct_cache is not None and (now_ts - self._gui_acct_at) < self._gui_cache_ttl:
+            if self._gui_acct_cache is not None and (now_ts - self._gui_acct_at) < 30.0:
                 return dict(self._gui_acct_cache)
             prev_fg = _win_get_foreground()
             try:
                 bal = self.trader.balance
             finally:
                 _win_restore_foreground(prev_fg)
+            if not isinstance(bal, dict) or ("可用金额" not in bal and "总资产" not in bal):
+                self._gui_acct_cache = None
+                raise RuntimeError("未能从桌面券商客户端读取到登录资金（客户端可能已退出登录或锁定）")
             snap = {
                 "currency": "CNY",
                 "brokerLabel": self.broker_name,
@@ -389,6 +392,18 @@ class CNBridgeBackend:
             self._gui_acct_cache = snap
             self._gui_acct_at = now_ts
             return dict(snap)
+
+    def health_check(self):
+        with self.lock:
+            if self.mode == "qmt":
+                self._ensure_qmt_alive()
+                asset = self.trader.query_stock_asset(self.acc)
+                if asset is None:
+                    raise RuntimeError("miniQMT 客户端未在线或尚未登录资金账户")
+                return True
+            if self.trader is None:
+                raise RuntimeError("桌面交易端未连接")
+            return True
 
     def positions(self):
         with self.lock:
@@ -546,7 +561,7 @@ class CNBridgeBackend:
                     "side": side,
                     "quantity": qty,
                     "price": price,
-                    "avgFillPrice": price,
+                    "avgFillPrice": 0,
                     "status": "SUBMITTED",
                 }
             # Desktop universal/ths unattended order with aggressive 0.5% marketable limit on MARKET orders
@@ -574,7 +589,7 @@ class CNBridgeBackend:
                 "side": side,
                 "quantity": qty,
                 "price": exec_px,
-                "avgFillPrice": exec_px,
+                "avgFillPrice": 0,
                 "status": "SUBMITTED",
             }
 
@@ -651,6 +666,7 @@ def main():
                 return self._json(401, {"error": "unauthorized"})
             try:
                 if self.path == "/health":
+                    backend.health_check()
                     return self._json(200, {
                         "ok": True,
                         "mode": backend.mode,

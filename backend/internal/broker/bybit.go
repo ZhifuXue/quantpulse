@@ -69,6 +69,7 @@ func NewBybitAdapter(v *vault.Vault, prof types.BrokerProfile) *BybitAdapter {
 		prof.Endpoint = bybitDefaultEndpoint(prof.Mode)
 	}
 	prof.Capabilities = []string{"Bybit V5 统一账户", "现货/USDT永续", "原生止盈止损", "精度自动对齐", "Testnet 模拟实盘"}
+	prof.Connected = false
 	b := &BybitAdapter{
 		vault:     v,
 		profile:   prof,
@@ -77,6 +78,15 @@ func NewBybitAdapter(v *vault.Vault, prof types.BrokerProfile) *BybitAdapter {
 	}
 	b.rebuildClient()
 	return b
+}
+
+func (b *BybitAdapter) SetConnectedState(ok bool, msg string) {
+	b.mu.Lock()
+	b.profile.Connected = ok
+	if msg != "" {
+		b.profile.StatusMessage = msg
+	}
+	b.mu.Unlock()
 }
 
 func (b *BybitAdapter) categoryLocked() string {
@@ -369,7 +379,8 @@ func (b *BybitAdapter) TestConnectivity(ctx context.Context) (int64, string, err
 		modeLabel = "USDT永续"
 	}
 	msg := fmt.Sprintf("Bybit V5 (%s · %s) 连通正常，延迟 %dms", modeLabel, base, lat)
-	if b.vault.Has("broker.bybit.apiKey") && b.vault.Has("broker.bybit.apiSecret") {
+	hasKeys := b.vault.Has("broker.bybit.apiKey") && b.vault.Has("broker.bybit.apiSecret")
+	if hasKeys {
 		acct, aerr := b.GetAccount(ctx)
 		if aerr != nil {
 			b.mu.Lock()
@@ -381,7 +392,7 @@ func (b *BybitAdapter) TestConnectivity(ctx context.Context) (int64, string, err
 		msg += fmt.Sprintf("，API 密钥验证通过（总资产 %.2f USDT）", acct.Equity)
 	}
 	b.mu.Lock()
-	b.profile.Connected = true
+	b.profile.Connected = hasKeys
 	b.profile.LatencyMs = lat
 	b.profile.LastCheckAt = time.Now().UTC().Unix()
 	b.profile.StatusMessage = msg
@@ -578,7 +589,9 @@ func (b *BybitAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _
 	px := req.Price
 	pxStr := ""
 
+	var tickSize float64
 	if spec, serr := b.fetchInstrumentSpec(ctx, cat, sym); serr == nil {
+		tickSize = spec.TickSize
 		var qerr error
 		qty, qtyStr, qerr = formatBrokerQty(sym, req.Quantity, spec.QtyStep, spec.MinQty, spec.MaxQty)
 		if qerr != nil {
@@ -633,10 +646,18 @@ func (b *BybitAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _
 		body["reduceOnly"] = true
 	}
 	if req.StopLoss > 0 {
-		body["stopLoss"] = strconv.FormatFloat(req.StopLoss, 'f', -1, 64)
+		slStr := strconv.FormatFloat(req.StopLoss, 'f', -1, 64)
+		if tickSize > 0 {
+			_, slStr = quantizeStep(req.StopLoss, tickSize, true)
+		}
+		body["stopLoss"] = slStr
 	}
 	if req.TakeProfit > 0 {
-		body["takeProfit"] = strconv.FormatFloat(req.TakeProfit, 'f', -1, 64)
+		tpStr := strconv.FormatFloat(req.TakeProfit, 'f', -1, 64)
+		if tickSize > 0 {
+			_, tpStr = quantizeStep(req.TakeProfit, tickSize, true)
+		}
+		body["takeProfit"] = tpStr
 	}
 	if req.ClientOrderID != "" {
 		cid := req.ClientOrderID

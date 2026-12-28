@@ -45,9 +45,15 @@ interface Props {
   tradingPlan: TradingPlanSnapshot | null;
   planLoading?: boolean;
   marketSession?: MarketSessionInfo;
+  portfolioCached?: boolean;
+  offlineReason?: string;
   theme: 'light' | 'dark';
   uiMode: 'beginner' | 'pro';
-  onSwitchAccount: (brokerId: string, interactive?: boolean) => Promise<void>;
+  onSwitchAccount: (
+    brokerId: string,
+    interactive?: boolean
+  ) => Promise<{ cached?: boolean; offlineReason?: string } | void>;
+  onWakeBroker?: () => Promise<void>;
   onChangeRiskProfile: (profile: 'conservative' | 'balanced' | 'aggressive') => Promise<void>;
   onRefreshPlan: () => Promise<void>;
   onOpenSymbol: (symbol: string) => void;
@@ -260,8 +266,11 @@ export const CommandCenter: React.FC<Props> = ({
   tradingPlan,
   planLoading,
   marketSession,
+  portfolioCached,
+  offlineReason,
   theme,
   onSwitchAccount,
+  onWakeBroker,
   onChangeRiskProfile,
   onRefreshPlan,
   onOpenSymbol,
@@ -275,6 +284,7 @@ export const CommandCenter: React.FC<Props> = ({
 }) => {
   const [switchingBroker, setSwitchingBroker] = useState(false);
   const [refreshingLive, setRefreshingLive] = useState(false);
+  const [wakingBroker, setWakingBroker] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>('value');
   const [orderFilter, setOrderFilter] = useState<OrderFilter>('all');
   const [confirmPosKey, setConfirmPosKey] = useState<string>('');
@@ -325,7 +335,6 @@ export const CommandCenter: React.FC<Props> = ({
     if (b.id === activeBrokerId) return true;
     if (b.mode === 'live_sync' || b.mode === 'native_win32') return true;
     if (b.mode === 'bridge') {
-      if (b.id === 'ths' || b.id === 'tencent') return true;
       return Boolean(b.connected || b.accountId || (b.meta && Object.keys(b.meta).length > 0));
     }
     if (b.mode === 'live' || b.mode === 'testnet' || b.mode === 'futures' || b.mode === 'futures_testnet') {
@@ -336,6 +345,11 @@ export const CommandCenter: React.FC<Props> = ({
   });
   const activeBrokerObj = brokers.find((b) => b.id === activeBrokerId);
   const isRealMode = activeBrokerId !== 'paper';
+  const isDirectOffline = Boolean(
+    isRealMode &&
+      activeBrokerObj?.mode !== 'live_sync' &&
+      (portfolioCached || (activeBrokerObj && !activeBrokerObj.connected))
+  );
   const curCurrency = account.currency || 'CNY';
 
   const enrichedPositions = useMemo(
@@ -471,10 +485,31 @@ export const CommandCenter: React.FC<Props> = ({
   const handleRefreshDirectAccount = async () => {
     setRefreshingLive(true);
     try {
-      await onSwitchAccount(activeBrokerId, true);
-      onNotify('已刷新最新资金与持仓');
+      const res = await onSwitchAccount(activeBrokerId, true);
+      if (res && res.cached) {
+        onNotify(
+          `⚠️ 暂未获取到券商实时登录态（当前展示上次离线快照）：${
+            res.offlineReason || offlineReason || '请先打开并登录券商客户端'
+          }`
+        );
+      } else {
+        onNotify('✅ 已同步最新实盘资金与持仓');
+      }
     } finally {
       setRefreshingLive(false);
+    }
+  };
+
+  const handleWakeBrokerClick = async () => {
+    if (!onWakeBroker) {
+      onJumpTab('brokers');
+      return;
+    }
+    setWakingBroker(true);
+    try {
+      await onWakeBroker();
+    } finally {
+      setWakingBroker(false);
     }
   };
 
@@ -529,23 +564,38 @@ export const CommandCenter: React.FC<Props> = ({
               >
                 模拟盘
               </button>
-              {realBrokers.map((rb) => (
-                <button
-                  key={rb.id}
-                  type="button"
-                  id={`btn-acct-${rb.id}`}
-                  className={`qp-seg-btn ${activeBrokerId === rb.id ? 'active' : ''}`}
-                  disabled={switchingBroker}
-                  onClick={() => handleSelectAccount(rb.id)}
-                >
-                  {rb.meta?.brokerLabel ? `${rb.meta.brokerLabel}实盘` : formatBrokerShortName(rb.id, brokers)}
-                </button>
-              ))}
+              {realBrokers.map((rb) => {
+                const rbOnline = rb.mode === 'live_sync' || rb.connected;
+                return (
+                  <button
+                    key={rb.id}
+                    type="button"
+                    id={`btn-acct-${rb.id}`}
+                    className={`qp-seg-btn ${activeBrokerId === rb.id ? 'active' : ''}`}
+                    disabled={switchingBroker}
+                    onClick={() => handleSelectAccount(rb.id)}
+                  >
+                    {rbOnline ? '🟢 ' : '🟡 '}
+                    {rb.meta?.brokerLabel ? `${rb.meta.brokerLabel}实盘` : formatBrokerShortName(rb.id, brokers)}
+                  </button>
+                );
+              })}
             </div>
-            {syncTime && (
-              <span className="pf-hero-sync">
-                <i className="pf-live-dot" />
-                {isRealMode ? '实盘已直连' : '实时行情'} · {syncTime}
+            {(syncTime || isDirectOffline) && (
+              <span
+                className="pf-hero-sync"
+                style={isDirectOffline ? { background: 'rgba(245, 158, 11, 0.24)', color: '#fef3c7' } : undefined}
+              >
+                <i
+                  className="pf-live-dot"
+                  style={isDirectOffline ? { background: '#fbbf24', boxShadow: '0 0 0 3px rgba(251,191,36,0.28)' } : undefined}
+                />
+                {isRealMode
+                  ? isDirectOffline
+                    ? '上次离线快照 · 券商未登录在线'
+                    : '实盘已直连'
+                  : '实时行情'}
+                {syncTime ? ` · ${syncTime}` : ''}
               </span>
             )}
           </div>
@@ -566,7 +616,7 @@ export const CommandCenter: React.FC<Props> = ({
                 disabled={refreshingLive}
                 onClick={handleRefreshDirectAccount}
               >
-                {refreshingLive ? '同步中...' : '🔄 刷新'}
+                {refreshingLive ? '检测中...' : isDirectOffline ? '🔄 重新检测' : '🔄 刷新'}
               </button>
             )}
             <button
@@ -588,13 +638,17 @@ export const CommandCenter: React.FC<Props> = ({
             <div className="pf-hero-label">
               总资产（{curCurrency === 'CNY' ? '元' : curCurrency}）
               <span className="pf-hero-badge">
-                {isRealMode ? `${accountLabel} · ${formatBrokerMode(activeBrokerObj?.mode || 'bridge')}` : '免费模拟盘'}
+                {isRealMode
+                  ? `${accountLabel} · ${
+                      isDirectOffline ? '离线快照（待登录接管）' : formatBrokerMode(activeBrokerObj?.mode || 'bridge')
+                    }`
+                  : '免费模拟盘'}
               </span>
             </div>
             <div className="pf-hero-equity num">{money(displayEquity)}</div>
             {isRealMode && displayEquity === 0 && account.brokerName?.includes('等待券商客户端在线') && (
               <div style={{ fontSize: 12, opacity: 0.9, marginTop: 4 }}>
-                已自动记住您的实盘账户，打开电脑上的券商交易端后将自动同步最新余额与持仓（无需重新登录）
+                已记住您的实盘账户，打开并登录电脑上的券商交易端后将自动同步真实余额与持仓
               </div>
             )}
             <div className="pf-hero-pnl">
@@ -619,6 +673,44 @@ export const CommandCenter: React.FC<Props> = ({
             <Sparkline points={equityHistory} />
           </div>
         </div>
+
+        {isDirectOffline && (
+          <div
+            id="banner-offline-snapshot"
+            style={{
+              margin: '2px 0 12px',
+              padding: '10px 14px',
+              borderRadius: 11,
+              background: 'rgba(245, 158, 11, 0.2)',
+              border: '1px solid rgba(251, 191, 36, 0.45)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 12,
+              flexWrap: 'wrap',
+              fontSize: 12.5,
+              lineHeight: 1.55,
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <strong>🟡 未获取到【{accountLabel}】实时登录态 · 当前展示上次离线快照</strong>
+              <div style={{ opacity: 0.92, marginTop: 2 }}>
+                持仓涨跌正按实时行情动态估算；在券商客户端完成登录/解锁前系统已自动锁定不盲目发单，保护实盘资金安全。打开并登录券商客户端后软件会在后台自动无缝恢复连接！
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                id="btn-hero-wake-broker"
+                className="pf-solid-btn"
+                disabled={wakingBroker}
+                onClick={handleWakeBrokerClick}
+              >
+                {wakingBroker ? '正在唤醒重连...' : '⚡ 一键唤醒/重连券商'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="pf-hero-stats-3">
           <div className="pf-stat">
@@ -1138,7 +1230,7 @@ export const CommandCenter: React.FC<Props> = ({
                             disabled={busyKey === key}
                             onClick={() =>
                               runBusy(key, async () => {
-                                await onClosePosition({ brokerId: p.brokerId || activeBrokerId, symbol: p.symbol, ratio: 0.5, pauseBot: false });
+                                await onClosePosition({ brokerId: p.brokerId || activeBrokerId, symbol: p.symbol, ratio: 0.5, pauseBot: true });
                                 setConfirmPosKey('');
                               })
                             }
@@ -1377,7 +1469,7 @@ export const CommandCenter: React.FC<Props> = ({
                                   brokerId: o.brokerId || activeBrokerId,
                                   symbol: o.symbol,
                                   quantity: o.quantity,
-                                  pauseBot: false,
+                                  pauseBot: true,
                                   reason: `手动平掉单笔委托 (${o.quantity})`,
                                 });
                                 setConfirmOrderId('');

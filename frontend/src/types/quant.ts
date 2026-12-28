@@ -761,7 +761,10 @@ export interface BootstrapData {
   watchlist: WatchlistItem[];
   account: AccountSnapshot;
   positions: Position[];
-  liveSyncPortfolios?: Record<string, { account: AccountSnapshot; positions: Position[] }>;
+  liveSyncPortfolios?: Record<
+    string,
+    { account: AccountSnapshot; positions: Position[]; cached?: boolean; offlineReason?: string }
+  >;
   orders: Order[];
   equityHistory: EquityPoint[];
   brokers: BrokerProfile[];

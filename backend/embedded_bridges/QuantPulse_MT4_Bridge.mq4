@@ -89,6 +89,7 @@ int OnInit()
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   FileDelete(BridgeStateFile, FILE_COMMON);
    Print("[QuantPulse MT4 Bridge] Stopped.");
 }
 
@@ -110,6 +111,9 @@ void WriteAccountState()
 
    string json = "{";
    json += "\"brokerId\":\"mt4\",\"currency\":\"" + AccountCurrency() + "\",";
+   json += "\"login\":" + IntegerToString(AccountNumber()) + ",";
+   json += "\"connected\":" + (IsConnected() ? "true" : "false") + ",";
+   json += "\"updatedAt\":" + IntegerToString((int)TimeGMT()) + ",";
    json += "\"cash\":" + DoubleToString(AccountBalance(), 2) + ",";
    json += "\"equity\":" + DoubleToString(AccountEquity(), 2) + ",";
    json += "\"buyingPower\":" + DoubleToString(AccountFreeMargin(), 2) + ",";
@@ -174,6 +178,12 @@ void ProcessPendingCommand()
    double reqL = StrToDouble(parts[2]);
    double sl   = (n > 3) ? StrToDouble(parts[3]) : 0.0;
    double tp   = (n > 4) ? StrToDouble(parts[4]) : 0.0;
+   double symMaxLot = MarketInfo(sym, MODE_MAXLOT);
+   if(symMaxLot > 0.0 && action != "CLOSE" && action != "MODIFY" && reqL > symMaxLot + 1e-8)
+   {
+      WriteReply("{\"ok\":false,\"error\":\"Requested lots exceed symbol maxLot\"}");
+      return;
+   }
 
    if(action == "CLOSE")
    {

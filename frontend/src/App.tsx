@@ -110,6 +110,8 @@ const NAV_ITEMS: NavDef[] = [
 export default function App() {
   const [data, setData] = useState<BootstrapData | null>(null);
   const [activeBrokerId, setActiveBrokerId] = useState<string>('paper');
+  const [portfolioCached, setPortfolioCached] = useState<boolean>(false);
+  const [portfolioOfflineReason, setPortfolioOfflineReason] = useState<string>('');
   const [tradingPlan, setTradingPlan] = useState<TradingPlanSnapshot | null>(null);
   const [planLoading, setPlanLoading] = useState(false);
   const [riskChanging, setRiskChanging] = useState(false);
@@ -202,6 +204,8 @@ export default function App() {
     let initialPos = boot.positions;
     let initialEqHist = boot.equityHistory || [];
     let resolvedBroker = 'paper';
+    let initialCached = false;
+    let initialOfflineReason = '';
     let fellBackFromReal = false;
 
     if (prefBroker && prefBroker !== 'paper') {
@@ -212,6 +216,10 @@ export default function App() {
         initialPos = cached.positions || [];
         initialEqHist = [];
         resolvedBroker = prefBroker;
+        initialCached = Boolean(
+          cached.cached ?? (savedProf && savedProf.mode !== 'live_sync' && !savedProf.connected)
+        );
+        initialOfflineReason = cached.offlineReason || savedProf?.statusMessage || '';
       } else {
         try {
           const pf = await api.getPortfolio(prefBroker, false);
@@ -220,11 +228,15 @@ export default function App() {
             initialPos = pf.positions || [];
             initialEqHist = pf.equityHistory || [];
             resolvedBroker = prefBroker;
+            initialCached = Boolean(pf.cached);
+            initialOfflineReason = pf.offlineReason || '';
             if (pf.needsElevation) {
               openPrivilegeModal(pf.elevationReason || '', pf.elevatedTarget, true);
             }
           } else if (savedProf && savedProf.mode !== 'paper') {
             resolvedBroker = prefBroker;
+            initialCached = savedProf.mode !== 'live_sync';
+            initialOfflineReason = savedProf.statusMessage || '暂未获取到券商客户端登录态';
             initialAcct = {
               brokerId: prefBroker,
               brokerName: savedProf.meta?.brokerLabel || savedProf.name,
@@ -251,6 +263,8 @@ export default function App() {
         } catch {
           if (savedProf && savedProf.mode !== 'paper') {
             resolvedBroker = prefBroker;
+            initialCached = savedProf.mode !== 'live_sync';
+            initialOfflineReason = savedProf.statusMessage || '暂未获取到券商客户端登录态';
             initialAcct = {
               brokerId: prefBroker,
               brokerName: savedProf.meta?.brokerLabel || savedProf.name,
@@ -285,7 +299,11 @@ export default function App() {
             if (pf.needsElevation) {
               openPrivilegeModal(pf.elevationReason || '', pf.elevatedTarget, true);
             }
-            if (activeBrokerRef.current !== prefBroker || !pf.ok || !pf.account || pf.waitingClient) return;
+            if (activeBrokerRef.current !== prefBroker || !pf.ok || !pf.account) return;
+            const isPfCached = Boolean(pf.cached);
+            setPortfolioCached(isPfCached);
+            setPortfolioOfflineReason(isPfCached ? pf.offlineReason || '' : '');
+            if (pf.waitingClient) return;
             setData((cur) =>
               cur
                 ? {
@@ -295,7 +313,12 @@ export default function App() {
                     equityHistory: pf.equityHistory || [],
                     liveSyncPortfolios: {
                       ...(cur.liveSyncPortfolios || {}),
-                      [prefBroker]: { account: pf.account, positions: pf.positions || [] },
+                      [prefBroker]: {
+                        account: pf.account,
+                        positions: pf.positions || [],
+                        cached: isPfCached,
+                        offlineReason: pf.offlineReason,
+                      },
                     },
                   }
                 : cur
@@ -307,6 +330,8 @@ export default function App() {
 
     activeBrokerRef.current = resolvedBroker;
     setActiveBrokerId(resolvedBroker);
+    setPortfolioCached(initialCached);
+    setPortfolioOfflineReason(initialOfflineReason);
     setData({ ...boot, account: initialAcct, positions: initialPos, equityHistory: initialEqHist });
     document.documentElement.setAttribute('data-theme', boot.preferences.theme || 'light');
     document.documentElement.setAttribute('data-color-scheme', boot.preferences.colorScheme || 'cn_red_up');
@@ -374,6 +399,8 @@ export default function App() {
           if (incoming.brokerId.toLowerCase() !== curActiveBroker.toLowerCase()) {
             return;
           }
+          setPortfolioCached(false);
+          setPortfolioOfflineReason('');
           setData((prev) => (prev ? { ...prev, account: incoming } : prev));
         } else if (topic === 'positions' && Array.isArray(payload)) {
           const incomingPos = payload as Position[];
@@ -415,6 +442,16 @@ export default function App() {
         } else if (topic === 'brokers' && Array.isArray(payload)) {
           const nextBrokers = payload as BootstrapData['brokers'];
           setData((prev) => (prev ? { ...prev, brokers: nextBrokers } : prev));
+          const actProf = nextBrokers.find((b) => b.id.toLowerCase() === curActiveBroker.toLowerCase());
+          if (actProf && curActiveBroker !== 'paper' && actProf.mode !== 'live_sync') {
+            if (!actProf.connected) {
+              setPortfolioCached(true);
+              setPortfolioOfflineReason(actProf.statusMessage || '暂未检测到券商实时登录态');
+            } else {
+              setPortfolioCached(false);
+              setPortfolioOfflineReason('');
+            }
+          }
           // Side effect safely OUTSIDE setData updater: auto-restore preferred real broker when it reconnects
           const prefBid = prefBrokerRef.current;
           if (
@@ -431,6 +468,8 @@ export default function App() {
                 if (pf.ok && pf.account) {
                   activeBrokerRef.current = prefBid;
                   setActiveBrokerId(prefBid);
+                  setPortfolioCached(Boolean(pf.cached));
+                  setPortfolioOfflineReason(pf.cached ? pf.offlineReason || '' : '');
                   setData((cur) =>
                     cur
                       ? {
@@ -484,6 +523,8 @@ export default function App() {
             activeBrokerRef.current = nextBid;
             prefBrokerRef.current = nextBid;
             setActiveBrokerId(nextBid);
+            setPortfolioCached(false);
+            setPortfolioOfflineReason('');
             setData((prev) =>
               prev
                 ? {
@@ -514,7 +555,11 @@ export default function App() {
           api
             .getPortfolio(curBid, false)
             .then((pf) => {
-              if (activeBrokerRef.current !== curBid || !pf.ok || !pf.account || pf.waitingClient) return;
+              if (activeBrokerRef.current !== curBid || !pf.ok || !pf.account) return;
+              const isPfCached = Boolean(curBid !== 'paper' && pf.cached);
+              setPortfolioCached(isPfCached);
+              setPortfolioOfflineReason(isPfCached ? pf.offlineReason || '' : '');
+              if (pf.waitingClient) return;
               setData((prev) =>
                 prev
                   ? {
@@ -534,7 +579,10 @@ export default function App() {
     return stop;
   }, [maybeAutoPopupUpdate, notify, openPrivilegeModal, refreshTradingPlan]);
 
-  const handleSwitchAccount = async (brokerId: string, interactive = false) => {
+  const handleSwitchAccount = async (
+    brokerId: string,
+    interactive = false
+  ): Promise<{ cached?: boolean; offlineReason?: string } | void> => {
     const reqId = ++switchReqIdRef.current;
     // 0ms instant switch from cached snapshot first, then refresh live in background
     let switchedLocally = false;
@@ -543,6 +591,8 @@ export default function App() {
     if (brokerId === 'paper' && paperSnapshotRef.current) {
       const snap = paperSnapshotRef.current;
       setActiveBrokerId('paper');
+      setPortfolioCached(false);
+      setPortfolioOfflineReason('');
       setData((prev) =>
         prev
           ? {
@@ -558,6 +608,8 @@ export default function App() {
     } else if (!interactive && data?.liveSyncPortfolios?.[brokerId]?.account) {
       const cached = data.liveSyncPortfolios[brokerId];
       setActiveBrokerId(brokerId);
+      setPortfolioCached(Boolean(cached.cached));
+      setPortfolioOfflineReason(cached.offlineReason || '');
       setData((prev) =>
         prev
           ? {
@@ -587,9 +639,12 @@ export default function App() {
           equityHistory: pf.equityHistory || paperSnapshotRef.current?.equityHistory || [],
         };
       }
+      const isCached = Boolean(brokerId !== 'paper' && pf.cached);
       activeBrokerRef.current = brokerId;
       prefBrokerRef.current = brokerId;
       setActiveBrokerId(brokerId);
+      setPortfolioCached(isCached);
+      setPortfolioOfflineReason(isCached ? pf.offlineReason || '' : '');
       setData((prev) =>
         prev
           ? {
@@ -607,18 +662,130 @@ export default function App() {
                 : prev.orders,
               liveSyncPortfolios:
                 brokerId !== 'paper' && !pf.waitingClient
-                  ? { ...(prev.liveSyncPortfolios || {}), [brokerId]: { account: pf.account, positions: pf.positions || [] } }
+                  ? {
+                      ...(prev.liveSyncPortfolios || {}),
+                      [brokerId]: {
+                        account: pf.account,
+                        positions: pf.positions || [],
+                        cached: isCached,
+                        offlineReason: pf.offlineReason,
+                      },
+                    }
                   : prev.liveSyncPortfolios,
               preferences: { ...prev.preferences, defaultBroker: brokerId },
             }
           : prev
       );
       api.savePreferences({ defaultBroker: brokerId }).catch(() => {});
+      return { cached: isCached, offlineReason: pf.offlineReason };
     } catch (e: unknown) {
       if (switchReqIdRef.current !== reqId) return;
       if (!switchedLocally) {
         notify(`切换账户失败：${e instanceof Error ? e.message : String(e)}`);
       }
+    }
+  };
+
+  const handleWakeBroker = async () => {
+    const bid = activeBrokerRef.current;
+    if (!bid || bid === 'paper') return;
+    const prof = data?.brokers.find((b) => b.id === bid);
+    const brand = prof?.meta?.brokerLabel || prof?.meta?.brokerBrand || 'guotou';
+    try {
+      if (bid === 'ths' || bid === 'tencent') {
+        const res = await api.smartConnectBroker({
+          brokerId: bid,
+          brokerBrand: brand,
+          connectStyle: 'auto_pc',
+          accountId: prof?.accountId,
+          endpoint: prof?.endpoint,
+          autoStartAutopilot: false,
+        });
+        if (res.needsElevation) {
+          openPrivilegeModal(res.elevationReason || res.message, res.elevatedTarget, true);
+          return;
+        }
+        if (res.connected && res.account) {
+          setPortfolioCached(false);
+          setPortfolioOfflineReason('');
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  brokers: res.brokers || prev.brokers,
+                  account: res.account as AccountSnapshot,
+                  positions: res.positions || prev.positions,
+                }
+              : prev
+          );
+          notify(res.message || '✅ 实盘券商接口已恢复在线直连！');
+          refreshTradingPlan(bid).catch(() => {});
+          return;
+        }
+        // Attempt automatic desktop client launch + passive login watcher!
+        const lw = await api.launchBrokerLogin({
+          brokerId: bid,
+          brokerBrand: brand,
+          accountId: prof?.accountId,
+          endpoint: prof?.endpoint,
+        });
+        if (lw.watch?.needsElevation) {
+          openPrivilegeModal(lw.watch.elevationReason || lw.watch.message, lw.watch.elevatedTarget, true);
+          return;
+        }
+        if (lw.watch?.phase === 'launched') {
+          notify(lw.watch.message || '已为您拉起券商客户端，请在客户端输入密码完成登录，登录后将自动接管！');
+          return;
+        }
+        notify(res.message || lw.watch?.message || '请打开并登录券商客户端，或在连接券商页查看详情');
+        setTab('brokers');
+        return;
+      }
+
+      if (bid === 'mt4' || bid === 'mt5') {
+        const res = await api.oneClickConnectBroker({
+          brokerId: bid,
+          connectStyle: 'native_mt',
+          commonDir: prof?.meta?.commonDir,
+          autoStartAutopilot: false,
+        });
+        if (res.connected && res.account) {
+          setPortfolioCached(false);
+          setPortfolioOfflineReason('');
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  brokers: res.brokers || prev.brokers,
+                  account: res.account as AccountSnapshot,
+                  positions: res.positions || prev.positions,
+                }
+              : prev
+          );
+          notify(res.message || `✅ ${bid.toUpperCase()} 实盘已恢复在线！`);
+          refreshTradingPlan(bid).catch(() => {});
+          return;
+        }
+        notify(res.message || `请先打开 ${bid.toUpperCase()} 终端并点亮顶部「自动交易」`);
+        setTab('brokers');
+        return;
+      }
+
+      // REST API brokers (binance / okx / bybit / alpaca) — trigger interactive reconnect + auto proxy probe
+      const pf = await handleSwitchAccount(bid, true);
+      if (pf && !pf.cached) {
+        notify('✅ 交易所实盘接口已恢复在线直连！');
+      } else {
+        notify(pf?.offlineReason || '暂未连通交易所接口，请检查本地代理或 API 密钥状态');
+        setTab('brokers');
+      }
+    } catch (e: unknown) {
+      const elev = extractElevationError(e);
+      if (elev) {
+        openPrivilegeModal(elev.reason, elev.target, true);
+        return;
+      }
+      notify(`唤醒重连提示：${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -740,10 +907,26 @@ export default function App() {
       b.mode === 'live_sync' ||
       (b.id === 'alpaca' && (b.mode === 'paper' || b.hasApiKey));
     if (!isRealMode) return false;
+    if (b.mode === 'bridge') {
+      const configuredBridge = Boolean(
+        b.connected ||
+          b.id === activeBrokerId ||
+          b.accountId ||
+          (b.meta && Object.keys(b.meta).length > 0) ||
+          data.liveSyncPortfolios?.[b.id]?.account
+      );
+      if (!configuredBridge) return false;
+    }
     if (b.connected || b.id === activeBrokerId) return true;
     if (data.liveSyncPortfolios?.[b.id]?.account) return true;
     return data.bots.some((bot) => (bot.brokerId || '').toLowerCase() === b.id.toLowerCase());
   });
+  const activeRealBrokerObj = data.brokers.find((b) => b.id === activeBrokerId);
+  const isActiveDirectOffline = Boolean(
+    activeBrokerId !== 'paper' &&
+      activeRealBrokerObj?.mode !== 'live_sync' &&
+      (portfolioCached || (activeRealBrokerObj && !activeRealBrokerObj.connected))
+  );
   const pageTitle =
     tab === 'risk'
       ? '安全保护与版本管理'
@@ -812,7 +995,10 @@ export default function App() {
           <div className="qp-header-left">
             <h1 className="qp-page-title">{pageTitle}</h1>
             <div className="qp-acct-switcher" title="随时切换模拟盘或不同券商实盘账户">
-              <span className={`qp-acct-dot ${activeBrokerId !== 'paper' ? 'live' : 'paper'}`} />
+              <span
+                className={`qp-acct-dot ${activeBrokerId !== 'paper' ? 'live' : 'paper'}`}
+                style={isActiveDirectOffline ? { background: 'var(--amber)' } : undefined}
+              />
               <span className="qp-acct-prefix">切换账户</span>
               <select
                 id="select-global-account"
@@ -828,11 +1014,17 @@ export default function App() {
                   handleSwitchAccount(val);
                 }}
               >
-                {connectedRealBrokers.map((rb) => (
-                  <option key={rb.id} value={rb.id}>
-                    🟢 {rb.meta?.brokerLabel ? `${rb.meta.brokerLabel}实盘` : formatBrokerShortName(rb.id, data.brokers)}
-                  </option>
-                ))}
+                {connectedRealBrokers.map((rb) => {
+                  const rbLive = rb.mode === 'live_sync' || rb.connected;
+                  const rbName = rb.meta?.brokerLabel
+                    ? `${rb.meta.brokerLabel}实盘`
+                    : formatBrokerShortName(rb.id, data.brokers);
+                  return (
+                    <option key={rb.id} value={rb.id}>
+                      {rbLive ? `🟢 ${rbName}` : `🟡 ${rbName}（离线快照 · 待登录）`}
+                    </option>
+                  );
+                })}
                 <option value="paper">🧪 免费模拟盘</option>
                 <option value="__add_broker__">➕ 登录/添加其他券商账户...</option>
               </select>
@@ -985,9 +1177,12 @@ export default function App() {
               tradingPlan={tradingPlan}
               planLoading={planLoading}
               marketSession={data.marketSession}
+              portfolioCached={portfolioCached}
+              offlineReason={portfolioOfflineReason}
               theme={data.preferences.theme}
               uiMode={uiMode}
               onSwitchAccount={handleSwitchAccount}
+              onWakeBroker={handleWakeBroker}
               onChangeRiskProfile={handleChangeRiskProfile}
               onRefreshPlan={() => refreshTradingPlan(activeBrokerId, riskProfile)}
               onOpenSymbol={(sym) => {
@@ -1217,6 +1412,8 @@ export default function App() {
               watchlist={data.watchlist}
               marketPresets={data.marketPresets}
               activeSymbol={data.preferences.activeSymbol || 'sh600519'}
+              activeBrokerId={activeBrokerId}
+              accountEquity={data.account.equity}
               theme={data.preferences.theme}
               colorScheme={data.preferences.colorScheme}
               onDeployBot={handleDeployBot}
@@ -1229,6 +1426,8 @@ export default function App() {
               scripts={data.scripts}
               marketPresets={data.marketPresets}
               watchlist={data.watchlist}
+              activeBrokerId={activeBrokerId}
+              accountEquity={data.account.equity}
               theme={data.preferences.theme}
               onScriptsChanged={(scripts) => setData((prev) => (prev ? { ...prev, scripts } : prev))}
               onDeployBot={handleDeployBot}
@@ -1257,6 +1456,8 @@ export default function App() {
                 activeBrokerRef.current = bid;
                 prefBrokerRef.current = bid;
                 setActiveBrokerId(bid);
+                setPortfolioCached(false);
+                setPortfolioOfflineReason('');
                 setData((prev) => {
                   if (!prev) return prev;
                   let nextBots = prev.bots.map((b) =>

@@ -59,6 +59,7 @@ func NewOKXAdapter(v *vault.Vault, prof types.BrokerProfile) *OKXAdapter {
 		prof.Endpoint = "https://www.okx.com"
 	}
 	prof.Capabilities = []string{"OKX V5 统一账户", "现货/USDT永续", "原生止盈止损", "精度自动对齐", "Demo模拟盘"}
+	prof.Connected = false
 	o := &OKXAdapter{
 		vault:     v,
 		profile:   prof,
@@ -67,6 +68,15 @@ func NewOKXAdapter(v *vault.Vault, prof types.BrokerProfile) *OKXAdapter {
 	}
 	o.rebuildClient()
 	return o
+}
+
+func (o *OKXAdapter) SetConnectedState(ok bool, msg string) {
+	o.mu.Lock()
+	o.profile.Connected = ok
+	if msg != "" {
+		o.profile.StatusMessage = msg
+	}
+	o.mu.Unlock()
 }
 
 func (o *OKXAdapter) isFuturesLocked() bool {
@@ -281,15 +291,19 @@ func (o *OKXAdapter) TestConnectivity(ctx context.Context) (int64, string, error
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v5/public/time", nil)
 	if err != nil {
+		o.SetConnectedState(false, "连接失败: "+err.Error())
 		return 0, "", err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		o.SetConnectedState(false, "连接失败: "+err.Error())
 		return 0, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, "", fmt.Errorf("okx time HTTP %d", resp.StatusCode)
+		ferr := fmt.Errorf("okx time HTTP %d", resp.StatusCode)
+		o.SetConnectedState(false, "连接失败: "+ferr.Error())
+		return 0, "", ferr
 	}
 	lat := time.Since(start).Milliseconds()
 	modeLabel := "现货"
@@ -300,7 +314,8 @@ func (o *OKXAdapter) TestConnectivity(ctx context.Context) (int64, string, error
 		modeLabel += "模拟盘"
 	}
 	msg := fmt.Sprintf("OKX V5 (%s) 节点连通正常，延迟 %dms", modeLabel, lat)
-	if o.vault.Has("broker.okx.apiKey") && o.vault.Has("broker.okx.apiSecret") && o.vault.Has("broker.okx.passphrase") {
+	hasKeys := o.vault.Has("broker.okx.apiKey") && o.vault.Has("broker.okx.apiSecret") && o.vault.Has("broker.okx.passphrase")
+	if hasKeys {
 		acct, aerr := o.GetAccount(ctx)
 		if aerr != nil {
 			o.mu.Lock()
@@ -312,7 +327,7 @@ func (o *OKXAdapter) TestConnectivity(ctx context.Context) (int64, string, error
 		msg += fmt.Sprintf("，API 密钥鉴权通过（账户净值 %.2f USDT）", acct.Equity)
 	}
 	o.mu.Lock()
-	o.profile.Connected = true
+	o.profile.Connected = hasKeys
 	o.profile.LatencyMs = lat
 	o.profile.LastCheckAt = time.Now().UTC().Unix()
 	o.profile.StatusMessage = msg
@@ -408,6 +423,12 @@ func (o *OKXAdapter) GetPositions(ctx context.Context) ([]types.Position, error)
 				avail, _ := strconv.ParseFloat(p.AvailPos, 64)
 				if avail == 0 {
 					avail = math.Abs(q)
+				}
+				if strings.HasSuffix(strings.ToUpper(p.InstID), "-SWAP") {
+					if spec, serr := o.fetchInstrumentSpec(ctx, p.InstID, true); serr == nil && spec.CtVal > 0 {
+						q *= spec.CtVal
+						avail *= spec.CtVal
+					}
 				}
 				avg, _ := strconv.ParseFloat(p.AvgPx, 64)
 				last, _ := strconv.ParseFloat(p.Last, 64)
@@ -509,13 +530,24 @@ func (o *OKXAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ f
 	qtyStr := strconv.FormatFloat(qty, 'f', -1, 64)
 	px := req.Price
 	pxStr := ""
+	var tickSz float64
 
 	if spec, serr := o.fetchInstrumentSpec(ctx, instID, isSwap); serr == nil {
+		tickSz = spec.TickSz
 		orderQty := req.Quantity
+		if isSwap && spec.CtVal > 0 {
+			orderQty = req.Quantity / spec.CtVal
+		}
 		var qerr error
-		qty, qtyStr, qerr = formatBrokerQty(instID, orderQty, spec.LotSz, spec.MinSz, 0)
+		var contractOrCoinQty float64
+		contractOrCoinQty, qtyStr, qerr = formatBrokerQty(instID, orderQty, spec.LotSz, spec.MinSz, 0)
 		if qerr != nil {
 			return types.Order{}, qerr
+		}
+		if isSwap && spec.CtVal > 0 {
+			qty = contractOrCoinQty * spec.CtVal
+		} else {
+			qty = contractOrCoinQty
 		}
 		if req.Type == types.OrderLimit && req.Price > 0 {
 			px, pxStr = quantizeStep(req.Price, spec.TickSz, true)
@@ -578,11 +610,19 @@ func (o *OKXAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ f
 	if req.StopLoss > 0 || req.TakeProfit > 0 {
 		algo := map[string]string{}
 		if req.TakeProfit > 0 {
-			algo["tpTriggerPx"] = strconv.FormatFloat(req.TakeProfit, 'f', -1, 64)
+			tpStr := strconv.FormatFloat(req.TakeProfit, 'f', -1, 64)
+			if tickSz > 0 {
+				_, tpStr = quantizeStep(req.TakeProfit, tickSz, true)
+			}
+			algo["tpTriggerPx"] = tpStr
 			algo["tpOrdPx"] = "-1"
 		}
 		if req.StopLoss > 0 {
-			algo["slTriggerPx"] = strconv.FormatFloat(req.StopLoss, 'f', -1, 64)
+			slStr := strconv.FormatFloat(req.StopLoss, 'f', -1, 64)
+			if tickSz > 0 {
+				_, slStr = quantizeStep(req.StopLoss, tickSz, true)
+			}
+			algo["slTriggerPx"] = slStr
 			algo["slOrdPx"] = "-1"
 		}
 		body["attachAlgoOrds"] = []map[string]string{algo}

@@ -58,34 +58,41 @@ func compileJSOnly(code string) (*goja.Program, error) {
 }
 
 func smokeBarsForValidation() []types.Bar {
-	bars := make([]types.Bar, 64)
+	bars := make([]types.Bar, 240)
 	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := range bars {
-		px := 100.0 + float64(i)*0.25 + math.Sin(float64(i)/4.0)*2.0
+		px := 100.0 + float64(i)*0.18 + math.Sin(float64(i)/5.0)*2.4
+		openOff := -0.4
+		if i%3 == 0 {
+			openOff = 0.45
+		}
 		bars[i] = types.Bar{
 			Timestamp: base.AddDate(0, 0, i).Unix(),
 			TimeStr:   base.AddDate(0, 0, i).Format("2006-01-02"),
-			Open:      px - 0.5,
-			High:      px + 1.2,
-			Low:       px - 1.2,
+			Open:      px + openOff,
+			High:      px + 1.3,
+			Low:       px - 1.3,
 			Close:     px,
-			Volume:    100000 + float64(i%7)*15000,
+			Volume:    100000 + float64(i%9)*18000,
 		}
 	}
 	return bars
 }
 
 // ValidateAndCompileJS checks a user-written JavaScript strategy for syntax errors,
-// verifies that an `onBar(ctx)` entrypoint function exists, and runs a 1-bar sandbox smoke check
-// to catch infinite loops or runtime exceptions inside `onBar(ctx)` immediately.
+// verifies that an `onBar(ctx)` entrypoint function exists, and runs a multi-state 240-bar sandbox smoke check
+// across flat (0), long (0.5), and short (-0.5) position weights so warmup & exit branches are verified before saving.
 func ValidateAndCompileJS(code string) error {
 	prog, err := compileJSOnly(code)
 	if err != nil {
 		return err
 	}
 	evalStrict := buildJSEvaluatorStrict(prog, code)
-	if _, rerr := evalStrict(smokeBarsForValidation(), 70, 0); rerr != nil {
-		return rerr
+	bars := smokeBarsForValidation()
+	for _, posW := range []float64{0.0, 0.5, -0.5} {
+		if _, rerr := evalStrict(bars, 70, posW); rerr != nil {
+			return rerr
+		}
 	}
 	return nil
 }

@@ -88,6 +88,11 @@ func computeCapitalShieldStopForMarket(avgCost, lastPrice, existingStop, strateg
 	}
 	hardStopPct, beTrigger := hardStopForRiskLevel(riskLevel)
 	stopPrice = existingStop
+	// Allow below-cost hard floors to recalibrate when switching risk profiles (e.g. 稳健 -3.5% -> 进取 -7.5%)
+	// while NEVER lowering any above-cost breakeven or profit-lock ratchet!
+	if avgCost > 0 && stopPrice > 0 && stopPrice < avgCost*0.999 && strategySLPct <= 0 {
+		stopPrice = 0
+	}
 
 	if strategySLPct > 0 && strategySLPct < 0.25 {
 		cand := lastPrice * (1.0 - strategySLPct)
@@ -131,19 +136,23 @@ func computeCapitalShieldStopForMarket(avgCost, lastPrice, existingStop, strateg
 }
 
 func roundPlanQty(mkt types.MarketClass, raw float64) float64 {
+	return roundPlanQtyForBroker(mkt, "", raw)
+}
+
+func roundPlanQtyForBroker(mkt types.MarketClass, brokerID string, raw float64) float64 {
 	if raw <= 0 {
 		return 0
 	}
 	switch mkt {
-	case types.MarketCNStock:
+	case types.MarketCNStock, types.MarketHKStock:
 		return math.Floor(raw/100.0) * 100.0
-	case types.MarketHKStock:
-		if raw >= 100 {
-			return math.Floor(raw/100.0) * 100.0
-		}
-		return math.Floor(raw)
 	case types.MarketUSStock:
 		return math.Floor(raw)
+	case types.MarketForex:
+		if strings.EqualFold(brokerID, "mt4") || strings.EqualFold(brokerID, "mt5") {
+			return math.Floor(raw*100.0) / 100.0
+		}
+		return math.Round(raw*10000) / 10000
 	default:
 		return math.Round(raw*10000) / 10000
 	}
@@ -338,9 +347,13 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 			item.DisplayName = q.DisplayName
 		}
 
+		unitNotional := types.BotUnitNotional(tg.mkt, tg.sym, bid, price)
+		if unitNotional <= 0 {
+			unitNotional = price
+		}
 		curWeight := 0.0
-		if budget > 0 && price > 0 && item.HeldQty > 0 {
-			curWeight = (item.HeldQty * price) / budget
+		if budget > 0 && unitNotional > 0 && item.HeldQty > 0 {
+			curWeight = (item.HeldQty * unitNotional) / budget
 		}
 
 		var sig types.Signal
@@ -376,6 +389,16 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 		if !sess.IsOpen {
 			openPrefix = fmt.Sprintf("%s自动执行", sess.NextOpenLabel)
 		}
+		isMTLot := tg.mkt == types.MarketForex && (strings.EqualFold(bid, "mt4") || strings.EqualFold(bid, "mt5"))
+		formatQty := func(q float64) string {
+			if isMTLot {
+				return fmt.Sprintf("%.2f 手", q)
+			}
+			if tg.mkt == types.MarketCrypto {
+				return fmt.Sprintf("%.4f", q)
+			}
+			return fmt.Sprintf("%.0f 股", q)
+		}
 
 		item.Confidence = sig.Confidence
 		if item.Confidence <= 0 {
@@ -387,10 +410,10 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 			item.PlannedAction = "SELL"
 			item.ActionLabel = "🔴 计划止盈/止损卖出"
 			item.PlannedQty = item.HeldQty
-			item.PlannedBudget = math.Round(item.HeldQty * price)
+			item.PlannedBudget = math.Round(item.HeldQty * types.FXContractSize(tg.mkt, tg.sym, bid) * price)
 			stopPx, _ := computeCapitalShieldStopForMarket(item.AvgCost, price, existingStop, 0, riskLvl, tg.mkt)
 			item.StopLossPrice = stopPx
-			item.PlainReason = fmt.Sprintf("%s：触发离场信号（%s），将自动卖出 %.0f 股锁定收益并防范回撤。", openPrefix, plainSignalText(sig.Reason), item.HeldQty)
+			item.PlainReason = fmt.Sprintf("%s：触发离场信号（%s），将自动卖出 %s锁定收益并防范回撤。", openPrefix, plainSignalText(sig.Reason), formatQty(item.HeldQty))
 
 		case item.HeldQty > 1e-8:
 			item.PlannedAction = "HOLD_PROFIT"
@@ -407,36 +430,40 @@ func (d *Daemon) BuildTradingPlan(ctx context.Context, brokerID, riskProfile str
 			if tierNote != "" {
 				extra = "（" + tierNote + "）"
 			}
-			item.PlainReason = fmt.Sprintf("%s：继续持有 %.0f 股，严守保护止损线 %.3f%s；跌破立即自动平仓止损，上涨自动抬高止盈线锁利润。",
-				openPrefix, item.HeldQty, stopPx, extra)
+			item.PlainReason = fmt.Sprintf("%s：继续持有 %s，严守保护止损线 %.3f%s；跌破立即自动平仓止损，上涨自动抬高止盈线锁利润。",
+				openPrefix, formatQty(item.HeldQty), stopPx, extra)
 
-		case sig.Action == "BUY" && price > 0:
+		case sig.Action == "BUY" && price > 0 && unitNotional > 0:
 			targetW := math.Min(0.92, math.Max(0.15, sig.TargetWeight))
 			planAmt := math.Min(budget*targetW, math.Max(acct.BuyingPower*0.95, 0))
 			if planAmt <= 0 {
 				planAmt = budget * targetW
 			}
-			qty := roundPlanQty(tg.mkt, planAmt/price)
+			qty := roundPlanQtyForBroker(tg.mkt, bid, planAmt/unitNotional)
 			maxChase := price * 1.038 // Never chase > +3.8% opening gap!
 			stopPx := price * (1.0 - math.Min(slPct, hardStopPct))
 			tpPx := price * 1.10
 			bePx := price * (1.0 + beTrigger)
 
-			if qty <= 0 && tg.mkt == types.MarketCNStock {
+			if qty <= 0 && (tg.mkt == types.MarketCNStock || tg.mkt == types.MarketHKStock) {
 				item.PlannedAction = "PROTECT_CASH"
 				item.ActionLabel = "🧊 资金不足1手 · 暂观望"
-				item.PlainReason = fmt.Sprintf("当前可用资金不足买入 100 股（约需 ¥%.0f），不会勉强下单。", price*100)
+				item.PlainReason = fmt.Sprintf("当前可用资金不足买入 100 股整手（约需 %.0f），不会勉强下单。", price*100)
+			} else if qty <= 0 {
+				item.PlannedAction = "PROTECT_CASH"
+				item.ActionLabel = "🧊 仓位预算过小 · 暂观望"
+				item.PlainReason = "当前单笔分配预算不足最小交易单位（0.01手），暂不勉强建仓。"
 			} else {
 				item.PlannedAction = "BUY"
 				item.ActionLabel = "🟢 计划开盘逢低买入"
-				item.PlannedBudget = math.Round(qty * price)
+				item.PlannedBudget = math.Round(qty * unitNotional)
 				item.PlannedQty = qty
 				item.MaxBuyPrice = maxChase
 				item.StopLossPrice = stopPx
 				item.BreakevenPrice = bePx
 				item.TakeProfitPrice = tpPx
-				item.PlainReason = fmt.Sprintf("%s：多因子共振买点（%s），若开盘价不高于 %.3f（防高开追套）自动买入 %.0f 股（约 ¥%.0f），同步挂载硬止损 %.3f 与涨超 +%.1f%% 自动保本锁。",
-					openPrefix, plainSignalText(sig.Reason), maxChase, qty, qty*price, stopPx, beTrigger*100)
+				item.PlainReason = fmt.Sprintf("%s：多因子共振买点（%s），若价格不高于 %.3f（防追高）自动买入 %s（占用预算约 %.0f），同步挂载硬止损 %.3f 与涨超 +%.1f%% 自动保本锁。",
+					openPrefix, plainSignalText(sig.Reason), maxChase, formatQty(qty), qty*unitNotional, stopPx, beTrigger*100)
 			}
 
 		default:

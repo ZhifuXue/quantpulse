@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"quantpulse/internal/autopilot"
+	"quantpulse/internal/broker"
 	"quantpulse/internal/store"
 	"quantpulse/internal/types"
 )
@@ -73,7 +74,7 @@ func TestZeroLossOTAUpdatePreservesAllUserSessionsConfigsAndInFlightTrades(t *te
 					DisplayName:  "创业板ETF",
 					Market:       types.MarketCNStock,
 					Quantity:     2000,
-					AvailableQty: 2000,
+					AvailableQty: 0,
 					AvgCost:      1.20,
 					CurrentPrice: 2.15,
 					MarketValue:  4300.00,
@@ -214,7 +215,7 @@ func TestZeroLossOTAUpdatePreservesAllUserSessionsConfigsAndInFlightTrades(t *te
 		Interval:      "60m",
 		StrategyID:    "symbol_apex_fusion",
 		RiskLevel:     40,
-		AllocatedCash: 60000,
+		AllocatedCash: 3500,
 		AutoStart:     false,
 	})
 	if err != nil {
@@ -397,6 +398,7 @@ func TestZeroLossOTAUpdatePreservesAllUserSessionsConfigsAndInFlightTrades(t *te
 		Scripts            []types.CustomScript  `json:"scripts"`
 		AIConfig           types.AIConfig        `json:"aiConfig"`
 		LiveSyncPortfolios map[string]struct {
+			Cached    bool                  `json:"cached"`
 			Account   types.AccountSnapshot `json:"account"`
 			Positions []types.Position      `json:"positions"`
 		} `json:"liveSyncPortfolios"`
@@ -408,19 +410,18 @@ func TestZeroLossOTAUpdatePreservesAllUserSessionsConfigsAndInFlightTrades(t *te
 		t.Fatalf("user preferences corrupted after update: %+v", boot.Preferences)
 	}
 	cachedTHS, hasTHSCache := boot.LiveSyncPortfolios["ths"]
-	if !hasTHSCache || math.Abs(cachedTHS.Account.Equity-256800.50) > 1.0 || len(cachedTHS.Positions) != 2 {
-		t.Fatalf("expected persisted real Guotou portfolio (¥256800.50, 2 holdings) in bootstrap, got has=%v %+v", hasTHSCache, cachedTHS)
+	if !hasTHSCache || !cachedTHS.Cached || math.Abs(cachedTHS.Account.Equity-256800.50) > 1.0 || len(cachedTHS.Positions) != 2 {
+		t.Fatalf("expected persisted offline-cached real Guotou portfolio (Cached=true, ¥256800.50, 2 holdings) in bootstrap, got has=%v %+v", hasTHSCache, cachedTHS)
 	}
-	foundTHSConnected := false
+	foundTHSHonestOffline := false
 	for _, bp := range boot.Brokers {
-		if bp.ID == "ths" && bp.Connected && bp.Mode == "bridge" &&
-			strings.Contains(bp.Meta["brokerLabel"], "国投证券") &&
-			strings.Contains(bp.StatusMessage, "256800.50") {
-			foundTHSConnected = true
+		if bp.ID == "ths" && !bp.Connected && bp.Mode == "bridge" &&
+			strings.Contains(bp.Meta["brokerLabel"], "国投证券") {
+			foundTHSHonestOffline = true
 		}
 	}
-	if !foundTHSConnected {
-		t.Fatalf("expected Guotou ths BrokerProfile to remain Connected with Guotou brokerLabel & StatusMessage, got %+v", boot.Brokers)
+	if !foundTHSHonestOffline {
+		t.Fatalf("expected Guotou ths BrokerProfile to keep bridge mode + Guotou brokerLabel while honestly reporting Connected=false when gateway is offline, got %+v", boot.Brokers)
 	}
 
 	// 2c. Verify GET /api/portfolio?brokerId=ths returns HTTP 200 with real holdings (NEVER 502 / NEVER paper ¥1,000,000!) even while gateway is offline!
@@ -758,3 +759,333 @@ func TestCloseAndRestartAutoRestoresStockAccountWithoutRelogin(t *testing.T) {
 		t.Fatal("saved real stock account snapshot should remain available when user switches to paper")
 	}
 }
+
+func TestLiveCapitalSafetyOnStrategyUpdateAndUnloggedRestart(t *testing.T) {
+	var failPositions atomic.Bool
+	var rejectOrders atomic.Bool
+	var placedOrders atomic.Int64
+
+	mockLive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/account":
+			_, _ = w.Write([]byte(`{"cash":150000.0,"equity":301700.0,"buyingPower":150000.0,"currency":"CNY"}`))
+		case "/positions":
+			if failPositions.Load() {
+				http.Error(w, "transient position table read busy", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`[
+				{"symbol":"sh600519","market":"CN_STOCK","quantity":100,"availableQty":100,"avgCost":1450.0,"currentPrice":1517.0,"marketValue":151700.0,"unrealizedPnl":6700.0}
+			]`))
+		case "/order", "/orders":
+			if r.Method == http.MethodPost {
+				placedOrders.Add(1)
+				if rejectOrders.Load() {
+					_ = json.NewEncoder(w).Encode(types.Order{
+						ID:           "ord_rej_1",
+						BrokerID:     "ths",
+						Symbol:       "sh600519",
+						Market:       types.MarketCNStock,
+						Side:         types.SideBuy,
+						Type:         types.OrderLimit,
+						Quantity:     100,
+						Price:        1517.0,
+						Status:       types.OrderRejected,
+						ErrorMessage: "废单：可用资金或涨跌停校验未通过",
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(types.Order{
+					ID:        "ord_ok_1",
+					BrokerID:  "ths",
+					Symbol:    "sh600519",
+					Market:    types.MarketCNStock,
+					Side:      types.SideBuy,
+					Type:      types.OrderLimit,
+					Quantity:  100,
+					Price:     1517.0,
+					Status:    types.OrderSubmitted,
+					CreatedAt: time.Now().UTC().Unix(),
+				})
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockLive.Close()
+
+	dataDir := t.TempDir()
+	srv, err := New(dataDir, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.StopBackground()
+	h := srv.Handler()
+
+	// Connect live broker
+	connPayload, _ := json.Marshal(map[string]any{
+		"brokerId":           "ths",
+		"brokerBrand":        "国投证券",
+		"connectStyle":       "direct_api",
+		"endpoint":           mockLive.URL,
+		"accountId":          "88990011",
+		"autoStartAutopilot": false,
+	})
+	wConn := httptest.NewRecorder()
+	h.ServeHTTP(wConn, httptest.NewRequest(http.MethodPost, "/api/brokers/one-click-connect", bytes.NewReader(connPayload)))
+	if wConn.Code != http.StatusOK {
+		t.Fatalf("connect failed: %d %s", wConn.Code, wConn.Body.String())
+	}
+
+	// 1. Fail-Closed on GetPositions Error: ExecuteGuardedOrder MUST block and NEVER place an order when positions cannot be read!
+	failPositions.Store(true)
+	_, riskRes, gerr := srv.Brokers.ExecuteGuardedOrder(context.Background(), types.OrderRequest{
+		BrokerID: "ths",
+		Symbol:   "sh600519",
+		Market:   types.MarketCNStock,
+		Side:     types.SideBuy,
+		Type:     types.OrderLimit,
+		Quantity: 100,
+		Price:    1510.0,
+		Reason:   "test fail-closed positions",
+	})
+	if gerr == nil || riskRes.RejectCode != "POSITIONS_FETCH_ERROR" || placedOrders.Load() != 0 {
+		t.Fatalf("expected ExecuteGuardedOrder to fail closed with POSITIONS_FETCH_ERROR and 0 placed orders, got err=%v risk=%+v placed=%d",
+			gerr, riskRes, placedOrders.Load())
+	}
+	failPositions.Store(false)
+
+	// 2. OrderRejected HTTP 200 Handling: ExecuteGuardedOrder MUST return a non-nil error so callers never record a false fill/cooldown!
+	rejectOrders.Store(true)
+	rejOrd, _, rerr := srv.Brokers.ExecuteGuardedOrder(context.Background(), types.OrderRequest{
+		BrokerID: "ths",
+		Symbol:   "sh510300",
+		Market:   types.MarketCNStock,
+		Side:     types.SideBuy,
+		Type:     types.OrderMarket,
+		Quantity: 1000,
+		Price:    4.0,
+		Reason:   "test broker rejection",
+	})
+	if rerr == nil || rejOrd.Status != types.OrderRejected || placedOrders.Load() != 1 {
+		t.Fatalf("expected ExecuteGuardedOrder to call /order once and return error on OrderRejected, got placed=%d ord=%+v err=%v",
+			placedOrders.Load(), rejOrd, rerr)
+	}
+	rejectOrders.Store(false)
+
+	// 3. In-Place Strategy Update & Held-Stock Guardianship:
+	//    Create running bots on held sh600519 (with ratcheted profit-lock stop) and flat sz159915.
+	botHeld, err := srv.Daemon.CreateBot(autopilot.CreateBotRequest{
+		Name:          "贵州茅台 · 初始托管",
+		BrokerID:      "ths",
+		Symbol:        "sh600519",
+		DisplayName:   "贵州茅台",
+		Interval:      "60m",
+		StrategyID:    "trend_ema_macd",
+		RiskLevel:     45,
+		AllocatedCash: 160000,
+		AutoStart:     false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = srv.Daemon.SetBotStatus(botHeld.ID, "running")
+
+	botFlat, err := srv.Daemon.CreateBot(autopilot.CreateBotRequest{
+		Name:          "创业板ETF · 待轮换空仓",
+		BrokerID:      "ths",
+		Symbol:        "sz159915",
+		DisplayName:   "创业板ETF",
+		Interval:      "60m",
+		StrategyID:    "trend_ema_macd",
+		RiskLevel:     45,
+		AllocatedCash: 50000,
+		AutoStart:     false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = srv.Daemon.SetBotStatus(botFlat.ID, "running")
+
+	// Seed a ratcheted profit-lock stop (1492.50 > AvgCost 1450.0) and anti-duplicate cooldown on botHeld
+	nowTS := time.Now().UTC().Unix()
+	_ = srv.Store.Update(func(st *store.PersistedState) {
+		for i := range st.Bots {
+			if st.Bots[i].ID == botHeld.ID {
+				st.Bots[i].TrailingStopPrice = 1492.50
+				st.Bots[i].StoppedDay = "2026-12-28"
+				st.Bots[i].LastOrderAt = nowTS
+				st.Bots[i].LastOrderSide = types.SideBuy
+			}
+		}
+	})
+	srv.StopBackground()
+	srv, err = New(dataDir, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.StopBackground()
+	h = srv.Handler()
+
+	// Re-connect live adapter on reloaded server and trigger strategy update rotating target list to ONLY ["sz300750"]!
+	wConn2 := httptest.NewRecorder()
+	h.ServeHTTP(wConn2, httptest.NewRequest(http.MethodPost, "/api/brokers/one-click-connect", bytes.NewReader(connPayload)))
+	if wConn2.Code != http.StatusOK {
+		t.Fatalf("reconnect2 failed: %d", wConn2.Code)
+	}
+
+	// Upsert directly via CreateBot on sh600519 first to verify same-ID in-place update preserves TrailingStopPrice & StoppedDay
+	upsertedHeld, err := srv.Daemon.CreateBot(autopilot.CreateBotRequest{
+		Name:          "贵州茅台 · 升级王牌融合策略",
+		BrokerID:      "ths",
+		Symbol:        "600519.SH", // non-canonical format should still match sh600519!
+		Interval:      "30m",
+		StrategyID:    "symbol_apex_fusion",
+		RiskLevel:     70,
+		AllocatedCash: 180000,
+		AutoStart:     false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upsertedHeld.ID != botHeld.ID || math.Abs(upsertedHeld.TrailingStopPrice-1492.50) > 1e-6 || upsertedHeld.StoppedDay != "2026-12-28" || upsertedHeld.StrategyID != "symbol_apex_fusion" {
+		t.Fatalf("CreateBot in-place strategy update lost bot ID or profit-lock shield: got %+v (want ID=%s stop=1492.50)", upsertedHeld, botHeld.ID)
+	}
+
+	// Now call POST /api/autopilot/one-click with symbols=["sz300750"] (omitting held sh600519 and omitting flat sz159915):
+	// - Held sh600519 MUST remain running under guardianship with TrailingStopPrice=1492.50 intact!
+	// - Flat rotated-out sz159915 MUST be paused (NOT left running as an orphan)!
+	// - New sz300750 MUST be created & running!
+	apPayload, _ := json.Marshal(map[string]any{
+		"brokerId":   "ths",
+		"symbols":    []string{"sz300750"},
+		"strategyId": "symbol_apex_fusion",
+		"riskLevel":  65,
+	})
+	wAP := httptest.NewRecorder()
+	h.ServeHTTP(wAP, httptest.NewRequest(http.MethodPost, "/api/autopilot/one-click", bytes.NewReader(apPayload)))
+	if wAP.Code != http.StatusOK {
+		t.Fatalf("one-click autopilot update failed: %d %s", wAP.Code, wAP.Body.String())
+	}
+
+	botsAfterUpdate := srv.Daemon.ListBots()
+	var gotHeld, gotFlat, gotNew *types.BotInstance
+	for i := range botsAfterUpdate {
+		b := &botsAfterUpdate[i]
+		switch b.Symbol {
+		case "sh600519":
+			gotHeld = b
+		case "sz159915":
+			gotFlat = b
+		case "sz300750":
+			gotNew = b
+		}
+	}
+	if gotHeld == nil || gotHeld.ID != botHeld.ID || gotHeld.Status != "running" || math.Abs(gotHeld.TrailingStopPrice-1492.50) > 1e-6 {
+		t.Fatalf("held position sh600519 lost guardianship or TrailingStopPrice during strategy rotation: %+v", gotHeld)
+	}
+	if gotFlat == nil || gotFlat.Status != "paused" {
+		t.Fatalf("rotated-out 0-position bot sz159915 should have been paused cleanly, got: %+v", gotFlat)
+	}
+	if gotNew == nil || gotNew.Status != "running" {
+		t.Fatalf("newly selected target sz300750 should be running, got: %+v", gotNew)
+	}
+
+	// 4. User-Modified Built-in tpl_* Script Survival Across Restart + Active Bot Delete Protection (409 Conflict):
+	editedTplCode := `function onBar(ctx) {
+  if (ctx.positionWeight > 0) {
+    return { action: "HOLD", targetWeight: 0.65, confidence: 0.88, reason: "用户微调内置模板止盈阈值" };
+  }
+  return { action: "BUY", targetWeight: 0.65, confidence: 0.82, reason: "用户微调内置模板建仓" };
+}`
+	saveTplPayload, _ := json.Marshal(types.CustomScript{
+		ID:          "tpl_dual_thrust_atr",
+		Name:        "Dual-Thrust + ATR（用户实盘定制版）",
+		Language:    "js",
+		Description: "用户修改过的内置模板",
+		RiskTier:    2,
+		Code:        editedTplCode,
+	})
+	wSaveTpl := httptest.NewRecorder()
+	h.ServeHTTP(wSaveTpl, httptest.NewRequest(http.MethodPost, "/api/scripts", bytes.NewReader(saveTplPayload)))
+	if wSaveTpl.Code != http.StatusOK {
+		t.Fatalf("POST /api/scripts on tpl_dual_thrust_atr failed: %d %s", wSaveTpl.Code, wSaveTpl.Body.String())
+	}
+
+	// Bind tpl_dual_thrust_atr to sz300750 and verify DELETE /api/scripts?id=tpl_dual_thrust_atr is blocked with 409 Conflict!
+	_, err = srv.Daemon.CreateBot(autopilot.CreateBotRequest{
+		Name:       "宁德时代 · 绑定模板脚本",
+		BrokerID:   "ths",
+		Symbol:     "sz300750",
+		Interval:   "30m",
+		StrategyID: "custom:tpl_dual_thrust_atr",
+		RiskLevel:  60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wDelBound := httptest.NewRecorder()
+	h.ServeHTTP(wDelBound, httptest.NewRequest(http.MethodDelete, "/api/scripts?id=tpl_dual_thrust_atr", nil))
+	if wDelBound.Code != http.StatusConflict {
+		t.Fatalf("expected HTTP 409 Conflict when deleting script bound to a bot, got %d: %s", wDelBound.Code, wDelBound.Body.String())
+	}
+
+	// Restart server and verify tpl_dual_thrust_atr was NOT overwritten by factory template!
+	srv.StopBackground()
+	srvReload, err := New(dataDir, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srvReload.StopBackground()
+	foundUserTpl := false
+	for _, sc := range srvReload.Store.Snapshot().CustomScripts {
+		if sc.ID == "tpl_dual_thrust_atr" && sc.UserModified && strings.Contains(sc.Code, "用户微调内置模板止盈阈值") {
+			foundUserTpl = true
+		}
+	}
+	if !foundUserTpl {
+		t.Fatal("user-modified tpl_dual_thrust_atr script was overwritten by factory template on restart!")
+	}
+
+	// 5. Stale/Unlogged MT5 State File Rejection & FX/Gold CFD Lot Multiplier Safety:
+	mtDir := t.TempDir()
+	mtStatePath := filepath.Join(mtDir, "quantpulse_mt5_state.json")
+	if err := os.WriteFile(mtStatePath, []byte(`{"brokerId":"mt5","currency":"USD","login":123456,"connected":true,"cash":10000,"equity":10000,"buyingPower":10000}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Fresh online file succeeds
+	if _, _, err := broker.ReadMTStateFromFile("mt5", mtDir); err != nil {
+		t.Fatalf("expected fresh logged-in MT5 state file to succeed, got: %v", err)
+	}
+	// Stale file (>20s old from closed MT5 terminal) MUST be rejected as offline
+	staleTime := time.Now().Add(-35 * time.Second)
+	if err := os.Chtimes(mtStatePath, staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := broker.ReadMTStateFromFile("mt5", mtDir); err == nil {
+		t.Fatal("expected stale (>20s) MT5 state file to be rejected as offline, but it succeeded!")
+	}
+	// Fresh file with connected:false or login:0 MUST also be rejected as unlogged
+	if err := os.WriteFile(mtStatePath, []byte(`{"brokerId":"mt5","currency":"USD","login":0,"connected":false,"cash":0,"equity":0}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := broker.ReadMTStateFromFile("mt5", mtDir); err == nil {
+		t.Fatal("expected unlogged MT5 state file (connected=false, login=0) to be rejected!")
+	}
+
+	// Verify XAUUSD (100 oz/lot) BotUnitNotional prevents 100x CFD lot explosion on $10,000 budget
+	unitNotional := types.BotUnitNotional(types.MarketForex, "XAUUSD", "mt5", 2650.0)
+	if unitNotional < 50000.0 {
+		t.Fatalf("expected XAUUSD BotUnitNotional to reflect 100oz CFD contract (~88,333 margin-adjusted notional/lot), got %.2f", unitNotional)
+	}
+	safeLots := math.Floor((10000.0*0.5/unitNotional)*100) / 100
+	if safeLots > 0.20 {
+		t.Fatalf("unsafe XAUUSD lot sizing %.2f lots on $10k budget!", safeLots)
+	}
+}
+

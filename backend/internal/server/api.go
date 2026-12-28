@@ -83,6 +83,26 @@ func (s *Server) hasLiveSynced(brokerID string) bool {
 	return ok
 }
 
+func (s *Server) clearLiveSynced(brokerID string) {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" || bid == "paper" {
+		return
+	}
+	s.liveSyncedMu.Lock()
+	delete(s.liveSyncedOnce, bid)
+	s.liveSyncedMu.Unlock()
+}
+
+func (s *Server) hasRunningRealBrokerBots() bool {
+	for _, b := range s.Daemon.ListBots() {
+		bid := strings.ToLower(strings.TrimSpace(b.BrokerID))
+		if bid != "" && bid != "paper" && b.Status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) broadcastStartupPrivilegeOnce(target, reason, source string) {
 	if syspriv.IsCurrentProcessAdmin() {
 		return
@@ -210,7 +230,7 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 		seen := make(map[string]bool)
 		updated := make([]types.CustomScript, 0, len(ps.CustomScripts)+len(defaults))
 		for _, sc := range ps.CustomScripts {
-			if strings.HasPrefix(sc.ID, "tpl_") {
+			if strings.HasPrefix(sc.ID, "tpl_") && !sc.UserModified {
 				if d, ok := byID[sc.ID]; ok {
 					updated = append(updated, d)
 					seen[sc.ID] = true
@@ -287,8 +307,13 @@ func (s *Server) StartBackground() {
 						s.Broadcast("tradingPlan", s.Daemon.BuildTradingPlan(pctx, bid, rp))
 					}(prof.ID, s.Store.Snapshot().Preferences.RiskProfile)
 				}
-			} else if res.NeedsElevation && strings.EqualFold(prof.ID, prefBid) {
-				s.broadcastStartupPrivilegeOnce(res.ElevatedTarget, res.ElevationReason, "startup_reconnect")
+			} else {
+				s.clearLiveSynced(prof.ID)
+				s.Brokers.MarkDisconnected(prof.ID, res.Message)
+				s.Broadcast("brokers", s.Brokers.ListProfiles())
+				if res.NeedsElevation && strings.EqualFold(prof.ID, prefBid) {
+					s.broadcastStartupPrivilegeOnce(res.ElevatedTarget, res.ElevationReason, "startup_reconnect")
+				}
 			}
 		}
 	}()
@@ -416,6 +441,7 @@ func (s *Server) StartBackground() {
 								bctx, bcancel := context.WithTimeout(broker.WithSilentWin32Read(context.Background()), 4*time.Second)
 								if liveAcct, lerr := ad.GetAccount(bctx); lerr == nil {
 									s.markLiveSynced(activeBroker)
+									s.Brokers.MarkConnected(activeBroker, "")
 									liveAcct = s.Brokers.EnrichLiveAccountMetrics(activeBroker, liveAcct)
 									activeAcct = liveAcct
 									pushedRealDirect = true
@@ -430,8 +456,13 @@ func (s *Server) StartBackground() {
 										}
 									}
 									s.Brokers.CacheLivePortfolio(activeBroker, &liveAcct, cachePos)
-								} else if mktOpen {
-									s.triggerReconnectOnce(activeBroker)
+								} else {
+									s.clearLiveSynced(activeBroker)
+									s.Brokers.MarkDisconnected(activeBroker, lerr.Error())
+									s.Broadcast("brokers", s.Brokers.ListProfiles())
+									if mktOpen {
+										s.triggerReconnectOnce(activeBroker)
+									}
 								}
 								bcancel()
 							}
@@ -778,8 +809,17 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		if _, exists := livePortfolios[bid]; exists {
 			continue
 		}
-		if ad, aerr := s.Brokers.Get(bid); aerr == nil && ad.Profile().Mode == "paper" && !strings.EqualFold(bid, "alpaca") {
-			continue
+		isOnline := false
+		offlineReason := ""
+		if ad, aerr := s.Brokers.Get(bid); aerr == nil {
+			p := ad.Profile()
+			if p.Mode == "paper" && !strings.EqualFold(bid, "alpaca") {
+				continue
+			}
+			isOnline = p.Connected
+			if !isOnline {
+				offlineReason = p.StatusMessage
+			}
 		}
 		plist := append([]types.Position(nil), snap.LastDirectPositions[bid]...)
 		if plist == nil {
@@ -787,9 +827,10 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
 		}
 		sort.Slice(plist, func(i, j int) bool { return plist[i].Symbol < plist[j].Symbol })
 		livePortfolios[bid] = map[string]any{
-			"account":   acct,
-			"positions": plist,
-			"cached":    true,
+			"account":       acct,
+			"positions":     plist,
+			"cached":        !isOnline,
+			"offlineReason": offlineReason,
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1142,6 +1183,10 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 		// instead of EVER dumping the user onto paper simulation (¥1,000,000)!
 		bidKey := strings.ToLower(strings.TrimSpace(brokerID))
 		if bidKey != "paper" {
+			s.clearLiveSynced(bidKey)
+			s.Brokers.MarkDisconnected(bidKey, err.Error())
+			s.Broadcast("brokers", s.Brokers.ListProfiles())
+
 			attachElev := func(m map[string]any) map[string]any {
 				if isElev && elevErr != nil {
 					m["needsElevation"] = true
@@ -1169,10 +1214,11 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 						unreal := 0.0
 						for i := range cachedPos {
 							if px, hasPx := pxMap[strings.ToLower(cachedPos[i].Symbol)]; hasPx {
+								mult := types.FXContractSize(cachedPos[i].Market, cachedPos[i].Symbol, bidKey)
 								cachedPos[i].CurrentPrice = px
-								cachedPos[i].MarketValue = cachedPos[i].Quantity * px
+								cachedPos[i].MarketValue = cachedPos[i].Quantity * mult * px
 								if cachedPos[i].AvgCost > 0 {
-									cachedPos[i].UnrealizedPnL = (px - cachedPos[i].AvgCost) * cachedPos[i].Quantity
+									cachedPos[i].UnrealizedPnL = (px - cachedPos[i].AvgCost) * cachedPos[i].Quantity * mult
 									cachedPos[i].UnrealizedPct = (px - cachedPos[i].AvgCost) / cachedPos[i].AvgCost * 100.0
 								}
 							}
@@ -1240,15 +1286,21 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 		positions, _ = ad.GetPositions(ctx)
 	}
 	if !strings.EqualFold(brokerID, "paper") {
+		wasOffline := !ad.Profile().Connected
 		s.markLiveSynced(brokerID)
+		s.Brokers.MarkConnected(brokerID, "")
 		acct = s.Brokers.EnrichLiveAccountMetrics(brokerID, acct)
 		if ad.Profile().Mode != "live_sync" {
 			s.Brokers.CacheLivePortfolio(brokerID, &acct, positions)
 		}
 		s.Brokers.PersistAdapterState(brokerID)
+		if wasOffline {
+			s.Broadcast("brokers", s.Brokers.ListProfiles())
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
+		"cached":        false,
 		"account":       acct,
 		"positions":     positions,
 		"orders":        filteredOrders,
@@ -1590,6 +1642,17 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 		if closeQty >= 1 {
 			closeQty = math.Floor(closeQty)
 		}
+	case types.MarketForex:
+		if fullCloseRequested {
+			closeQty = math.Round(avail*10000) / 10000
+		} else if strings.EqualFold(bid, "mt4") || strings.EqualFold(bid, "mt5") {
+			closeQty = math.Floor(closeQty*100.0) / 100.0
+			if closeQty < 0.01 && avail >= 0.01 {
+				closeQty = 0.01
+			}
+		} else {
+			closeQty = math.Round(closeQty*10000) / 10000
+		}
 	default:
 		closeQty = math.Round(closeQty*10000) / 10000
 	}
@@ -1612,15 +1675,52 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Fetch fresh live quote so manual closes on real brokers never rely on stale cached CurrentPrice
+	refPrice := target.CurrentPrice
+	ordType := types.OrderMarket
+	q, _ := s.Router.GetQuote(ctx, target.Symbol, "")
+	if q.Price > 0 && q.Source != "offline_sim" {
+		refPrice = q.Price
+	}
+	if target.Market == types.MarketCNStock && !strings.EqualFold(bid, "paper") && refPrice > 0 {
+		low := strings.ToLower(market.CanonicalSymbol(target.Symbol, types.MarketCNStock))
+		isETF := strings.HasPrefix(low, "sh51") || strings.HasPrefix(low, "sh56") || strings.HasPrefix(low, "sh58") ||
+			strings.HasPrefix(low, "sh50") || strings.HasPrefix(low, "sz15") || strings.HasPrefix(low, "sz16") || strings.HasPrefix(low, "sz18")
+		tickMult := 100.0
+		if isETF {
+			tickMult = 1000.0
+		}
+		limPx := refPrice * 0.996
+		if side == types.SideBuy {
+			limPx = refPrice * 1.004
+		}
+		if q.PrevClose > 0 && q.Source != "offline_sim" {
+			limPct := risk.CNBoardLimitPct(low)
+			limitUp := math.Floor(q.PrevClose*(1.0+limPct)*tickMult+1e-6) / tickMult
+			limitDown := math.Ceil(q.PrevClose*(1.0-limPct)*tickMult-1e-6) / tickMult
+			if limPx > limitUp {
+				limPx = limitUp
+			}
+			if limPx < limitDown {
+				limPx = limitDown
+			}
+		}
+		limPx = math.Round(limPx*tickMult) / tickMult
+		if limPx > 0 {
+			ordType = types.OrderLimit
+			refPrice = limPx
+		}
+	}
+
 	ord, riskRes, oerr := s.Brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
 		ClientOrderID: fmt.Sprintf("qp_close_%d", time.Now().UnixNano()),
 		BrokerID:      bid,
 		Symbol:        target.Symbol,
 		Market:        target.Market,
 		Side:          side,
-		Type:          types.OrderMarket,
+		Type:          ordType,
 		Quantity:      closeQty,
-		Price:         target.CurrentPrice,
+		Price:         refPrice,
 		Reason:        reason,
 		ReduceOnly:    true,
 	})
@@ -2221,10 +2321,16 @@ func (s *Server) handleScripts(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, err.Error())
 				return
 			}
+		} else if sc.Language == "python" {
+			if !strings.Contains(sc.Code, "def on_bar") {
+				writeErr(w, http.StatusBadRequest, "Python 策略脚本必须定义 def on_bar(ctx): 入口函数")
+				return
+			}
 		}
 		if sc.ID == "" {
 			sc.ID = fmt.Sprintf("scr_%d", time.Now().UnixNano())
 		}
+		sc.UserModified = true
 		sc.UpdatedAt = types.NowUnix()
 		_ = s.Store.Update(func(st *store.PersistedState) {
 			replaced := false
@@ -2239,9 +2345,20 @@ func (s *Server) handleScripts(w http.ResponseWriter, r *http.Request) {
 				st.CustomScripts = append([]types.CustomScript{sc}, st.CustomScripts...)
 			}
 		})
+		s.Daemon.InvalidateScriptCache(sc.ID)
+		s.Store.AppendAudit("INFO", "BOT", fmt.Sprintf("已保存并热重载自定义策略脚本：%s (%s)", sc.Name, sc.ID), "")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "script": sc, "scripts": s.Store.Snapshot().CustomScripts})
 	case http.MethodDelete:
 		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id != "" {
+			boundTarget := "custom:" + id
+			for _, b := range s.Daemon.ListBots() {
+				if b.StrategyID == boundTarget {
+					writeErr(w, http.StatusConflict, fmt.Sprintf("该脚本当前正绑定于托管策略【%s】（%s），为保护实盘运行安全，请先切换或移除该托管策略后再删除脚本", b.Name, b.Symbol))
+					return
+				}
+			}
+		}
 		_ = s.Store.Update(func(st *store.PersistedState) {
 			kept := make([]types.CustomScript, 0, len(st.CustomScripts))
 			for _, sc := range st.CustomScripts {
@@ -3134,19 +3251,43 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 2. Auto-configure Guardian risk limits matched to user's chosen firepower profile
-	recRisk := recommendedRiskForProfile(req.RiskProfile, s.Guardian.Config())
-	s.Guardian.UpdateConfig(recRisk)
+	// (never let a paper test overwrite global Guardian limits while real-broker bots are actively running!)
+	updateGlobalRisk := !strings.EqualFold(req.BrokerID, "paper") || !s.hasRunningRealBrokerBots()
+	recRisk := s.Guardian.Config()
+	if updateGlobalRisk {
+		recRisk = recommendedRiskForProfile(req.RiskProfile, recRisk)
+		s.Guardian.UpdateConfig(recRisk)
+	}
 	if !strings.EqualFold(req.BrokerID, "paper") {
 		s.Daemon.PausePaperBots()
 	}
 	_ = s.Store.Update(func(st *store.PersistedState) {
-		st.RiskConfig = recRisk
-		st.Preferences.RiskProfile = strings.ToLower(strings.TrimSpace(req.RiskProfile))
+		if updateGlobalRisk {
+			st.RiskConfig = recRisk
+		}
+		if updateGlobalRisk {
+			st.Preferences.RiskProfile = strings.ToLower(strings.TrimSpace(req.RiskProfile))
+		}
 	})
 
-	// 3. When symbols are omitted, dynamically smart-pick cross-sector A-share targets matched to real equity!
+	heldCanon := make(map[string]types.Position, len(livePositions))
+	for _, p := range livePositions {
+		if math.Abs(p.Quantity) > 1e-8 {
+			pmkt := p.Market
+			if pmkt == "" {
+				pmkt = market.ClassifySymbol(p.Symbol)
+			}
+			heldCanon[market.CanonicalSymbol(p.Symbol, pmkt)] = p
+		}
+	}
+
+	// 3. When symbols are omitted, dynamically smart-pick cross-sector A-share targets matched to full account equity!
 	if len(req.Symbols) == 0 {
-		picks := SmartPickCNTargets(ctx, s.Router, req.TotalCapital, req.RiskProfile, livePositions, 3)
+		pickEquity := liveEquity
+		if pickEquity <= 0 {
+			pickEquity = req.TotalCapital
+		}
+		picks := SmartPickCNTargets(ctx, s.Router, pickEquity, req.RiskProfile, livePositions, 3)
 		for _, pk := range picks {
 			req.Symbols = append(req.Symbols, pk.Symbol)
 		}
@@ -3192,11 +3333,13 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 	for _, rawSym := range uniqueSyms {
 		sym := rawSym
 		mkt := market.ClassifySymbol(sym)
-		// Auto-guard A-share 100-lot affordability
-		if mkt == types.MarketCNStock {
+		origCanon := market.CanonicalSymbol(sym, mkt)
+		_, isAlreadyHeld := heldCanon[origCanon]
+		// Auto-guard A-share 100-lot affordability ONLY for flat (unheld) candidates — NEVER abandon guardianship of an already-held stock!
+		if mkt == types.MarketCNStock && !isAlreadyHeld {
 			if q, qerr := s.Router.GetQuote(ctx, sym, ""); qerr == nil && q.Price > 0 && perCap < q.Price*105.0 {
 				fallback := "sh510300"
-				if strings.EqualFold(sym, "sh510300") {
+				if strings.EqualFold(origCanon, "sh510300") {
 					fallback = "sz159915"
 				}
 				notes = append(notes, fmt.Sprintf("单票资金 ¥%.0f 不足买入 %s 1手(约¥%.0f)，已自动替换为跨板块高流动性优选标的 %s", perCap, sym, q.Price*105.0, fallback))
@@ -3223,14 +3366,7 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 			botRiskLevel = 92
 		}
 
-		// Replace any existing bot on the same (brokerId, symbol) so repeated launches never spawn competing duplicates
-		for _, existing := range s.Daemon.ListBots() {
-			if strings.EqualFold(existing.BrokerID, req.BrokerID) &&
-				market.CanonicalSymbol(existing.Symbol, existing.Market) == symKey {
-				_ = s.Daemon.DeleteBot(existing.ID)
-			}
-		}
-
+		// In-place CreateBot upsert updates strategy/interval/risk/allocation WITHOUT deleting TrailingStopPrice, StoppedDay, or LastOrderAt!
 		bot, berr := s.Daemon.CreateBot(autopilot.CreateBotRequest{
 			Name:            fmt.Sprintf("%s · %s", best.DisplayName, best.StrategyName),
 			BrokerID:        req.BrokerID,
@@ -3246,6 +3382,54 @@ func (s *Server) handleOneClickAutopilot(w http.ResponseWriter, r *http.Request)
 		})
 		if berr == nil {
 			createdBots = append(createdBots, bot)
+		}
+	}
+
+	// Ensure every real held position on this broker remains protected by a live stop-loss guardianship bot,
+	// while pausing rotated-out 0-position bots on this broker so total deployed capital never exceeds 100%!
+	_, profRiskLvl, _, _, _ := autopilot.RiskProfileParams(req.RiskProfile)
+	for heldKey, hp := range heldCanon {
+		if seenSyms[heldKey] {
+			continue
+		}
+		pmkt := hp.Market
+		if pmkt == "" {
+			pmkt = market.ClassifySymbol(hp.Symbol)
+		}
+		preset := strategy.ProfileForMarket(pmkt)
+		disp := hp.DisplayName
+		if disp == "" || disp == hp.Symbol {
+			disp = s.lookupDisplayName(hp.Symbol)
+		}
+		holdAlloc := math.Max(100, hp.MarketValue)
+		if holdAlloc <= 100 && hp.AvgCost > 0 {
+			holdAlloc = math.Abs(hp.Quantity) * hp.AvgCost
+		}
+		gBot, gerr := s.Daemon.CreateBot(autopilot.CreateBotRequest{
+			Name:            fmt.Sprintf("%s · 持仓风控护航", disp),
+			BrokerID:        req.BrokerID,
+			Symbol:          hp.Symbol,
+			DisplayName:     disp,
+			Interval:        preset.OptimalInterval,
+			PollIntervalSec: preset.RecommendedPollSec,
+			StrategyID:      "symbol_apex_fusion",
+			RiskLevel:       profRiskLvl,
+			AllocatedCash:   holdAlloc,
+			UseAI:           req.UseAI,
+			AutoStart:       true,
+		})
+		if gerr == nil {
+			seenSyms[heldKey] = true
+			createdBots = append(createdBots, gBot)
+		}
+	}
+	for _, old := range s.Daemon.ListBots() {
+		if !strings.EqualFold(old.BrokerID, req.BrokerID) || old.Status != "running" {
+			continue
+		}
+		oldKey := market.CanonicalSymbol(old.Symbol, old.Market)
+		if !seenSyms[oldKey] {
+			_, _ = s.Daemon.SetBotStatus(old.ID, "paused")
 		}
 	}
 
@@ -3350,21 +3534,27 @@ func (s *Server) handleSetRiskProfile(w http.ResponseWriter, r *http.Request) {
 		bid = "paper"
 	}
 
-	recRisk := recommendedRiskForProfile(prof, s.Guardian.Config())
-	// Preserve existing kill-switch state if user manually paused all trading!
-	recRisk.KillSwitchActive = s.Guardian.Config().KillSwitchActive
-	s.Guardian.UpdateConfig(recRisk)
+	updateGlobalRisk := !strings.EqualFold(bid, "paper") || !s.hasRunningRealBrokerBots()
+	recRisk := s.Guardian.Config()
+	if updateGlobalRisk {
+		recRisk = recommendedRiskForProfile(prof, recRisk)
+		// Preserve existing kill-switch state if user manually paused all trading!
+		recRisk.KillSwitchActive = s.Guardian.Config().KillSwitchActive
+		s.Guardian.UpdateConfig(recRisk)
+	}
 
 	var updatedPrefs store.UserPreferences
 	_ = s.Store.Update(func(st *store.PersistedState) {
-		st.Preferences.RiskProfile = prof
-		st.RiskConfig = recRisk
+		if updateGlobalRisk {
+			st.Preferences.RiskProfile = prof
+			st.RiskConfig = recRisk
+		}
 		updatedPrefs = st.Preferences
 	})
 
 	liveEquity := 0.0
 	if ad, gerr := s.Brokers.Get(bid); gerr == nil {
-		ectx, ecancel := context.WithTimeout(r.Context(), 3*time.Second)
+		ectx, ecancel := context.WithTimeout(broker.WithSilentWin32Read(r.Context()), 3*time.Second)
 		if a, aerr := ad.GetAccount(ectx); aerr == nil {
 			if a.Equity > 0 {
 				liveEquity = a.Equity
@@ -3373,6 +3563,22 @@ func (s *Server) handleSetRiskProfile(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ecancel()
+	}
+	if liveEquity <= 0 && !strings.EqualFold(bid, "paper") {
+		lowBid := strings.ToLower(bid)
+		if cached, ok := snap.LastDirectAccounts[lowBid]; ok {
+			if cached.Equity > 0 {
+				liveEquity = cached.Equity
+			} else if cached.Cash > 0 {
+				liveEquity = cached.Cash
+			}
+		} else if synced, ok := snap.LiveSyncAccounts[lowBid]; ok {
+			if synced.Equity > 0 {
+				liveEquity = synced.Equity
+			} else if synced.Cash > 0 {
+				liveEquity = synced.Cash
+			}
+		}
 	}
 
 	allBots := s.Daemon.ApplyRiskProfile(bid, prof, liveEquity)
@@ -3385,7 +3591,9 @@ func (s *Server) handleSetRiskProfile(w http.ResponseWriter, r *http.Request) {
 		profLabel, deployPct*100, hardStopPct*100, beTrigger*100)
 	s.Store.AppendAudit("INFO", "RISK", msg, fmt.Sprintf("broker=%s profile=%s", bid, prof))
 	s.Broadcast("preferences", updatedPrefs)
-	s.Broadcast("risk", recRisk)
+	if updateGlobalRisk {
+		s.Broadcast("risk", recRisk)
+	}
 	s.Broadcast("bots", allBots)
 	s.Broadcast("tradingPlan", plan)
 

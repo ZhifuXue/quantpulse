@@ -47,6 +47,7 @@ func NewAlpacaAdapter(v *vault.Vault, prof types.BrokerProfile) *AlpacaAdapter {
 		}
 	}
 	prof.Capabilities = []string{"美股T+0", "碎股交易", "Paper模拟盘", "实盘免佣"}
+	prof.Connected = false
 	a := &AlpacaAdapter{
 		vault:   v,
 		profile: prof,
@@ -54,6 +55,15 @@ func NewAlpacaAdapter(v *vault.Vault, prof types.BrokerProfile) *AlpacaAdapter {
 	}
 	a.rebuildClient()
 	return a
+}
+
+func (a *AlpacaAdapter) SetConnectedState(ok bool, msg string) {
+	a.mu.Lock()
+	a.profile.Connected = ok
+	if msg != "" {
+		a.profile.StatusMessage = msg
+	}
+	a.mu.Unlock()
 }
 
 func (a *AlpacaAdapter) rebuildClient() {
@@ -152,6 +162,7 @@ func (a *AlpacaAdapter) doReq(ctx context.Context, method, path string, payload 
 func (a *AlpacaAdapter) TestConnectivity(ctx context.Context) (int64, string, error) {
 	start := time.Now()
 	if _, err := a.GetAccount(ctx); err != nil {
+		a.SetConnectedState(false, "Alpaca 连接失败: "+err.Error())
 		return 0, "", err
 	}
 	lat := time.Since(start).Milliseconds()
@@ -260,6 +271,25 @@ func normalizeAlpacaSymbol(raw string) string {
 	return up
 }
 
+func (a *AlpacaAdapter) cancelOpenOrdersForSymbol(ctx context.Context, sym string) {
+	raw, err := a.doReq(ctx, http.MethodGet, "/v2/orders?status=open&symbols="+url.QueryEscape(sym), nil)
+	if err != nil {
+		return
+	}
+	var openOrds []struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &openOrds) != nil || len(openOrds) == 0 {
+		return
+	}
+	for _, o := range openOrds {
+		if o.ID != "" {
+			_, _ = a.doReq(ctx, http.MethodDelete, "/v2/orders/"+o.ID, nil)
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+}
+
 func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, _ float64) (types.Order, error) {
 	sym := normalizeAlpacaSymbol(req.Symbol)
 	now := time.Now().UTC().Unix()
@@ -298,13 +328,14 @@ func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, 
 		payload["type"] = "limit"
 		payload["limit_price"] = strconv.FormatFloat(req.Price, 'f', 2, 64)
 	}
-	// Alpaca supports native bracket/OTO SL/TP on whole-share orders
+	// Only attach exchange-side bracket/OTO legs on manual orders (req.BotID == "") so autonomous Daemon
+	// ratcheted exits are never blocked by locked OTO child shares!
 	isWholeShares := req.Quantity >= 1 && (req.Quantity-float64(int64(req.Quantity))) < 1e-6
-	if isWholeShares && req.StopLoss > 0 && req.TakeProfit > 0 {
+	if req.BotID == "" && isWholeShares && req.StopLoss > 0 && req.TakeProfit > 0 {
 		payload["order_class"] = "bracket"
 		payload["take_profit"] = map[string]string{"limit_price": strconv.FormatFloat(req.TakeProfit, 'f', 2, 64)}
 		payload["stop_loss"] = map[string]string{"stop_price": strconv.FormatFloat(req.StopLoss, 'f', 2, 64)}
-	} else if isWholeShares && (req.StopLoss > 0 || req.TakeProfit > 0) {
+	} else if req.BotID == "" && isWholeShares && (req.StopLoss > 0 || req.TakeProfit > 0) {
 		payload["order_class"] = "oto"
 		if req.TakeProfit > 0 {
 			payload["take_profit"] = map[string]string{"limit_price": strconv.FormatFloat(req.TakeProfit, 'f', 2, 64)}
@@ -313,6 +344,14 @@ func (a *AlpacaAdapter) PlaceOrder(ctx context.Context, req types.OrderRequest, 
 		}
 	}
 	raw, err := a.doReq(ctx, http.MethodPost, "/v2/orders", payload)
+	if err != nil && (req.ReduceOnly || req.Side == types.SideSell) && strings.Contains(strings.ToLower(err.Error()), "insufficient qty available") {
+		// Auto-cancel resting open orders locking this symbol's shares and retry exit once
+		a.cancelOpenOrdersForSymbol(ctx, sym)
+		if req.ClientOrderID != "" {
+			payload["client_order_id"] = req.ClientOrderID + "_r1"
+		}
+		raw, err = a.doReq(ctx, http.MethodPost, "/v2/orders", payload)
+	}
 	if err != nil {
 		return types.Order{}, err
 	}

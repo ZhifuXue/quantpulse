@@ -1366,6 +1366,7 @@ func (r *Registry) TryAutoReconnectDetailed(ctx context.Context, brokerID string
 			r.store.AppendAudit("INFO", "BROKER", fmt.Sprintf("全自动看门狗已自愈重连【%s】实盘接口", brand), res.ModeUsed)
 			return res, true
 		}
+		r.MarkDisconnected(id, res.Message)
 		return res, false
 
 	case "mt4", "mt5":
@@ -1379,10 +1380,15 @@ func (r *Registry) TryAutoReconnectDetailed(ctx context.Context, brokerID string
 			CommonDir:       commonDir,
 			SilentReconnect: true,
 		})
-		return res, cerr == nil && res.Connected
+		if cerr == nil && res.Connected {
+			return res, true
+		}
+		r.MarkDisconnected(id, res.Message)
+		return res, false
 
 	case "binance", "okx", "bybit", "alpaca":
 		if !prof.HasAPIKey {
+			r.MarkDisconnected(id, "尚未配置 API 密钥")
 			return OneClickConnectResponse{}, false
 		}
 		finalizeRest := func() (OneClickConnectResponse, bool) {
@@ -1405,7 +1411,8 @@ func (r *Registry) TryAutoReconnectDetailed(ctx context.Context, brokerID string
 				Positions: pos,
 			}, true
 		}
-		if _, _, terr := ad.TestConnectivity(rctx); terr == nil {
+		_, _, terr := ad.TestConnectivity(rctx)
+		if terr == nil {
 			return finalizeRest()
 		}
 		// Auto-discover local proxy if overseas connection dropped due to proxy port change
@@ -1423,6 +1430,11 @@ func (r *Registry) TryAutoReconnectDetailed(ctx context.Context, brokerID string
 				return finalizeRest()
 			}
 		}
+		errMsg := "交易所接口暂未连通"
+		if terr != nil {
+			errMsg = terr.Error()
+		}
+		r.MarkDisconnected(id, errMsg)
 		return OneClickConnectResponse{}, false
 	default:
 		return OneClickConnectResponse{}, false
@@ -1447,6 +1459,45 @@ func (r *Registry) oneClickConnectMT(ctx context.Context, id string, ad Adapter,
 			OK: true, Connected: true, ModeUsed: "live_sync", BrokerLabel: label,
 			Message: fmt.Sprintf("✅ 已启用 %s 免插件实盘同步账户（余额 $%.2f）！", strings.ToUpper(id), acct.Cash),
 			Broker:  prof, Brokers: r.ListProfiles(), Account: &acct,
+		}, nil
+	}
+
+	if req.SilentReconnect {
+		prof := ad.Profile()
+		commonHint := strings.TrimSpace(req.CommonDir)
+		if commonHint == "" && prof.Meta != nil {
+			commonHint = prof.Meta["commonDir"]
+		}
+		if commonDir, stateReady := FindActiveMTCommonDir(id, commonHint); stateReady {
+			if acct, _, rerr := ReadMTStateFromFile(id, commonDir); rerr == nil {
+				if lb, ok := ad.(*LocalBridgeAdapter); ok {
+					lb.setConnected(true, 1, fmt.Sprintf("%s 原生免 Python 直连在线（余额 %.2f %s）", strings.ToUpper(id), acct.Equity, acct.Currency))
+					prof = lb.Profile()
+				}
+				return OneClickConnectResponse{
+					OK: true, Connected: true, ModeUsed: "native_mt", BrokerLabel: strings.ToUpper(id) + " 原生直连",
+					Message: fmt.Sprintf("✅ %s 原生直连已恢复在线（净值 %.2f %s）", strings.ToUpper(id), acct.Equity, acct.Currency),
+					Broker:  prof, Brokers: r.ListProfiles(), Account: &acct,
+				}, nil
+			}
+		}
+		if lb, ok := ad.(*LocalBridgeAdapter); ok {
+			if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
+				if acct, aerr := ad.GetAccount(ctx); aerr == nil {
+					lb.setConnected(true, 1, fmt.Sprintf("%s 网关直连在线（净值 %.2f %s）", strings.ToUpper(id), acct.Equity, acct.Currency))
+					return OneClickConnectResponse{
+						OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: strings.ToUpper(id),
+						Message: "✅ " + strings.ToUpper(id) + " 网关直连在线",
+						Broker:  ad.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+					}, nil
+				}
+			}
+		}
+		offlineMsg := fmt.Sprintf("暂未检测到在线的 %s 终端心跳（请打开 %s 并确认顶部「算法交易/自动交易」已开启）", strings.ToUpper(id), strings.ToUpper(id))
+		r.MarkDisconnected(id, offlineMsg)
+		return OneClickConnectResponse{
+			OK: true, Connected: false, ModeUsed: "offline", BrokerLabel: strings.ToUpper(id),
+			Message: offlineMsg, Broker: ad.Profile(), Brokers: r.ListProfiles(),
 		}, nil
 	}
 
@@ -1496,23 +1547,27 @@ func (r *Registry) oneClickConnectMT(ctx context.Context, id string, ad Adapter,
 	// 2. Also check existing HTTP bridge or try silent MT5 Python bridge if available
 	if lb, ok := ad.(*LocalBridgeAdapter); ok {
 		if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
-			_, msg, _ := ad.TestConnectivity(ctx)
-			acct, _ := ad.GetAccount(ctx)
-			return OneClickConnectResponse{
-				OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: strings.ToUpper(id),
-				Message: "✅ " + msg, DeployedFiles: deployed, Scan: &scan, Broker: ad.Profile(), Brokers: r.ListProfiles(), Account: &acct,
-			}, nil
+			if _, msg, terr := ad.TestConnectivity(ctx); terr == nil {
+				if acct, aerr := ad.GetAccount(ctx); aerr == nil {
+					return OneClickConnectResponse{
+						OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: strings.ToUpper(id),
+						Message: "✅ " + msg, DeployedFiles: deployed, Scan: &scan, Broker: ad.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+					}, nil
+				}
+			}
 		}
 		if id == "mt5" && runtime.GOOS == "windows" && scan.SystemPython != "" && r.supervisor != nil {
 			if serr := r.supervisor.StartManaged("mt5_py", scan.SystemPython, "quantpulse_mt5_bridge.py", []string{"--port", "18675"}); serr == nil {
 				time.Sleep(1200 * time.Millisecond)
 				if _, berr := lb.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
-					_, msg, _ := ad.TestConnectivity(ctx)
-					acct, _ := ad.GetAccount(ctx)
-					return OneClickConnectResponse{
-						OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: "MT5 后台直连",
-						Message: "✅ 已在后台自动拉起 MT5 通道（免黑框）！ " + msg, DeployedFiles: deployed, Scan: &scan, Broker: ad.Profile(), Brokers: r.ListProfiles(), Account: &acct,
-					}, nil
+					if _, msg, terr := ad.TestConnectivity(ctx); terr == nil {
+						if acct, aerr := ad.GetAccount(ctx); aerr == nil {
+							return OneClickConnectResponse{
+								OK: true, Connected: true, ModeUsed: "bridge", BrokerLabel: "MT5 后台直连",
+								Message: "✅ 已在后台自动拉起 MT5 通道（免黑框）！ " + msg, DeployedFiles: deployed, Scan: &scan, Broker: ad.Profile(), Brokers: r.ListProfiles(), Account: &acct,
+							}, nil
+						}
+					}
 				}
 			}
 		}
@@ -1524,6 +1579,7 @@ func (r *Registry) oneClickConnectMT(ctx context.Context, id string, ad Adapter,
 	} else {
 		msg = fmt.Sprintf("暂未在电脑上扫描到正在运行的 %s 终端。如果您已打开 %s，请将 %s 拖入图表并点亮顶部「自动交易」；或者点击下方「启用免插件实盘同步」先跑起来。", strings.ToUpper(id), strings.ToUpper(id), eaFilename)
 	}
+	r.MarkDisconnected(id, msg)
 	return OneClickConnectResponse{
 		OK: true, Connected: false, ModeUsed: "ea_deployed", BrokerLabel: strings.ToUpper(id),
 		Message:       msg,

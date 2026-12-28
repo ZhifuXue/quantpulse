@@ -63,7 +63,9 @@ func DetectMTCommonDirs(override string) []string {
 	return out
 }
 
-// FindActiveMTCommonDir locates the best Common/Files directory (preferring one that already contains the EA state file or exists on disk).
+const mtStateMaxAge = 20 * time.Second
+
+// FindActiveMTCommonDir locates the best Common/Files directory (requiring a fresh EA state file updated within mtStateMaxAge).
 func FindActiveMTCommonDir(mtVer, override string) (string, bool) {
 	stateName := mtStateFilename(mtVer)
 	cands := DetectMTCommonDirs(override)
@@ -73,7 +75,7 @@ func FindActiveMTCommonDir(mtVer, override string) (string, bool) {
 			if firstExisting == "" {
 				firstExisting = dir
 			}
-			if _, err2 := os.Stat(filepath.Join(dir, stateName)); err2 == nil {
+			if st2, err2 := os.Stat(filepath.Join(dir, stateName)); err2 == nil && time.Since(st2.ModTime()) <= mtStateMaxAge {
 				return dir, true
 			}
 		}
@@ -202,6 +204,9 @@ func mtReplyFilename(mtVer string) string {
 type mtFileState struct {
 	BrokerID      string  `json:"brokerId"`
 	Currency      string  `json:"currency"`
+	Login         *int64  `json:"login,omitempty"`
+	Connected     *bool   `json:"connected,omitempty"`
+	UpdatedAt     int64   `json:"updatedAt,omitempty"`
 	Cash          float64 `json:"cash"`
 	Equity        float64 `json:"equity"`
 	BuyingPower   float64 `json:"buyingPower"`
@@ -217,16 +222,24 @@ type mtFileState struct {
 	} `json:"positions"`
 }
 
-// ReadMTStateFromFile reads real-time account & position snapshot directly from MetaQuotes Common/Files (zero Python).
+// ReadMTStateFromFile reads real-time account & position snapshot directly from MetaQuotes Common/Files (zero Python),
+// rejecting stale files left on disk from closed terminals or logged-out accounts.
 func ReadMTStateFromFile(mtVer, commonDir string) (types.AccountSnapshot, []types.Position, error) {
 	if commonDir == "" {
 		dir, ok := FindActiveMTCommonDir(mtVer, "")
 		if !ok {
-			return types.AccountSnapshot{}, nil, fmt.Errorf("未检测到 %s", mtStateFilename(mtVer))
+			return types.AccountSnapshot{}, nil, fmt.Errorf("未检测到在线的 %s 实时状态（请确认 %s 已打开、已登录交易账户并挂载 EA）", mtStateFilename(mtVer), strings.ToUpper(mtVer))
 		}
 		commonDir = dir
 	}
 	fpath := filepath.Join(commonDir, mtStateFilename(mtVer))
+	fi, serr := os.Stat(fpath)
+	if serr != nil {
+		return types.AccountSnapshot{}, nil, serr
+	}
+	if age := time.Since(fi.ModTime()); age > mtStateMaxAge {
+		return types.AccountSnapshot{}, nil, fmt.Errorf("%s 终端当前未在线或 EA 已停止刷新（上次同步于 %d 秒前）", strings.ToUpper(mtVer), int(age.Seconds()))
+	}
 	raw, err := os.ReadFile(fpath)
 	if err != nil {
 		return types.AccountSnapshot{}, nil, err
@@ -234,6 +247,12 @@ func ReadMTStateFromFile(mtVer, commonDir string) (types.AccountSnapshot, []type
 	var st mtFileState
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return types.AccountSnapshot{}, nil, fmt.Errorf("解析 %s 失败: %w", mtStateFilename(mtVer), err)
+	}
+	if st.Connected != nil && !*st.Connected {
+		return types.AccountSnapshot{}, nil, fmt.Errorf("%s 终端当前未连上交易商服务器，请检查账户登录状态", strings.ToUpper(mtVer))
+	}
+	if st.Login != nil && *st.Login <= 0 {
+		return types.AccountSnapshot{}, nil, fmt.Errorf("%s 终端尚未登录交易账户", strings.ToUpper(mtVer))
 	}
 	if st.Currency == "" {
 		st.Currency = "USD"
@@ -256,7 +275,7 @@ func ReadMTStateFromFile(mtVer, commonDir string) (types.AccountSnapshot, []type
 		BuyingPower:   st.BuyingPower,
 		UnrealizedPnL: st.UnrealizedPnL,
 		PeakEquity:    peak,
-		UpdatedAt:     time.Now().UTC().Unix(),
+		UpdatedAt:     fi.ModTime().UTC().Unix(),
 	}
 	positions := make([]types.Position, 0, len(st.Positions))
 	for _, p := range st.Positions {
@@ -272,6 +291,7 @@ func ReadMTStateFromFile(mtVer, commonDir string) (types.AccountSnapshot, []type
 		if strings.EqualFold(dispName, canonSym) {
 			dispName = ""
 		}
+		cSize := types.FXContractSize(types.MarketForex, canonSym, mtVer)
 		positions = append(positions, types.Position{
 			BrokerID:      strings.ToLower(mtVer),
 			Symbol:        canonSym,
@@ -281,7 +301,7 @@ func ReadMTStateFromFile(mtVer, commonDir string) (types.AccountSnapshot, []type
 			AvailableQty:  avail,
 			AvgCost:       p.AvgCost,
 			CurrentPrice:  p.CurrentPrice,
-			MarketValue:   avail * p.CurrentPrice,
+			MarketValue:   avail * cSize * p.CurrentPrice,
 			UnrealizedPnL: p.UnrealizedPnL,
 			StopLoss:      p.StopLoss,
 			TakeProfit:    p.TakeProfit,

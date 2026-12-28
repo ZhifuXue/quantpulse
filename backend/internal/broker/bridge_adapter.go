@@ -52,11 +52,16 @@ func NewLocalBridgeAdapter(id string, st *store.Store, v *vault.Vault, router *m
 		}
 	}
 	if saved.Mode != "" && saved.Mode != "paper" {
-		if saved.StatusMessage != "" {
-			prof.StatusMessage = saved.StatusMessage
-		}
-		if saved.Connected || saved.Mode == "live_sync" || len(saved.Meta) > 0 || saved.AccountID != "" {
+		if saved.Mode == "live_sync" {
 			prof.Connected = true
+			if saved.StatusMessage != "" {
+				prof.StatusMessage = saved.StatusMessage
+			}
+		} else {
+			// External direct broker (native_win32 / bridge): NEVER claim Connected=true on cold boot
+			// until verified live in this process so users always see honest login/online status!
+			prof.Connected = false
+			prof.StatusMessage = "正在检测券商交易端登录在线状态..."
 		}
 	}
 	prof.Enabled = saved.Enabled || id == "tencent" || id == "ths"
@@ -251,21 +256,42 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 		return lat, msg, nil
 	}
 
-	// For Tencent & THS, ALWAYS test direct zero-VPN China live market feed first!
+	// For Tencent & THS, test direct zero-VPN China live market feed AND (when configured in direct mode) live trading session!
 	if a.id == "tencent" {
 		quotes, err := a.marketRouter.Tencent.FetchQuotes(ctx, []string{"sh600519", "usAAPL"})
 		lat := time.Since(start).Milliseconds()
 		if err != nil || len(quotes) == 0 {
+			a.setConnected(false, lat, fmt.Sprintf("腾讯直连行情探针失败: %v", err))
 			return lat, "", fmt.Errorf("腾讯直连行情探针失败: %v", err)
 		}
 		q := quotes["sh600519"]
 		msg := fmt.Sprintf("免翻墙直连成功！腾讯财经实时行情延迟 %dms（贵州茅台 %.2f）", lat, q.Price)
 		if mode == "bridge" {
-			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
-				msg += " + 本地 QMT 实盘桥接已在线"
-			} else {
-				msg += "（提示：本地实盘桥接 " + endpoint + " 未启动，可在「接入真实账户」点一键扫描直连或切免客户端实盘同步）"
+			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr != nil {
+				failMsg := fmt.Sprintf("本地实盘桥接 %s 未在线（请启动并登录 miniQMT / 券商网关）", endpoint)
+				a.setConnected(false, lat, failMsg)
+				return lat, "", fmt.Errorf("%s: %w", failMsg, berr)
 			}
+			if acct, aerr := a.GetAccount(ctx); aerr != nil {
+				failMsg := fmt.Sprintf("券商网关在线但尚未获取到实盘登录态：%v", aerr)
+				a.setConnected(false, lat, failMsg)
+				return lat, "", aerr
+			} else {
+				msg += fmt.Sprintf(" + 本地 QMT 实盘已登录（总资产 ¥%.2f）", acct.Equity)
+			}
+		} else if mode == "native_win32" {
+			info := DetectNativeWin32BrokerFor(label)
+			if !info.Found {
+				failMsg := "未检测到已打开并登录的券商桌面交易端窗口"
+				a.setConnected(false, lat, failMsg)
+				return lat, "", fmt.Errorf("%s", failMsg)
+			}
+			acct, pos, nerr := NativeWin32ReadPortfolio(ctx, a.id, label)
+			if nerr != nil {
+				a.setConnected(false, lat, nerr.Error())
+				return lat, "", nerr
+			}
+			msg += fmt.Sprintf(" + 原生直连已接管【%s】（总资产 ¥%.2f · %d 只持仓）", info.WindowTitle, acct.Equity, len(pos))
 		}
 		a.setConnected(true, lat, msg)
 		return lat, msg, nil
@@ -275,40 +301,49 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 		q, err := a.marketRouter.THS.FetchQuote(ctx, "sh600519")
 		lat := time.Since(start).Milliseconds()
 		if err != nil || q.Price <= 0 {
+			a.setConnected(false, lat, fmt.Sprintf("同花顺/国内行情探针失败: %v", err))
 			return lat, "", fmt.Errorf("同花顺/国内行情探针失败: %v", err)
 		}
 		msg := fmt.Sprintf("免翻墙直连成功！同花顺/国内行情通道延迟 %dms（%s %.2f）", lat, q.DisplayName, q.Price)
 		if mode == "native_win32" {
 			info := DetectNativeWin32BrokerFor(label)
-			if info.Found {
-				if acct, pos, nerr := NativeWin32ReadPortfolio(ctx, a.id, label); nerr == nil {
-					msg += fmt.Sprintf(" + 原生免Python直连已接管【%s】（总资产 ¥%.2f · %d 只实盘持仓）", info.WindowTitle, acct.Equity, len(pos))
-				} else {
-					if _, isElev := AsElevationRequired(nerr); isElev {
-						return lat, "", nerr
-					}
-					msg += fmt.Sprintf("（已发现窗口 %s，刷新资金失败：%v）", info.WindowTitle, nerr)
-				}
-			} else {
-				msg += "（未检测到运行中的券商交易端窗口，请先打开并登录您的券商客户端或免费同花顺电脑版）"
+			if !info.Found {
+				failMsg := "未检测到运行中的券商交易端窗口，请先打开并登录您的券商客户端或免费同花顺电脑版"
+				a.setConnected(false, lat, failMsg)
+				return lat, "", fmt.Errorf("%s", failMsg)
 			}
+			acct, pos, nerr := NativeWin32ReadPortfolio(ctx, a.id, label)
+			if nerr != nil {
+				a.setConnected(false, lat, nerr.Error())
+				return lat, "", nerr
+			}
+			msg += fmt.Sprintf(" + 原生免Python直连已接管【%s】（总资产 ¥%.2f · %d 只实盘持仓）", info.WindowTitle, acct.Equity, len(pos))
 		} else if mode == "bridge" {
-			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr == nil {
-				msg += " + 券商官方实盘接口已在线"
+			if _, berr := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); berr != nil {
+				failMsg := fmt.Sprintf("券商实盘网关 %s 暂未在线，请确认 miniQMT / 券商客户端已启动并登录", endpoint)
+				a.setConnected(false, lat, failMsg)
+				return lat, "", fmt.Errorf("%s: %w", failMsg, berr)
+			}
+			if acct, aerr := a.GetAccount(ctx); aerr != nil {
+				failMsg := fmt.Sprintf("券商网关在线，但未获取到实盘登录态：%v", aerr)
+				a.setConnected(false, lat, failMsg)
+				return lat, "", aerr
 			} else {
-				msg += "（提示：券商实盘网关 " + endpoint + " 暂未在线，请确认 miniQMT / 券商桥接已启动并登录）"
+				msg += fmt.Sprintf(" + 券商官方实盘接口已登录（总资产 ¥%.2f）", acct.Equity)
 			}
 		}
 		a.setConnected(true, lat, msg)
 		return lat, msg, nil
 	}
 
-	// MT4 / MT5: check HTTP bridge first, then check Native Go zero-Python Common/Files IPC!
+	// MT4 / MT5: check HTTP bridge (+ live /account!) first, then check fresh Native Go Common/Files IPC!
 	if raw, err := a.bridgeRequest(ctx, http.MethodGet, "/health", nil); err == nil {
-		lat := time.Since(start).Milliseconds()
-		msg := fmt.Sprintf("%s 本地实盘桥接已连通 (%s)，延迟 %dms，响应: %s", strings.ToUpper(a.id), endpoint, lat, strings.TrimSpace(string(raw)))
-		a.setConnected(true, lat, msg)
-		return lat, msg, nil
+		if acct, aerr := a.GetAccount(ctx); aerr == nil {
+			lat := time.Since(start).Milliseconds()
+			msg := fmt.Sprintf("%s 本地实盘桥接已连通 (%s · 净值 %.2f %s)，延迟 %dms，响应: %s", strings.ToUpper(a.id), endpoint, acct.Equity, acct.Currency, lat, strings.TrimSpace(string(raw)))
+			a.setConnected(true, lat, msg)
+			return lat, msg, nil
+		}
 	}
 
 	if dir, ready := FindActiveMTCommonDir(a.id, commonDir); ready {
@@ -330,9 +365,17 @@ func (a *LocalBridgeAdapter) TestConnectivity(ctx context.Context) (int64, strin
 		msg := fmt.Sprintf("外汇/黄金实时行情已就绪 (XAUUSD %.2f, %dms)；%s 实盘尚未挂载 EA（点「一键自动安装插件并原生直连」即可免 Python 连通）",
 			q.Price, lat, strings.ToUpper(a.id))
 		a.setConnected(mode == "paper", lat, msg)
-		return lat, msg, nil
+		if mode == "paper" {
+			return lat, msg, nil
+		}
+		return lat, "", fmt.Errorf("%s 终端尚未登录或未挂载实时 EA", strings.ToUpper(a.id))
 	}
-	return lat, "", fmt.Errorf("%s 本地通道未就绪，请在「接实盘账户」点击一键自动安装插件并原生直连", strings.ToUpper(a.id))
+	a.setConnected(false, lat, fmt.Sprintf("%s 本地通道未就绪", strings.ToUpper(a.id)))
+	return lat, "", fmt.Errorf("%s 本地通道未就绪，请在「连接券商」点击一键自动安装插件并原生直连", strings.ToUpper(a.id))
+}
+
+func (a *LocalBridgeAdapter) SetConnectedState(ok bool, msg string) {
+	a.setConnected(ok, 0, msg)
 }
 
 func (a *LocalBridgeAdapter) setConnected(ok bool, lat int64, msg string) {

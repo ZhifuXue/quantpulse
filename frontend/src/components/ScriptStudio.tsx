@@ -13,6 +13,8 @@ interface Props {
   scripts: CustomScript[];
   marketPresets: MarketFrequencyProfile[];
   watchlist: WatchlistItem[];
+  activeBrokerId?: string;
+  accountEquity?: number;
   theme: 'light' | 'dark';
   onScriptsChanged: (scripts: CustomScript[]) => void;
   onDeployBot: (payload: Record<string, unknown>) => Promise<void>;
@@ -37,6 +39,8 @@ export const ScriptStudio: React.FC<Props> = ({
   scripts,
   marketPresets,
   watchlist,
+  activeBrokerId,
+  accountEquity,
   theme,
   onScriptsChanged,
   onDeployBot,
@@ -128,7 +132,7 @@ export const ScriptStudio: React.FC<Props> = ({
       });
       onScriptsChanged(res.scripts);
       setSelectedId(res.script.id);
-      onNotify(`策略脚本《${res.script.name}》已保存至本地加密工作区`);
+      onNotify(`策略脚本《${res.script.name}》已保存并实时同步至运行引擎`);
     } catch (e: unknown) {
       onNotify(`保存失败：${e instanceof Error ? e.message : String(e)}`);
     }
@@ -161,21 +165,35 @@ export const ScriptStudio: React.FC<Props> = ({
 
   const handleDeployCustom = async () => {
     try {
-      let sid = selectedId;
-      if (!sid) {
-        const res = await api.saveScript({ name, language, description, riskTier: 3, code });
-        onScriptsChanged(res.scripts);
-        sid = res.script.id;
-        setSelectedId(sid);
-      }
+      // Always validate & save the current editor buffer BEFORE deploying so unsaved edits never deploy stale code!
+      const saved = await api.saveScript({
+        id: selectedId || undefined,
+        name,
+        language,
+        description,
+        riskTier: 3,
+        code,
+      });
+      onScriptsChanged(saved.scripts);
+      const sid = saved.script.id;
+      setSelectedId(sid);
+
+      const targetBroker = activeBrokerId || 'paper';
+      const alloc =
+        accountEquity && accountEquity > 0
+          ? Math.max(1000, Math.round(accountEquity * 0.25))
+          : targetBroker === 'paper'
+            ? 200000
+            : 25000;
+
       await onDeployBot({
         name: `${testSymbol} · ${name}`,
-        brokerId: 'paper',
+        brokerId: targetBroker,
         symbol: testSymbol,
         interval: testInterval,
         strategyId: `custom:${sid}`,
         riskLevel,
-        allocatedCash: 200000,
+        allocatedCash: alloc,
         autoStart: true,
       });
     } catch (e: unknown) {

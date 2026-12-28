@@ -185,7 +185,11 @@ func (g *Guardian) Validate(
 		}
 	}
 
-	notional := qty * execPrice
+	unitNotional := types.GuardianUnitNotional(req.Market, req.Symbol, req.BrokerID, execPrice)
+	if unitNotional <= 0 {
+		unitNotional = execPrice
+	}
+	notional := qty * unitNotional
 	estFee := EstimateFeeForSymbol(req.Market, req.Symbol, req.Side, notional)
 	equity := acct.Equity
 	if equity <= 0 {
@@ -228,7 +232,7 @@ func (g *Guardian) Validate(
 			if req.Side == types.SideSell {
 				nextQty = curQty - qty
 			}
-			nextExposurePct := (math.Abs(nextQty) * execPrice / equity) * 100.0
+			nextExposurePct := (math.Abs(nextQty) * unitNotional / equity) * 100.0
 			if nextExposurePct > g.cfg.MaxSymbolExposurePct+0.01 {
 				res.RejectCode = "RISK_SYMBOL_EXPOSURE"
 				res.RejectReason = fmt.Sprintf("单一标的持仓集中度将达 %.2f%%，超过风控上限 %.2f%%",

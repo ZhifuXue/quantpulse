@@ -15,6 +15,8 @@ interface Props {
   watchlist: WatchlistItem[];
   marketPresets: MarketFrequencyProfile[];
   activeSymbol: string;
+  activeBrokerId?: string;
+  accountEquity?: number;
   theme: 'light' | 'dark';
   colorScheme: 'cn_red_up' | 'intl_green_up';
   onDeployBot: (payload: Record<string, unknown>) => Promise<void>;
@@ -34,6 +36,8 @@ export const StrategyMatrix: React.FC<Props> = ({
   watchlist,
   marketPresets,
   activeSymbol,
+  activeBrokerId,
+  accountEquity,
   theme,
   colorScheme,
   onDeployBot,
@@ -47,11 +51,17 @@ export const StrategyMatrix: React.FC<Props> = ({
   const [detail, setDetail] = useState<BacktestResult | null>(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [deployBroker, setDeployBroker] = useState('paper');
+  const [deployBroker, setDeployBroker] = useState(activeBrokerId || 'paper');
   const [matrixReports, setMatrixReports] = useState<MultiBatchReport[]>([]);
   const [matrixLoading, setMatrixLoading] = useState(false);
   const [matrixProfile, setMatrixProfile] = useState<'conservative' | 'balanced' | 'aggressive'>('aggressive');
   const [expandedMatrixSym, setExpandedMatrixSym] = useState('');
+
+  useEffect(() => {
+    if (activeBrokerId) {
+      setDeployBroker(activeBrokerId);
+    }
+  }, [activeBrokerId]);
 
   const runFullMatrix = async (prof = matrixProfile) => {
     setMatrixLoading(true);
@@ -112,15 +122,22 @@ export const StrategyMatrix: React.FC<Props> = ({
   }, []);
 
   const handleDeploy = async (stratId: string, stratName: string) => {
+    const targetBid = deployBroker || activeBrokerId || 'paper';
+    const alloc =
+      accountEquity && accountEquity > 0
+        ? Math.max(1000, Math.round(accountEquity * 0.25))
+        : targetBid === 'paper'
+          ? 200000
+          : 25000;
     await onDeployBot({
       name: `${symbol} · ${stratName}`,
-      brokerId: deployBroker,
+      brokerId: targetBid,
       symbol,
       interval: matchedPreset?.optimalInterval || interval,
       pollIntervalSec: matchedPreset?.recommendedPollSec || 10,
       strategyId: stratId,
       riskLevel,
-      allocatedCash: 200000,
+      allocatedCash: alloc,
       autoStart: true,
     });
   };

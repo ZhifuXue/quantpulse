@@ -17,14 +17,16 @@ import (
 
 // Registry manages all 8 institutional brokers and enforces Risk Guardian validation on every single order.
 type Registry struct {
-	mu         sync.RWMutex
-	store      *store.Store
-	vault      *vault.Vault
-	router     *market.Router
-	guardian   *risk.Guardian
-	Paper      *PaperBroker
-	supervisor *BridgeSupervisor
-	adapters   map[string]Adapter
+	mu          sync.RWMutex
+	execLocksMu sync.Mutex
+	execLocks   map[string]*sync.Mutex
+	store       *store.Store
+	vault       *vault.Vault
+	router      *market.Router
+	guardian    *risk.Guardian
+	Paper       *PaperBroker
+	supervisor  *BridgeSupervisor
+	adapters    map[string]Adapter
 }
 
 func NewRegistry(st *store.Store, v *vault.Vault, router *market.Router, guardian *risk.Guardian) *Registry {
@@ -33,6 +35,7 @@ func NewRegistry(st *store.Store, v *vault.Vault, router *market.Router, guardia
 	saved := snap.BrokerProfiles
 
 	reg := &Registry{
+		execLocks:  make(map[string]*sync.Mutex),
 		store:      st,
 		vault:      v,
 		router:     router,
@@ -244,6 +247,82 @@ func (r *Registry) PersistAdapterState(id string) types.BrokerProfile {
 	return prof
 }
 
+// MarkDisconnected flips a live broker adapter's Connected state to false when login/heartbeat drops
+// while preserving its Mode, Endpoint, Meta, and offline cached portfolio snapshot.
+func (r *Registry) MarkDisconnected(id, reason string) types.BrokerProfile {
+	bid := strings.ToLower(strings.TrimSpace(id))
+	if bid == "" || bid == "paper" {
+		return types.BrokerProfile{}
+	}
+	a, err := r.Get(bid)
+	if err != nil {
+		return types.BrokerProfile{}
+	}
+	if a.Profile().Mode == "live_sync" {
+		return a.Profile()
+	}
+	msg := strings.TrimSpace(reason)
+	if msg == "" {
+		msg = "实盘连接暂未在线，等待券商客户端登录或恢复连接"
+	}
+	switch ad := a.(type) {
+	case *LocalBridgeAdapter:
+		ad.SetConnectedState(false, msg)
+	case *BinanceAdapter:
+		ad.SetConnectedState(false, msg)
+	case *OKXAdapter:
+		ad.SetConnectedState(false, msg)
+	case *BybitAdapter:
+		ad.SetConnectedState(false, msg)
+	case *AlpacaAdapter:
+		ad.SetConnectedState(false, msg)
+	}
+	return r.PersistAdapterState(bid)
+}
+
+// MarkConnected flips a live broker adapter's Connected state to true after a verified live GetAccount/TestConnectivity pass.
+func (r *Registry) MarkConnected(id, msg string) types.BrokerProfile {
+	bid := strings.ToLower(strings.TrimSpace(id))
+	if bid == "" || bid == "paper" {
+		return types.BrokerProfile{}
+	}
+	a, err := r.Get(bid)
+	if err != nil {
+		return types.BrokerProfile{}
+	}
+	switch ad := a.(type) {
+	case *LocalBridgeAdapter:
+		ad.SetConnectedState(true, msg)
+	case *BinanceAdapter:
+		ad.SetConnectedState(true, msg)
+	case *OKXAdapter:
+		ad.SetConnectedState(true, msg)
+	case *BybitAdapter:
+		ad.SetConnectedState(true, msg)
+	case *AlpacaAdapter:
+		ad.SetConnectedState(true, msg)
+	}
+	return r.PersistAdapterState(bid)
+}
+
+func (r *Registry) brokerExecLock(brokerID string) *sync.Mutex {
+	bid := strings.ToLower(strings.TrimSpace(brokerID))
+	if bid == "" {
+		bid = "paper"
+	}
+	r.execLocksMu.Lock()
+	defer r.execLocksMu.Unlock()
+	if r.execLocks == nil {
+		r.execLocks = make(map[string]*sync.Mutex)
+	}
+	lk, ok := r.execLocks[bid]
+	if !ok {
+		lk = &sync.Mutex{}
+		r.execLocks[bid] = lk
+	}
+	return lk
+}
+
 // CacheLivePortfolio stores the latest verified real-broker AccountSnapshot and Positions into durable storage.
 func (r *Registry) CacheLivePortfolio(id string, acct *types.AccountSnapshot, positions []types.Position) {
 	bid := strings.ToLower(strings.TrimSpace(id))
@@ -310,7 +389,8 @@ func (r *Registry) EnrichLiveAccountMetrics(brokerID string, acct types.AccountS
 	return acct
 }
 
-// ExecuteGuardedOrder runs non-bypassable Pre-Trade Risk Guardian validation BEFORE submitting to any broker.
+// ExecuteGuardedOrder runs non-bypassable Pre-Trade Risk Guardian validation BEFORE submitting to any broker,
+// serialized per brokerID so concurrent bots can never double-spend available cash or double-open positions.
 func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderRequest) (types.Order, types.RiskCheckResult, error) {
 	if req.BrokerID == "" {
 		req.BrokerID = "paper"
@@ -324,6 +404,12 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 	adapter, err := r.Get(req.BrokerID)
 	if err != nil {
 		return types.Order{}, types.RiskCheckResult{RejectCode: "BROKER_NOT_FOUND", RejectReason: err.Error()}, err
+	}
+
+	if !req.DryRun {
+		execLock := r.brokerExecLock(req.BrokerID)
+		execLock.Lock()
+		defer execLock.Unlock()
 	}
 
 	// Fetch fresh live quote for fat-finger & notional validation
@@ -363,18 +449,71 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 
 	acct, err := adapter.GetAccount(ctx)
 	if err != nil {
+		r.MarkDisconnected(req.BrokerID, err.Error())
 		return types.Order{}, types.RiskCheckResult{RejectCode: "ACCOUNT_FETCH_ERROR", RejectReason: err.Error()}, err
 	}
 	acct = r.EnrichLiveAccountMetrics(req.BrokerID, acct)
 
+	// CRITICAL SAFETY: Fail closed if GetPositions errors out! Never treat an unreadable position table as curPos == nil / 0 qty.
+	positions, perr := adapter.GetPositions(ctx)
+	if perr != nil {
+		reason := fmt.Sprintf("无法确认当前实盘持仓，已安全拦截委托以防重复下单：%v", perr)
+		res := types.RiskCheckResult{Allowed: false, RejectCode: "POSITIONS_FETCH_ERROR", RejectReason: reason}
+		r.store.AppendAudit("RISK", "RISK", fmt.Sprintf("持仓读取异常拦截 %s %s", req.Side, req.Symbol), reason)
+		return types.Order{
+			BrokerID:     req.BrokerID,
+			Symbol:       req.Symbol,
+			Market:       req.Market,
+			Side:         req.Side,
+			Type:         req.Type,
+			Quantity:     req.Quantity,
+			Price:        lastPrice,
+			Status:       types.OrderRejected,
+			ErrorMessage: reason,
+			CreatedAt:    types.NowUnix(),
+			UpdatedAt:    types.NowUnix(),
+		}, res, fmt.Errorf("POSITIONS_FETCH_ERROR: %s", reason)
+	}
+
 	var curPos *types.Position
-	if positions, perr := adapter.GetPositions(ctx); perr == nil {
-		reqCanon := market.CanonicalSymbol(req.Symbol, req.Market)
-		for i := range positions {
-			if market.CanonicalSymbol(positions[i].Symbol, positions[i].Market) == reqCanon {
-				cp := positions[i]
-				curPos = &cp
-				break
+	reqCanon := market.CanonicalSymbol(req.Symbol, req.Market)
+	for i := range positions {
+		if market.CanonicalSymbol(positions[i].Symbol, positions[i].Market) == reqCanon {
+			cp := positions[i]
+			curPos = &cp
+			break
+		}
+	}
+
+	// Deduct recent (<45s) in-flight OrderSubmitted BUY notional on external brokers so back-to-back multi-bot
+	// cycles never overspend BuyingPower before the desktop client / gateway updates its cash ledger.
+	if !strings.EqualFold(req.BrokerID, "paper") && req.Side == types.SideBuy {
+		nowUnix := types.NowUnix()
+		snapOrders := r.store.Snapshot().Orders
+		reserved := 0.0
+		for _, o := range snapOrders {
+			if !strings.EqualFold(o.BrokerID, req.BrokerID) || o.Side != types.SideBuy {
+				continue
+			}
+			if o.Status != types.OrderSubmitted && o.Status != types.OrderPartial {
+				continue
+			}
+			if nowUnix-o.CreatedAt > 45 {
+				continue
+			}
+			refPx := o.Price
+			if refPx <= 0 {
+				refPx = o.AvgFillPrice
+			}
+			if refPx > 0 && o.Quantity > 0 {
+				reserved += o.Quantity * types.GuardianUnitNotional(o.Market, o.Symbol, o.BrokerID, refPx)
+			}
+		}
+		if reserved > 0 {
+			if acct.BuyingPower > 0 {
+				acct.BuyingPower = max(0, acct.BuyingPower-reserved)
+			} else if acct.Cash > 0 {
+				acct.BuyingPower = max(0, acct.Cash-reserved)
 			}
 		}
 	}
@@ -445,7 +584,7 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 		return ord, riskRes, err
 	}
 
-	// Non-paper brokers still record executed orders into local audit trail & order log
+	// Non-paper brokers still record executed/rejected orders into local audit trail & order log
 	if req.BrokerID != "paper" {
 		_ = r.store.Update(func(st *store.PersistedState) {
 			st.Orders = append([]types.Order{ord}, st.Orders...)
@@ -460,19 +599,35 @@ func (r *Registry) ExecuteGuardedOrder(ctx context.Context, req types.OrderReque
 	} else if brokerCN == "" {
 		brokerCN = strings.ToUpper(req.BrokerID)
 	}
-	statusCN := "委托中"
+	if ord.Status == types.OrderRejected || ord.Status == types.OrderCanceled {
+		detail := strings.TrimSpace(ord.ErrorMessage)
+		if detail == "" {
+			detail = strings.TrimSpace(ord.Reason)
+		}
+		if detail == "" {
+			detail = string(ord.Status)
+		}
+		r.store.AppendAudit("ERROR", "ORDER",
+			fmt.Sprintf("[%s] 委托未成交（%s）%s %s 数量 %.4f：%s", brokerCN, ord.Status, sideCN, req.Symbol, req.Quantity, detail),
+			req.Reason)
+		return ord, riskRes, fmt.Errorf("券商未接受该笔委托 (%s): %s", ord.Status, detail)
+	}
+	statusCN := "委托已提交"
 	switch ord.Status {
 	case types.OrderFilled:
 		statusCN = "已成交"
 	case types.OrderPartial:
 		statusCN = "部分成交"
-	case types.OrderCanceled:
-		statusCN = "已撤单"
-	case types.OrderRejected:
-		statusCN = "已拒绝"
+	}
+	dispPx := ord.AvgFillPrice
+	if dispPx <= 0 {
+		dispPx = ord.Price
+	}
+	if dispPx <= 0 {
+		dispPx = lastPrice
 	}
 	r.store.AppendAudit("TRADE", "ORDER",
-		fmt.Sprintf("[%s] %s %s 数量 %.4f @ %.4f（%s）", brokerCN, sideCN, req.Symbol, ord.Quantity, ord.AvgFillPrice, statusCN),
+		fmt.Sprintf("[%s] %s %s 数量 %.4f @ %.4f（%s）", brokerCN, sideCN, req.Symbol, ord.Quantity, dispPx, statusCN),
 		req.Reason)
 	return ord, riskRes, nil
 }

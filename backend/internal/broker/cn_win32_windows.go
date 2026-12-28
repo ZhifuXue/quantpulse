@@ -54,6 +54,7 @@ var (
 	procGetWindowTextW             = modUser32.NewProc("GetWindowTextW")
 	procGetClassNameW              = modUser32.NewProc("GetClassNameW")
 	procIsWindowVisible            = modUser32.NewProc("IsWindowVisible")
+	procIsWindowEnabled            = modUser32.NewProc("IsWindowEnabled")
 	procIsIconic                   = modUser32.NewProc("IsIconic")
 	procGetDlgCtrlID               = modUser32.NewProc("GetDlgCtrlID")
 	procGetDlgItem                 = modUser32.NewProc("GetDlgItem")
@@ -573,47 +574,69 @@ func clearClipboard() {
 	}
 }
 
+func isWinEnabled(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	en, _, _ := procIsWindowEnabled.Call(hwnd)
+	return en != 0
+}
+
 // autoConfirmPopupDialogs automatically confirms entrust popups belonging STRICTLY to brokerPID
-// and dismisses/cancels rejection dialogs (NEVER confirming an error/warning popup!).
-func autoConfirmPopupDialogs(brokerPID uint32, parentTitle string) string {
-	rejectKeywords := []string{"不足", "失败", "错误", "非交易", "无效", "超出", "停牌", "锁定", "禁止", "不能", "未开通", "限售"}
+// and dismisses/cancels rejection or session-lock dialogs (NEVER confirming an error/warning/password popup!).
+func autoConfirmPopupDialogs(brokerPID uint32, _ string) string {
+	rejectKeywords := []string{
+		"不足", "失败", "错误", "非交易", "无效", "超出", "停牌", "锁定", "禁止", "不能", "未开通", "限售",
+		"超时", "重新登录", "未登录", "断开", "未连接", "休市", "废单", "涨停", "跌停", "冻结", "整数倍", "权限", "异常", "解锁",
+	}
+	loginKeywords := []string{"用户登录", "交易登录", "通讯密码", "重新登录", "请输入密码", "交易密码", "会话超时", "解锁"}
 	var rejectReason string
 
-	for attempt := 0; attempt < 4; attempt++ {
-		time.Sleep(200 * time.Millisecond)
+	maxAttempts := 4
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		time.Sleep(210 * time.Millisecond)
 		var dialogHWND uintptr
+		var dialogTitle string
 		enumTopWindows(func(hwnd uintptr) bool {
 			vis, _, _ := procIsWindowVisible.Call(hwnd)
 			if vis == 0 {
 				return true
 			}
-			cls := getClassName(hwnd)
-			if cls != "#32770" {
+			if getClassName(hwnd) != "#32770" {
 				return true
 			}
-			// STRICT PID check: NEVER interact with dialogs belonging to other unrelated Windows apps!
+			// STRICT PID check: inspect ALL visible #32770 dialogs belonging strictly to brokerPID
 			if brokerPID != 0 {
 				var dlgPID uint32
 				_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&dlgPID)))
 				if dlgPID != brokerPID {
 					return true
 				}
+			} else {
+				return true
 			}
-			title := strings.TrimSpace(getTopLevelWindowText(hwnd))
-			if strings.Contains(title, "委托") || strings.Contains(title, "提示") || strings.Contains(title, "确认") || title == "" || title == parentTitle {
-				dialogHWND = hwnd
-				return false
-			}
-			return true
+			dialogHWND = hwnd
+			dialogTitle = strings.TrimSpace(getTopLevelWindowText(hwnd))
+			return false
 		})
 		if dialogHWND == 0 {
 			continue
 		}
 		body := collectDialogText(dialogHWND)
+		combined := dialogTitle + " " + body
+		for _, lkw := range loginKeywords {
+			if strings.Contains(combined, lkw) {
+				win32CacheAt = time.Time{}
+				return "券商客户端会话已锁定或需要重新输入密码登录，请在券商窗口完成登录后自动恢复"
+			}
+		}
 		isReject := false
 		for _, kw := range rejectKeywords {
-			if strings.Contains(body, kw) && !strings.Contains(body, "成功") {
-				rejectReason = body
+			if strings.Contains(combined, kw) && !strings.Contains(body, "委托成功") && !strings.Contains(body, "合同编号") && !strings.Contains(body, "委托已提交") {
+				rejectReason = strings.TrimSpace(body)
+				if rejectReason == "" {
+					rejectReason = dialogTitle
+				}
 				isReject = true
 				break
 			}
@@ -627,10 +650,15 @@ func autoConfirmPopupDialogs(brokerPID uint32, parentTitle string) string {
 			}
 			return rejectReason
 		}
-		if btn := findChildByTitle(dialogHWND, []string{"是(Y)", "确定", "确认下单", "确认买入", "确认卖出", "确认", "是(&Y)"}); btn != 0 {
+		if btn := findChildByTitle(dialogHWND, []string{"是(Y)", "确认下单", "确认买入", "确认卖出", "是(&Y)", "确认", "确定"}); btn != 0 {
 			_, _ = sendMsgTimeout(btn, bmClick, 0, 0, 300)
-		} else {
-			sendHotkey(dialogHWND, vkReturn)
+			// Extend polling after clicking confirm so any async broker-counter rejection popup is caught!
+			if maxAttempts < attempt+4 {
+				maxAttempts = attempt + 4
+				if maxAttempts > 7 {
+					maxAttempts = 7
+				}
+			}
 		}
 	}
 	return rejectReason
@@ -955,6 +983,31 @@ func DetectNativeWin32BrokerFor(brokerHint string) (best NativeWin32BrokerInfo) 
 		}
 	}
 
+	// Pre-scan visible login/lock/timeout popups per PID so a disabled main window behind a modal re-login dialog
+	// NEVER outranks login_dialog or falsely reports ReadyForTrade=true!
+	isLoginOrLockTitle := func(t string) bool {
+		return strings.Contains(t, "用户登录") || strings.Contains(t, "交易登录") ||
+			strings.Contains(t, "通讯密码") || strings.Contains(t, "核新登录") ||
+			strings.Contains(t, "资金账号登录") || strings.Contains(t, "普通交易登录") ||
+			strings.Contains(t, "安全登录") || strings.Contains(t, "账号登录") ||
+			strings.Contains(t, "会话超时") || strings.Contains(t, "重新登录") ||
+			strings.Contains(t, "交易锁定") || strings.Contains(t, "界面锁定") || strings.Contains(t, "解锁")
+	}
+	blockedPIDs := make(map[uint32]string)
+	for _, w := range candidates {
+		if !w.visible || w.pid == 0 {
+			continue
+		}
+		if isLoginOrLockTitle(w.title) {
+			blockedPIDs[w.pid] = w.title
+		} else if getClassName(w.hwnd) == "#32770" {
+			body := collectDialogText(w.hwnd)
+			if isLoginOrLockTitle(body) {
+				blockedPIDs[w.pid] = w.title
+			}
+		}
+	}
+
 	for _, w := range candidates {
 		lowPath := strings.ToLower(w.exePath)
 		upperTitle := strings.ToUpper(w.title)
@@ -993,11 +1046,8 @@ func DetectNativeWin32BrokerFor(brokerHint string) (best NativeWin32BrokerInfo) 
 			continue
 		}
 
-		// Never treat a login/password prompt window as a logged-in trading panel!
-		if strings.Contains(w.title, "用户登录") || strings.Contains(w.title, "交易登录") ||
-			strings.Contains(w.title, "通讯密码") || strings.Contains(w.title, "核新登录") ||
-			strings.Contains(w.title, "资金账号登录") || strings.Contains(w.title, "普通交易登录") ||
-			strings.Contains(w.title, "安全登录") || strings.Contains(w.title, "账号登录") {
+		// Never treat a login/password/locked prompt window (or a main window disabled by a modal popup!) as a logged-in trading panel!
+		if isLoginOrLockTitle(w.title) || blockedPIDs[w.pid] != "" || (w.visible && !isWinEnabled(w.hwnd)) {
 			consider(2, w, NativeWin32BrokerInfo{
 				Found:         true,
 				HWND:          w.hwnd,
@@ -1175,8 +1225,8 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 			return 0, false
 		}
 		txt := strings.ReplaceAll(strings.TrimSpace(getChildControlText(h)), ",", "")
-		if txt == "" {
-			return 0, true
+		if txt == "" || txt == "--" || txt == "---" {
+			return 0, false
 		}
 		v, perr := strconv.ParseFloat(txt, 64)
 		return v, perr == nil
@@ -1213,14 +1263,13 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 		return
 	}
 
-	hasCachedSync := !win32CacheAt.IsZero() && win32CacheBroker == brokerID
+	hasCachedSync := !win32CacheAt.IsZero() && win32CacheBroker == brokerID && time.Since(win32CacheAt) < 45*time.Second && isWinEnabled(info.HWND)
 	isMinimized := false
 	if iconic, _, _ := procIsIconic.Call(info.HWND); iconic != 0 {
 		isMinimized = true
 	}
 
-	// 100% SILENT BACKGROUND REFRESH PATH:
-	// Once synced, background polling NEVER calls SetForegroundWindow, ShowWindow, keybd_event, or touches clipboard!
+	// 100% SILENT BACKGROUND REFRESH PATH (bounded by 45s TTL so session lockouts/logouts are always detected!):
 	if hasCachedSync {
 		cached := win32CacheAcct
 		posCopy := append([]types.Position(nil), win32CachePos...)
@@ -1240,35 +1289,6 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 					cached.Equity = cached.Cash + cached.MarketValue
 				}
 				win32CacheAcct = cached
-			}
-		}
-		// Refresh silently via background COM UI Automation at most every 120s (ONLY if not minimized; zero focus change!)
-		if !isMinimized && time.Since(win32CacheAt) >= 120*time.Second {
-			if uiaNodes, _ := ProbeUIABrokerWindow(ctx, info.HWND); len(uiaNodes) > 0 {
-				uCash, uHasCash, uMV, uHasMV, uEq, uHasEq, uUnreal, uPos := ParseUIAPortfolio(brokerID, uiaNodes)
-				if uHasCash && uCash >= 0 {
-					cached.Cash = uCash
-					cached.BuyingPower = uCash
-				}
-				if uHasMV && uMV >= 0 {
-					cached.MarketValue = uMV
-				}
-				if uHasEq && uEq > 0 {
-					cached.Equity = uEq
-				} else if cached.Cash+cached.MarketValue > 0 {
-					cached.Equity = cached.Cash + cached.MarketValue
-				}
-				if uUnreal != 0 {
-					cached.UnrealizedPnL = uUnreal
-				}
-				if len(uPos) > 0 {
-					posCopy = uPos
-					win32CachePos = append([]types.Position(nil), uPos...)
-				}
-				win32CacheAcct = cached
-				win32CacheAt = time.Now()
-			} else {
-				// Avoid re-probing UIA every tick if broker window is on another tab; back off quietly
 				win32CacheAt = time.Now()
 			}
 		}
@@ -1351,19 +1371,12 @@ func NativeWin32ReadPortfolio(ctx context.Context, brokerID, brokerLabel string)
 		}
 	}
 
-	// Merge persisted holdings during silent background reads when balance succeeded without needing clipboard focus
-	if len(positions) == 0 && win32CacheBroker == brokerID && len(win32CachePos) > 0 && (!hasMV || mv > 1.0) {
+	// Merge persisted holdings ONLY when at least one live balance metric succeeded without needing clipboard focus
+	if (hasCash || hasMV || hasEq) && len(positions) == 0 && win32CacheBroker == brokerID && len(win32CachePos) > 0 && (!hasMV || mv > 1.0) {
 		positions = append([]types.Position(nil), win32CachePos...)
 	}
 
-	if !hasCash && !hasMV && !hasEq && grid == 0 && len(positions) == 0 {
-		// If client is ready and non-elevated during a silent startup check (e.g. minimized on another tab), return seeded cache cleanly
-		if IsSilentWin32Read(ctx) && info.ReadyForTrade && !info.Elevated && win32CacheBroker == brokerID && (win32CacheAcct.Equity > 0 || win32CacheAcct.Cash > 0) {
-			cached := win32CacheAcct
-			cached.UpdatedAt = time.Now().UTC().Unix()
-			win32CacheAt = time.Now()
-			return cached, append([]types.Position(nil), win32CachePos...), nil
-		}
+	if !hasCash && !hasMV && !hasEq && len(positions) == 0 {
 		// Only report ElevationRequiredError when the target broker process is ACTUALLY elevated (UIPI mismatch)!
 		if info.Elevated && !isCurrentProcessElevated() {
 			return types.AccountSnapshot{}, nil, &ElevationRequiredError{
@@ -1481,9 +1494,11 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 		return types.Order{}, fmt.Errorf("A股实盘买入最小委托数量为 100 股（当前 %.0f 股）", req.Quantity)
 	}
 
-	// For unattended MARKET execution on A-share desktop terminals, apply aggressive 0.5% marketable limit price so order fills immediately
+	// For unattended MARKET execution on A-share desktop terminals, anchor to fresh live refPrice with 0.5% marketable limit
 	px := req.Price
-	if px <= 0 {
+	if req.Type == types.OrderMarket && refPrice > 0 {
+		px = refPrice
+	} else if px <= 0 {
 		px = refPrice
 	}
 	if req.Type == types.OrderMarket && px > 0 {
@@ -1495,6 +1510,10 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 	}
 	if px <= 0 {
 		return types.Order{}, fmt.Errorf("缺少有效委托参考价，无法提交实盘委托")
+	}
+	if !isWinEnabled(info.HWND) {
+		win32CacheAt = time.Time{}
+		return types.Order{}, fmt.Errorf("券商交易端【%s】当前被弹窗锁定或未处于登录就绪状态，请先在券商窗口解锁/登录", info.WindowTitle)
 	}
 	priceStr := FormatCNOrderPrice(code6, px)
 	if roundedPx, perr := strconv.ParseFloat(priceStr, 64); perr == nil && roundedPx > 0 {
@@ -1566,12 +1585,25 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 	}
 
 	if codeEdit != 0 && priceEdit != 0 && qtyEdit != 0 && submitBtn != 0 {
+		if !isWinEnabled(submitBtn) {
+			win32CacheAt = time.Time{}
+			return types.Order{}, fmt.Errorf("券商下单按钮当前处于禁用状态（可能未登录或会话已锁定），请检查券商交易端")
+		}
 		setControlText(codeEdit, code6)
-		time.Sleep(220 * time.Millisecond)
+		time.Sleep(260 * time.Millisecond)
 		setControlText(priceEdit, priceStr)
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(110 * time.Millisecond)
 		setControlText(qtyEdit, qtyStr)
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(110 * time.Millisecond)
+		// Guard against async quote lookup in xiadan.exe overwriting priceEdit or qtyEdit right before click!
+		if gotPx := strings.TrimSpace(getChildControlText(priceEdit)); gotPx != "" && gotPx != priceStr {
+			setControlText(priceEdit, priceStr)
+			time.Sleep(80 * time.Millisecond)
+		}
+		if gotQty := strings.TrimSpace(getChildControlText(qtyEdit)); gotQty != "" && gotQty != qtyStr {
+			setControlText(qtyEdit, qtyStr)
+			time.Sleep(80 * time.Millisecond)
+		}
 		_, _ = sendMsgTimeout(submitBtn, bmClick, 0, 0, 400)
 		if rejectReason := autoConfirmPopupDialogs(info.PID, info.WindowTitle); rejectReason != "" {
 			return types.Order{}, fmt.Errorf("券商拒绝本次委托：%s", rejectReason)
@@ -1601,7 +1633,7 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 		Type:          req.Type,
 		Quantity:      qty,
 		Price:         px,
-		AvgFillPrice:  px,
+		AvgFillPrice:  0,
 		Status:        types.OrderSubmitted,
 		StrategyID:    req.StrategyID,
 		BotID:         req.BotID,
@@ -1644,9 +1676,14 @@ func NativeWin32CancelOrder(ctx context.Context, _ string, symbol, _ string) (er
 	}
 	defer restoreUserFocus(prevFG, info.HWND, wasIconic)
 
+	// Prefer single-row "撤单(Z)" / "撤单" so canceling one order never accidentally triggers "全部撤单" unless symbol == ""!
+	btnTitles := []string{"撤单(Z)", "撤单(&Z)", "撤单"}
+	if strings.TrimSpace(symbol) == "" {
+		btnTitles = []string{"一键全撤", "全部撤单", "全撤", "撤单(Z)", "撤单"}
+	}
 	sendHotkey(info.HWND, vkF3) // Try background F3 = 撤单面板 first
 	time.Sleep(200 * time.Millisecond)
-	cancelBtn := findChildByTitle(info.HWND, []string{"一键全撤", "全部撤单", "全撤", "撤单(Z)", "撤单"})
+	cancelBtn := findChildByTitle(info.HWND, btnTitles)
 	if cancelBtn == 0 {
 		if wasIconic {
 			_, _, _ = procShowWindow.Call(info.HWND, swRestore)
@@ -1658,7 +1695,7 @@ func NativeWin32CancelOrder(ctx context.Context, _ string, symbol, _ string) (er
 			_, _ = sendMsgTimeout(grid, wmSetFocus, 0, 0, 200)
 			time.Sleep(80 * time.Millisecond)
 		}
-		cancelBtn = findChildByTitle(info.HWND, []string{"一键全撤", "全部撤单", "全撤", "撤单(Z)", "撤单"})
+		cancelBtn = findChildByTitle(info.HWND, btnTitles)
 	}
 	if cancelBtn != 0 {
 		_, _ = sendMsgTimeout(cancelBtn, bmClick, 0, 0, 400)

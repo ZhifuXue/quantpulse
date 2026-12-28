@@ -231,9 +231,20 @@ export const TradeTerminal: React.FC<Props> = ({
         onNotify(`检查通过：数量 ${res.risk.normalizedQty}，预估手续费约 ${res.risk.estimatedCost.toFixed(2)} 元`);
       } else {
         const sideCN = formatOrderSide(res.order.side);
-        onNotify(
-          `✅ ${sideCN}成功：${activeName} × ${res.order.quantity}，成交价 ${formatPrice(res.order.avgFillPrice)}`
-        );
+        const ordSt = (res.order.status || '').toUpperCase();
+        if (ordSt === 'FILLED') {
+          onNotify(
+            `✅ ${sideCN}已成交：${activeName} × ${res.order.quantity}，成交价 ${formatPrice(
+              res.order.avgFillPrice || res.order.price || limitNum
+            )}`
+          );
+        } else {
+          onNotify(
+            `📩 ${sideCN}委托已提交至券商：${activeName} × ${res.order.quantity}（委托价 ${formatPrice(
+              res.order.price || limitNum
+            )}，可在首页委托记录查看实时成交）`
+          );
+        }
         onOrderSuccess(res.account, res.positions);
       }
     } catch (e: unknown) {

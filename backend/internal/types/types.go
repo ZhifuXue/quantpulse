@@ -282,44 +282,46 @@ type AIDecision struct {
 
 // CustomScript holds a user-authored JS or Python strategy.
 type CustomScript struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Language    string `json:"language"` // js | python
-	Description string `json:"description"`
-	RiskTier    int    `json:"riskTier"` // 1..5
-	Code        string `json:"code"`
-	UpdatedAt   int64  `json:"updatedAt"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Language     string `json:"language"` // js | python
+	Description  string `json:"description"`
+	RiskTier     int    `json:"riskTier"` // 1..5
+	Code         string `json:"code"`
+	UpdatedAt    int64  `json:"updatedAt"`
+	UserModified bool   `json:"userModified,omitempty"`
 }
 
 // BotInstance represents an active or paused autonomous hosted trading bot.
 type BotInstance struct {
-	ID             string      `json:"id"`
-	Name           string      `json:"name"`
-	BrokerID       string      `json:"brokerId"`
-	Symbol         string      `json:"symbol"`
-	DisplayName    string      `json:"displayName,omitempty"`
-	Market          MarketClass `json:"market"`
-	Interval        string      `json:"interval"`        // 1m | 5m | 15m | 60m | 1d
-	PollIntervalSec int         `json:"pollIntervalSec"` // Market-calibrated execution cadence (5s Crypto / 6s FX / 10s US / 20s CN)
-	StrategyID      string      `json:"strategyId"`      // Built-in ID or "custom:<scriptId>"
-	RiskLevel      int         `json:"riskLevel"`  // 1..100 continuous spectrum
-	AllocatedCash  float64     `json:"allocatedCash"`
-	UseAI          bool        `json:"useAi"`
-	Status         string      `json:"status"` // running | paused | halted | error
-	LastSignal     string      `json:"lastSignal"`
-	LastReason     string      `json:"lastReason"`
-	LastAIDecision *AIDecision `json:"lastAiDecision,omitempty"`
-	LastPrice         float64     `json:"lastPrice"`
-	TrailingStopPrice float64     `json:"trailingStopPrice,omitempty"`
-	StoppedDay        string      `json:"stoppedDay,omitempty"`
-	LastOrderAt       int64       `json:"lastOrderAt,omitempty"`
-	LastOrderSide     Side        `json:"lastOrderSide,omitempty"`
-	CyclesRun         int64       `json:"cyclesRun"`
-	TradesExecuted    int64       `json:"tradesExecuted"`
-	RealizedPnL       float64     `json:"realizedPnl"`
-	LastRunAt         int64       `json:"lastRunAt"`
-	CreatedAt         int64       `json:"createdAt"`
-	LastError         string      `json:"lastError,omitempty"`
+	ID                   string      `json:"id"`
+	Name                 string      `json:"name"`
+	BrokerID             string      `json:"brokerId"`
+	Symbol               string      `json:"symbol"`
+	DisplayName          string      `json:"displayName,omitempty"`
+	Market               MarketClass `json:"market"`
+	Interval             string      `json:"interval"`        // 1m | 5m | 15m | 60m | 1d
+	PollIntervalSec      int         `json:"pollIntervalSec"` // Market-calibrated execution cadence (5s Crypto / 6s FX / 10s US / 20s CN)
+	StrategyID           string      `json:"strategyId"`      // Built-in ID or "custom:<scriptId>"
+	RiskLevel            int         `json:"riskLevel"`       // 1..100 continuous spectrum
+	AllocatedCash        float64     `json:"allocatedCash"`
+	UseAI                bool        `json:"useAi"`
+	Status               string      `json:"status"` // running | paused | halted | error
+	LastSignal           string      `json:"lastSignal"`
+	LastReason           string      `json:"lastReason"`
+	LastAIDecision       *AIDecision `json:"lastAiDecision,omitempty"`
+	LastPrice            float64     `json:"lastPrice"`
+	TrailingStopPrice    float64     `json:"trailingStopPrice,omitempty"`
+	StoppedDay           string      `json:"stoppedDay,omitempty"`
+	LastOrderAt          int64       `json:"lastOrderAt,omitempty"`
+	LastOrderSide        Side        `json:"lastOrderSide,omitempty"`
+	LastExitBarTimestamp int64       `json:"lastExitBarTimestamp,omitempty"`
+	CyclesRun            int64       `json:"cyclesRun"`
+	TradesExecuted       int64       `json:"tradesExecuted"`
+	RealizedPnL          float64     `json:"realizedPnl"`
+	LastRunAt            int64       `json:"lastRunAt"`
+	CreatedAt            int64       `json:"createdAt"`
+	LastError            string      `json:"lastError,omitempty"`
 }
 
 // AuditEvent records every security, risk, order, AI, and system event.
@@ -356,6 +358,7 @@ type SmartOrder struct {
 	Market         MarketClass    `json:"market"`
 	Kind           SmartOrderKind `json:"kind"`
 	Side           Side           `json:"side"`
+	ReduceOnly     *bool          `json:"reduceOnly,omitempty"`
 	Status         string         `json:"status"` // active | paused | completed | error
 	Quantity       float64        `json:"quantity"`
 	OrderAmount    float64        `json:"orderAmount,omitempty"`
@@ -381,6 +384,70 @@ type SmartOrder struct {
 
 func NowUnix() int64 {
 	return time.Now().UTC().Unix()
+}
+
+// FXContractSize returns the standard MT4/MT5 lot contract size (units per 1.00 lot) when trading via mt4/mt5.
+// Paper and live_sync ledgers store direct unit quantities (1.0).
+func FXContractSize(mkt MarketClass, symbol, brokerID string) float64 {
+	if mkt != MarketForex {
+		return 1.0
+	}
+	if brokerID != "mt4" && brokerID != "mt5" && brokerID != "MT4" && brokerID != "MT5" {
+		return 1.0
+	}
+	s := symbol
+	if len(s) > 6 {
+		s = s[:6]
+	}
+	// Uppercase ASCII check without importing strings in types.go if not already imported
+	buf := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 32
+		}
+		buf[i] = c
+	}
+	up := string(buf)
+	if len(up) >= 3 && up[:3] == "XAU" {
+		return 100.0 // 1 standard lot Gold = 100 troy oz
+	}
+	if len(up) >= 4 && up[:4] == "GOLD" {
+		return 100.0
+	}
+	if len(up) >= 3 && up[:3] == "XAG" {
+		return 5000.0 // 1 standard lot Silver = 5,000 troy oz
+	}
+	if len(up) >= 3 && (up[:3] == "XTI" || up[:3] == "XBR" || up[:3] == "WTI") {
+		return 1000.0
+	}
+	return 100000.0 // 1 standard FX currency lot = 100,000 base units
+}
+
+// BotUnitNotional returns the conservative equity-allocation cost per 1.0 unit/lot for automated bot sizing
+// (capping MT4/MT5 CFD effective leverage to 3x so bots trade safe micro/mini lots instead of blowing up accounts).
+func BotUnitNotional(mkt MarketClass, symbol, brokerID string, price float64) float64 {
+	if price <= 0 {
+		return 0
+	}
+	mult := FXContractSize(mkt, symbol, brokerID)
+	if mult > 1.0 {
+		return (mult / 3.0) * price
+	}
+	return price
+}
+
+// GuardianUnitNotional returns the risk-guarded capital equivalent per 1.0 unit/lot (enforcing a hard 25x CFD
+// leverage ceiling on MT4/MT5 so oversized lot counts are always blocked before reaching the broker).
+func GuardianUnitNotional(mkt MarketClass, symbol, brokerID string, price float64) float64 {
+	if price <= 0 {
+		return 0
+	}
+	mult := FXContractSize(mkt, symbol, brokerID)
+	if mult > 1.0 {
+		return (mult / 25.0) * price
+	}
+	return price
 }
 
 func DefaultRiskConfig() RiskConfig {
