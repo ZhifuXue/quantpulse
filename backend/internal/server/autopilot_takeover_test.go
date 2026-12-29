@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"quantpulse/internal/autopilot"
 	"quantpulse/internal/store"
 	"quantpulse/internal/types"
 )
@@ -338,4 +339,160 @@ func TestSecurityCORSAndSmartPickAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestSmallAccountIndividualStocksAndOpportunityRotation(t *testing.T) {
+	// Mock live broker with ¥5,000 cash (exact user scenario!) + 1 real held position (sh601288 农业银行 100股)
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/account":
+			_ = json.NewEncoder(w).Encode(types.AccountSnapshot{
+				BrokerID:    "ths",
+				BrokerName:  "国投证券实盘",
+				Mode:        "bridge",
+				Currency:    "CNY",
+				Cash:        4200,
+				MarketValue: 800,
+				Equity:      5000,
+				BuyingPower: 4200,
+			})
+		case "/positions":
+			_ = json.NewEncoder(w).Encode([]types.Position{
+				{
+					BrokerID:     "ths",
+					Symbol:       "sh601288",
+					DisplayName:  "农业银行",
+					Market:       types.MarketCNStock,
+					Quantity:     100,
+					AvailableQty: 100,
+					AvgCost:      7.60,
+					CurrentPrice: 7.80,
+					MarketValue:  780,
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockGW.Close()
+
+	srv, err := New(t.TempDir(), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.StopBackground()
+	h := srv.Handler()
+
+	// 1. SmartPickCNTargets on ¥5,000 aggressive account MUST pick >= 2 real individual A-share stocks (NOT 3 ETFs!)
+	wPick5k := httptest.NewRecorder()
+	h.ServeHTTP(wPick5k, httptest.NewRequest(http.MethodGet, "/api/autopilot/smart-pick?brokerId=paper&riskProfile=aggressive&capital=5000&count=3", nil))
+	if wPick5k.Code != http.StatusOK {
+		t.Fatalf("smart-pick ¥5k HTTP %d: %s", wPick5k.Code, wPick5k.Body.String())
+	}
+	var p5k struct {
+		OK         bool                 `json:"ok"`
+		Candidates []SmartPickCandidate `json:"candidates"`
+	}
+	if err := json.Unmarshal(wPick5k.Body.Bytes(), &p5k); err != nil || !p5k.OK || len(p5k.Candidates) != 3 {
+		t.Fatalf("unexpected ¥5k smart-pick response: %s", wPick5k.Body.String())
+	}
+	indivCount := 0
+	for _, c := range p5k.Candidates {
+		if !c.IsETF {
+			indivCount++
+		}
+		if c.LotCost*1.02 > 4300 {
+			t.Fatalf("¥5k pick lotCost %.0f exceeds ¥4,300 deploy budget: %+v", c.LotCost, c)
+		}
+	}
+	if indivCount < 2 {
+		t.Fatalf("expected >= 2 individual A-share stocks on ¥5,000 account (anti-ETF-monopoly), got %d: %+v", indivCount, p5k.Candidates)
+	}
+	t.Logf("¥5,000 smart-pick selected %d/3 individual A-share stocks: %+v", indivCount, p5k.Candidates)
+
+	// 2. Connect mock ¥5,000 broker, seed 3 stagnant flat ETF bots + 1 held stock bot (sh601288)
+	connPayload, _ := json.Marshal(map[string]any{
+		"brokerId":           "ths",
+		"brokerBrand":        "国投证券",
+		"connectStyle":       "direct_api",
+		"endpoint":           mockGW.URL,
+		"accountId":          "88005000",
+		"autoStartAutopilot": false,
+	})
+	wConn := httptest.NewRecorder()
+	h.ServeHTTP(wConn, httptest.NewRequest(http.MethodPost, "/api/brokers/one-click-connect", bytes.NewReader(connPayload)))
+	if wConn.Code != http.StatusOK {
+		t.Fatalf("connect failed: %d %s", wConn.Code, wConn.Body.String())
+	}
+	riskPayload, _ := json.Marshal(map[string]any{"brokerId": "ths", "riskProfile": "aggressive"})
+	wRisk := httptest.NewRecorder()
+	h.ServeHTTP(wRisk, httptest.NewRequest(http.MethodPost, "/api/autopilot/risk-profile", bytes.NewReader(riskPayload)))
+	if wRisk.Code != http.StatusOK {
+		t.Fatalf("risk profile failed: %d %s", wRisk.Code, wRisk.Body.String())
+	}
+
+	bHeld, _ := srv.Daemon.CreateBot(autopilot.CreateBotRequest{
+		Name: "农业银行 · 持仓护航", BrokerID: "ths", Symbol: "sh601288", DisplayName: "农业银行",
+		Interval: "1d", StrategyID: "symbol_apex_fusion", RiskLevel: 88, AllocatedCash: 1000, AutoStart: false,
+	})
+	bETF1, _ := srv.Daemon.CreateBot(autopilot.CreateBotRequest{
+		Name: "证券ETF", BrokerID: "ths", Symbol: "sh512880", DisplayName: "证券ETF",
+		Interval: "1d", StrategyID: "symbol_apex_fusion", RiskLevel: 88, AllocatedCash: 1100, AutoStart: false,
+	})
+	bETF2, _ := srv.Daemon.CreateBot(autopilot.CreateBotRequest{
+		Name: "沪深300ETF", BrokerID: "ths", Symbol: "sh510300", DisplayName: "沪深300ETF",
+		Interval: "1d", StrategyID: "symbol_apex_fusion", RiskLevel: 88, AllocatedCash: 1100, AutoStart: false,
+	})
+	bETF3, _ := srv.Daemon.CreateBot(autopilot.CreateBotRequest{
+		Name: "创业板ETF", BrokerID: "ths", Symbol: "sz159915", DisplayName: "创业板ETF",
+		Interval: "1d", StrategyID: "whale_footprint_sniper", RiskLevel: 88, AllocatedCash: 1100, AutoStart: false,
+	})
+	for _, id := range []string{bHeld.ID, bETF1.ID, bETF2.ID, bETF3.ID} {
+		_, _ = srv.Daemon.SetBotStatus(id, "running")
+	}
+
+	// 3. Call POST /api/autopilot/rotate-opportunities -> MUST rotate flat ETFs to individual stocks AND protect held sh601288!
+	rotPayload, _ := json.Marshal(map[string]any{"brokerId": "ths", "riskProfile": "aggressive"})
+	wRot := httptest.NewRecorder()
+	h.ServeHTTP(wRot, httptest.NewRequest(http.MethodPost, "/api/autopilot/rotate-opportunities", bytes.NewReader(rotPayload)))
+	if wRot.Code != http.StatusOK {
+		t.Fatalf("rotate-opportunities HTTP %d: %s", wRot.Code, wRot.Body.String())
+	}
+	var rotResp struct {
+		OK     bool                      `json:"ok"`
+		Result OpportunityRotationResult `json:"result"`
+		Bots   []types.BotInstance       `json:"bots"`
+	}
+	if err := json.Unmarshal(wRot.Body.Bytes(), &rotResp); err != nil || !rotResp.OK {
+		t.Fatalf("decode rotate-opportunities failed: %v %s", err, wRot.Body.String())
+	}
+	if rotResp.Result.ProtectedHeld != 1 {
+		t.Fatalf("expected 1 held position strictly protected, got %+v", rotResp.Result)
+	}
+	if rotResp.Result.RotatedCount < 2 {
+		t.Fatalf("expected >= 2 flat ETF bots rotated into individual stocks, got %+v", rotResp.Result)
+	}
+	heldStillPresent := false
+	newIndivStocks := 0
+	for _, b := range rotResp.Bots {
+		if b.BrokerID != "ths" {
+			continue
+		}
+		if b.Symbol == "sh601288" {
+			heldStillPresent = true
+		} else if !isCNETFSymbol(b.Symbol) {
+			newIndivStocks++
+		}
+	}
+	if !heldStillPresent {
+		t.Fatalf("CRITICAL: held position bot sh601288 was deleted during rotation! bots=%+v", rotResp.Bots)
+	}
+	if newIndivStocks < 2 {
+		t.Fatalf("expected >= 2 rotated individual A-share stock bots on ths, got %d (swaps=%+v)", newIndivStocks, rotResp.Result.Swaps)
+	}
+	t.Logf("Rotation summary: %s", rotResp.Result.Summary)
+}
+
 

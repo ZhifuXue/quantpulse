@@ -834,6 +834,23 @@ export default function App() {
     }
   };
 
+  const handleRotateOpportunities = async () => {
+    try {
+      const bid = activeBrokerRef.current || 'paper';
+      const prof = data?.preferences.riskProfile || 'balanced';
+      const res = await api.rotateOpportunities(bid, prof);
+      if (res.ok) {
+        setData((prev) => (prev ? { ...prev, bots: res.bots || prev.bots } : prev));
+        if (res.plan) {
+          setTradingPlan(res.plan);
+        }
+        notify(res.message || res.result?.summary || '已扫描全市场活跃个股并完成智能轮动');
+      }
+    } catch (e: unknown) {
+      notify(`扫描换股失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   const toggleTheme = async () => {
     if (!data) return;
     const next = data.preferences.theme === 'dark' ? 'light' : 'dark';
@@ -1202,6 +1219,7 @@ export default function App() {
               onWakeBroker={handleWakeBroker}
               onChangeRiskProfile={handleChangeRiskProfile}
               onRebalanceBudgets={handleRebalanceBudgets}
+              onRotateOpportunities={handleRotateOpportunities}
               onRefreshPlan={() => refreshTradingPlan(activeBrokerId, riskProfile)}
               onOpenSymbol={(sym) => {
                 setData((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, activeSymbol: sym } } : prev));

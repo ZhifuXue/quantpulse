@@ -430,7 +430,9 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                   <strong style={{ color: 'var(--text-primary)' }}>✨ 本次智能筛选结果</strong>
-                  {smartPickSummary ? ` · ${smartPickSummary}` : ' · 实时扫描 18 只跨板块高流动性标的并按真实资金自动匹配'}
+                  {smartPickSummary
+                    ? ` · ${smartPickSummary}`
+                    : ' · 实时扫描 57 只跨板块高流动性 A 股个股与 ETF（小资金也能优先选到活跃个股）'}
                 </div>
                 <button
                   type="button"
@@ -458,11 +460,19 @@ export const SmartAutopilotWizard: React.FC<Props> = ({
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
                           <strong style={{ fontSize: 13.5 }}>{pk.name}</strong>
                           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                             {pk.symbol}
                           </span>
+                          <span className={`qp-tag ${pk.isEtf ? '' : 'green'}`} style={{ fontSize: 10 }}>
+                            {pk.isEtf ? 'ETF' : '活跃个股'}
+                          </span>
+                          {pk.signalHint === 'BUY' && (
+                            <span className="qp-tag red" style={{ fontSize: 10 }}>
+                              🔥买点触发
+                            </span>
+                          )}
                         </div>
                         <span className="qp-tag blue" style={{ fontSize: 10.5 }}>
                           {pk.sector}

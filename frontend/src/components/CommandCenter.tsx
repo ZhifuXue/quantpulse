@@ -57,6 +57,7 @@ interface Props {
   onWakeBroker?: () => Promise<void>;
   onChangeRiskProfile: (profile: 'conservative' | 'balanced' | 'aggressive') => Promise<void>;
   onRebalanceBudgets?: () => Promise<void>;
+  onRotateOpportunities?: () => Promise<void>;
   onRefreshPlan: () => Promise<void>;
   onOpenSymbol: (symbol: string) => void;
   onBotAction: (id: string, action: 'start' | 'pause' | 'run_once') => Promise<void>;
@@ -276,6 +277,7 @@ export const CommandCenter: React.FC<Props> = ({
   onWakeBroker,
   onChangeRiskProfile,
   onRebalanceBudgets,
+  onRotateOpportunities,
   onRefreshPlan,
   onOpenSymbol,
   onBotAction,
@@ -290,6 +292,7 @@ export const CommandCenter: React.FC<Props> = ({
   const [refreshingLive, setRefreshingLive] = useState(false);
   const [wakingBroker, setWakingBroker] = useState(false);
   const [rebalancingBudgets, setRebalancingBudgets] = useState(false);
+  const [rotatingStocks, setRotatingStocks] = useState(false);
   const [tradeHealth, setTradeHealth] = useState<TradeHealthReport | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const healthReqIdRef = useRef<number>(0);
@@ -343,7 +346,7 @@ export const CommandCenter: React.FC<Props> = ({
       accountBots
         .map(
           (b) =>
-            `${b.id}:${b.status}:${Math.round(b.allocatedCash || 0)}:${b.todayOpenCycles || 0}:${b.todayErrorCycles || 0}:${b.todaySkippedCycles || 0}:${b.tradesExecuted || 0}`
+            `${b.id}:${b.symbol}:${b.status}:${Math.round(b.allocatedCash || 0)}:${b.todayOpenCycles || 0}:${b.todayErrorCycles || 0}:${b.todaySkippedCycles || 0}:${b.tradesExecuted || 0}`
         )
         .join('|'),
     [accountBots]
@@ -379,6 +382,17 @@ export const CommandCenter: React.FC<Props> = ({
       await runTradeHealthCheck(false, false);
     } finally {
       setRebalancingBudgets(false);
+    }
+  };
+
+  const handleRotateOpportunitiesClick = async () => {
+    if (!onRotateOpportunities || rotatingStocks) return;
+    setRotatingStocks(true);
+    try {
+      await onRotateOpportunities();
+      await runTradeHealthCheck(false, false);
+    } finally {
+      setRotatingStocks(false);
     }
   };
 
@@ -907,6 +921,18 @@ export const CommandCenter: React.FC<Props> = ({
                       {rebalancingBudgets ? '重算预算中...' : '✨ 一键最优重算预算'}
                     </button>
                   )}
+                  {tradeHealth.actionType === 'rotate_stocks' && onRotateOpportunities && (
+                    <button
+                      type="button"
+                      id="btn-health-rotate-stocks"
+                      className="qp-btn qp-btn-sm qp-btn-primary"
+                      disabled={rotatingStocks}
+                      onClick={handleRotateOpportunitiesClick}
+                      title="扫描全市场 57 只高流动性 A 股个股与 ETF，将空仓观望槽位换入正在触发买点的活跃个股（绝不动已持仓股票）"
+                    >
+                      {rotatingStocks ? '扫描活跃个股中...' : '🔍 换入活跃个股'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     id="btn-run-trade-health"
@@ -1044,12 +1070,26 @@ export const CommandCenter: React.FC<Props> = ({
             </h2>
             <div className="pf-card-sub">
               {accountBots.length > 0
-                ? '仅显示当前所选账户的策略；盘中触发买点支持动态借调空仓标的闲置资金补足整手，休市时自动静默休眠'
+                ? '仅显示当前所选账户的策略；盘中自动扫描全市场活跃个股并支持动态借调闲置资金补足整手，休市时自动静默休眠'
                 : `当前【${accountLabel}】暂无托管策略；开启后将在这里实时显示信号、仓位与止损保护线`}
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {(activeBrokerId === 'ths' || activeBrokerId === 'tencent' || activeBrokerId === 'paper') &&
+              onRotateOpportunities && (
+                <button
+                  type="button"
+                  id="btn-rotate-stocks"
+                  className="qp-btn qp-btn-sm"
+                  style={{ borderColor: 'rgba(16, 185, 129, 0.6)', color: '#10b981', fontWeight: 600 }}
+                  disabled={rotatingStocks}
+                  onClick={handleRotateOpportunitiesClick}
+                  title="扫描全市场 57 只高流动性 A 股个股与 ETF，将空仓观望槽位一键换入正在触发买点的活跃个股（绝不动已持仓股票）"
+                >
+                  {rotatingStocks ? '扫描活跃个股...' : '🔍 换入活跃个股'}
+                </button>
+              )}
             {accountBots.length >= 2 && onRebalanceBudgets && (
               <button
                 type="button"

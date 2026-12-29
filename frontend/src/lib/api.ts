@@ -353,6 +353,18 @@ export const api = {
       body: JSON.stringify({ brokerId, riskProfile }),
     }),
 
+  rotateOpportunities: (brokerId: string, riskProfile = '') =>
+    request<{
+      ok: boolean;
+      message: string;
+      result: import('../types/quant').OpportunityRotationResult;
+      bots: BotInstance[];
+      plan: import('../types/quant').TradingPlanSnapshot;
+    }>('/api/autopilot/rotate-opportunities', {
+      method: 'POST',
+      body: JSON.stringify({ brokerId, riskProfile }),
+    }),
+
   saveScript: (script: Partial<CustomScript>) =>
     request<{ ok: boolean; script: CustomScript; scripts: CustomScript[] }>('/api/scripts', {
       method: 'POST',

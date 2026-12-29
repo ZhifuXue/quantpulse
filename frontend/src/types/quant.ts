@@ -597,7 +597,7 @@ export interface TradeHealthReport {
   headline: string;
   explanation: string;
   actionHint?: string;
-  actionType?: 'wake_broker' | 'elevate' | 'unlock_risk' | 'start_autopilot' | 'optimize_budget' | 'none' | string;
+  actionType?: 'wake_broker' | 'elevate' | 'unlock_risk' | 'start_autopilot' | 'optimize_budget' | 'rotate_stocks' | 'none' | string;
   marketOpen: boolean;
   marketStatusLabel: string;
   totalRunningBots: number;
@@ -635,6 +635,31 @@ export interface BudgetOptimizeResult {
   totalBots: number;
   summary: string;
   items: BudgetAllocationItem[];
+}
+
+export interface RotationSwapItem {
+  oldBotId?: string;
+  oldSymbol?: string;
+  oldName?: string;
+  oldWasEtf?: boolean;
+  newBotId: string;
+  newSymbol: string;
+  newName: string;
+  newSector: string;
+  newPrice: number;
+  newLotCost: number;
+  newSignal: string;
+  newReason: string;
+}
+
+export interface OpportunityRotationResult {
+  brokerId: string;
+  mode: 'manual' | 'auto' | string;
+  scannedCount: number;
+  rotatedCount: number;
+  protectedHeld: number;
+  swaps?: RotationSwapItem[];
+  summary: string;
 }
 
 export interface RiskConfig {
@@ -852,6 +877,7 @@ export interface SmartPickCandidate {
   reason: string;
   affordable: boolean;
   held: boolean;
+  isEtf?: boolean;
 }
 
 export interface SmartPickResponse {

@@ -1652,6 +1652,40 @@ func EvalSymbolApexFusion(spec SymbolFusionSpec, bars []types.Bar, riskLevel int
 				}
 			}
 		}
+
+		// 4. Calibrated A-Share Aggressive Trend-Ignition & EMA20 Pullback-Reclaim Entry (riskLevel >= 78 only):
+		// Strictly requires clean bull structure (non-bear, non-whipsaw, non-chasing) so aggressive users
+		// actually capture healthy A-share individual-stock uptrends instead of sitting 100% idle!
+		if spec.Market == types.MarketCNStock && riskLevel >= 78 && !isBearSlump && !whipsawChop && !crisisWaterfall && !parabolicBlowoff {
+			limitPct := cnLimitUpPct(spec.Symbol)
+			gain := 0.0
+			if prev.Close > 0 {
+				gain = (cur.Close - prev.Close) / prev.Close
+			}
+			safeGain := gain > -0.015 && gain < limitPct*0.56
+			cleanBullCont := price > ema20[n-1] && ema20[n-1] > ema50[n-1] && ema50[n-1] >= ema110[n-1]*0.995 &&
+				hma20Up && er18 >= 0.21 && fDim28 < 1.58 && rsi14[n-1] >= 46 && rsi14[n-1] <= 68 &&
+				cur.Close > cur.Open && clv >= 0.54 && safeGain
+			pullbackReclaim := price > ema50[n-1] && ema50[n-1] >= ema110[n-1]*0.99 &&
+				cur.Low <= ema20[n-1]*1.008 && cur.Close > ema20[n-1] && cur.Close > prev.Close &&
+				clv >= 0.58 && rsi14[n-1] >= 38 && rsi14[n-1] <= 65 && safeGain
+			if cleanBullCont || pullbackReclaim {
+				w := math.Min(maxCap*0.76, math.Max(0.42, 0.56))
+				sl := math.Max(spec.MinStopFloor, atrPct*3.0)
+				reason := fmt.Sprintf("%s 进取多头顺势启动（站稳均线多头排列、量价齐升且未追高）", spec.Symbol)
+				if pullbackReclaim && !cleanBullCont {
+					reason = fmt.Sprintf("%s 进取多头回踩20日线企稳反包买点（低吸不追高）", spec.Symbol)
+				}
+				return types.Signal{
+					Action:       "BUY",
+					TargetWeight: w,
+					Confidence:   0.89,
+					StopLossPct:  sl,
+					Regime:       "FUSION_CN_TREND_IGNITION",
+					Reason:       reason,
+				}
+			}
+		}
 	}
 
 	// 5. Symmetric SHORT Arbitration (Forex & Crypto only)

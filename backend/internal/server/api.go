@@ -56,6 +56,10 @@ type Server struct {
 	liveSyncedOnce      map[string]bool
 	reconnMu            sync.Mutex
 	reconnecting        map[string]bool
+	rotateMu            sync.Mutex
+	lastAutoRotateAt    map[string]int64
+	rotateStopCh        chan struct{}
+	rotateStopOnce      sync.Once
 	onExitApp           func()
 	relaunchArgs        []string
 }
@@ -205,9 +209,11 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 		staticFS:       staticFS,
 		wsConns:        make(map[*websocket.Conn]*sync.Mutex),
 		bridges:        bridges,
-		liveSyncedOnce: make(map[string]bool),
-		reconnecting:   make(map[string]bool),
-		onExitApp:      onExitApp,
+		liveSyncedOnce:   make(map[string]bool),
+		reconnecting:     make(map[string]bool),
+		lastAutoRotateAt: make(map[string]int64),
+		rotateStopCh:     make(chan struct{}),
+		onExitApp:        onExitApp,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return isAllowedLocalOrigin(r)
@@ -253,6 +259,7 @@ func New(dataDir string, staticFS fs.FS, bridges map[string]BridgeFile, onExitAp
 func (s *Server) StartBackground() {
 	s.Daemon.Start()
 	s.Algo.Start()
+	s.startOpportunityRotationLoop()
 	s.Updater.SetStatusCallback(func(st updater.UpdateStatus) {
 		s.Broadcast("updater", st)
 	})
@@ -515,6 +522,11 @@ func (s *Server) triggerReconnectOnce(brokerID string) {
 }
 
 func (s *Server) StopBackground() {
+	s.rotateStopOnce.Do(func() {
+		if s.rotateStopCh != nil {
+			close(s.rotateStopCh)
+		}
+	})
 	s.Daemon.Stop()
 	s.Algo.Stop()
 	s.Updater.Stop()
@@ -631,6 +643,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/autopilot/plan", s.handleAutopilotPlan)
 	mux.HandleFunc("/api/autopilot/risk-profile", s.handleSetRiskProfile)
 	mux.HandleFunc("/api/autopilot/rebalance-budgets", s.handleRebalanceBudgets)
+	mux.HandleFunc("/api/autopilot/rotate-opportunities", s.handleRotateOpportunities)
 	mux.HandleFunc("/api/diagnostics/trade-health", s.handleTradeHealth)
 	mux.HandleFunc("/api/smart-orders", s.handleSmartOrders)
 	mux.HandleFunc("/api/smart-orders/action", s.handleSmartOrderAction)
@@ -3118,7 +3131,14 @@ func (s *Server) handleSmartPickCN(w http.ResponseWriter, r *http.Request) {
 
 	picks := SmartPickCNTargets(ctx, s.Router, equity, riskProfile, positions, wantCount)
 	profLabel, _, _, _, _ := autopilot.RiskProfileParams(riskProfile)
-	summary := fmt.Sprintf("按【%s】风格与可用资金 ¥%.0f，从 18 只跨板块高流动性 A 股/ETF 中实时精选 %d 只（自动避开追高、不限单一行业）", profLabel, equity, len(picks))
+	stockCnt := 0
+	for _, pk := range picks {
+		if !pk.IsETF {
+			stockCnt++
+		}
+	}
+	summary := fmt.Sprintf("按【%s】风格与可用资金 ¥%.0f，从 57 只跨板块高流动性 A 股个股与 ETF 中实时精选 %d 只（含 %d 只活跃个股，优先实时买点、自动避开追高）",
+		profLabel, equity, len(picks), stockCnt)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"brokerId":    brokerID,

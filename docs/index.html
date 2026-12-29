@@ -456,7 +456,7 @@
         <div class="cta-top">
           <div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
-              <span class="tag tag-blue mono" id="ver-badge">v1.5.6</span>
+              <span class="tag tag-blue mono" id="ver-badge">v1.5.7</span>
               <span class="tag tag-green">零门槛 · 自带免费模拟盘</span>
               <span class="tag" id="detected-os">正在识别您的电脑系统...</span>
             </div>
@@ -476,7 +476,7 @@
       <!-- QP-DOC-STAMP-START -->
       <div class="sync-strip">
         <span class="tag tag-green">文档随发版自动同步</span>
-        <span id="guide-sync-meta" class="mono">v1.5.6 · 支持 9 大交易接口 · 6 套官方桥接 · 8 大原生策略 / 12 专核 · 12 大 AI 模型</span>
+        <span id="guide-sync-meta" class="mono">v1.5.7 · 支持 9 大交易接口 · 6 套官方桥接 · 8 大原生策略 / 12 专核 · 12 大 AI 模型</span>
         <span style="font-size:12px;">每次构建自动校验 <span class="mono">docs/index.html</span> 与 <span class="mono">README.md</span> 接入说明</span>
       </div>
       <!-- QP-DOC-STAMP-END -->
@@ -936,8 +936,8 @@ python quantpulse_ptrade_bridge.py --signal-dir C:\QuantPulse_PTrade --port 1866
           <p><strong>不是病毒！</strong>QuantPulse 是开源免费软件，没有花几千元去买苹果/微软的商业签名证书，所以系统会默认提醒一下。Windows 点「更多信息 → 仍要运行」，Mac 双击压缩包里的 <code>Install-macOS.command</code> 即可安全放行；所有安装包下方都附有 SHA-256 指纹，源码也在 GitHub 公开可查。</p>
         </details>
         <details class="faq-item" open>
-          <summary>Q4：我资金只有 5 千～5 万元，拆成几只股票后单只预算不够买 100 股（1 手）怎么办？</summary>
-          <p><strong>系统会自动动态优化预算，把你的总资金用到极致！</strong>① <strong>整手水桶最优分配</strong>：不再把总资金死板均分导致某只股票差几十元买不起 100 股，而是优先保障每只可行标的拿到 1 手（100 股）保底预算，再把剩余资金均匀水桶灌满；在首页随时点<strong>「✨ 一键最优重算预算」</strong>即可立刻重排；② <strong>盘中自动借调空仓闲置资金 + 100 股自动补足</strong>：盘中某只标的触发高胜率买点时，只要账户总可用资金与风控上限允许，系统会自动借调其他尚未建仓标的的闲置预算、并自动把略低于 1 手的试探买单补足到 100 股整手成交；③ 如果整笔账户总资金确实买不起某只高价股（如一手茅台约 15 万），系统才会自动替换为几百元即可买一手的<strong>高流动性优选 ETF（如沪深 300 ETF <code>sh510300</code> / 创业板 ETF / 证券 ETF）</strong>，小资金也能 100% 顺畅跑满策略！</p>
+          <summary>Q4：我资金只有 5 千～5 万元，会不会只买 ETF 不炒个股？单只预算不够 100 股怎么办？</summary>
+          <p><strong>绝不会只盯着 ETF！小资金照样优先炒活跃 A 股个股，且预算用到极致：</strong>① <strong>57 只全价格段个股/ETF 智能选股</strong>：内建 50 只跨板块高流动性 A 股个股（1 手低至 300～3,500 元，覆盖通信、银行、面板、基建、券商、能源、智驾等）+ 7 只 ETF，按动态单票上限筛选并<strong>限制 ETF 最多占 1 席</strong>，哪怕 5,000 元账户也能优先选出 2～3 只实时触发买点的活跃个股；② <strong>整手水桶最优分配 + 盘中自动借调闲置资金补足 100 股</strong>：首页随时可点<strong>「✨ 一键最优重算预算」</strong>，盘中触发买点时只要总可用买力与风控允许，自动借调空仓标的闲置预算并补足 100 股整手成交！</p>
         </details>
         <details class="faq-item">
           <summary>Q5：我关掉电脑或者笔记本合盖休眠了，它还会继续帮我买卖吗？</summary>
@@ -948,8 +948,8 @@ python quantpulse_ptrade_bridge.py --signal-dir C:\QuantPulse_PTrade --port 1866
           <p>软件内置多重真金白银防线：① <strong>未登录绝不假冒在线、绝不丢持仓</strong>：重打开软件若券商客户端尚未打开或会话超时锁屏，首页直接保留你的真实持仓并明确标示<strong>「🟡 上次离线快照 · 券商未登录在线」</strong>（附<strong>「⚡ 一键唤醒/重连券商」</strong>按钮，绝不把你踢回模拟盘，也绝不在未登录或持仓读取异常时盲目发单）；一旦你登录券商软件，后台秒级无感恢复<strong>「🟢 实盘已直连」</strong>；② <strong>中途换策略/改档位不断档</strong>：原地热切换策略或修改脚本时，完整继承已上移的<strong>保本锁盈止损线</strong>与防重单冷却期，对已有持仓持续守护不漏管、对轮换出的空仓自动安全暂停；③ <strong>硬风控死锁 + 紧急全停</strong>：绝不要提币权限，所有委托必过 T+1、整手、合约乘数及最大回撤硬风控，顶栏常驻<strong>「紧急全部停止」</strong>一键全停。</p>
         </details>
         <details class="faq-item" open>
-          <summary>Q7：开市一天一单没下，我怎么知道是因为没好机会，还是软件/券商出了故障？</summary>
-          <p><strong>首页 1 秒一眼分清，绝不用盲猜：</strong>在首页<strong>「今日未下单原因诊断」</strong>卡片中，系统会实时给出明确结论——<strong>「🟢 系统 100% 正常 · 今日主动空仓等机会」</strong>（显示今日盘中真实巡检次数、行情/券商/100股门槛/风控 5 项全绿且 0 次报错，并在每只股票卡片下用大白话写明今日为何观望）、<strong>「🟡 曾出买点但被资金不足 1 手或防追高/冷静期护盾拦截」</strong>，或<strong>「🔴 检测到异常阻碍下单」</strong>（例如券商未登录、需管理员权限或风控熔断，并保留当日所有报错时间线，绝不会被下一次观望抹掉）。随时可点<strong>「🩺 一键链路自检（不发真单）」</strong>，零资金消耗 2 秒实测全链路！</p>
+          <summary>Q7：开市观望很久没下单，怎么知道是没机会还是故障？能自动换到有买点的活跃个股吗？</summary>
+          <p><strong>一眼分清 + 全市场自动换股：</strong>① 首页<strong>「今日未下单原因诊断」</strong>卡片 1 秒给出明确结论（🟢 正常观望 / 🟡 资金或护盾拦截 / 🔴 异常受阻），每只标的下方用大白话写明观望原因，随时可点<strong>「🩺 一键链路自检（不发真单）」</strong>；② <strong>盘中全市场机会自动轮动 + 一键「🔍 换入活跃个股」</strong>：开盘期间若空仓标的（尤其是慢速 ETF）长时间无买点，系统会自动扫描全市场 57 只高流动性 A 股个股/ETF，将空仓观望槽位轮动换入正在触发买点的活跃个股并自动重算最优预算（严格保护每一只已有持仓股，绝不误动）；你也可以在首页随时点<strong>「🔍 换入活跃个股」</strong>立即切换！</p>
         </details>
       </div>
     </section>

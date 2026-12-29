@@ -600,13 +600,39 @@ func (d *Daemon) BuildTradeHealthReport(ctx context.Context, brokerID string, ac
 	default:
 		rep.Verdict = "healthy_waiting"
 		rep.VerdictBadge = "🟢 系统 100% 正常 · 今日主动空仓等机会"
+		allFlatCNETFs := runningBots > 0 && len(brokerBots) > 0
+		hasFlatCN := false
+		for _, dg := range digests {
+			if dg.Status != "running" {
+				continue
+			}
+			lowSym := strings.ToLower(strings.TrimSpace(dg.Symbol))
+			isETF := strings.HasPrefix(lowSym, "sh51") || strings.HasPrefix(lowSym, "sh56") ||
+				strings.HasPrefix(lowSym, "sh58") || strings.HasPrefix(lowSym, "sz15") || strings.HasPrefix(lowSym, "sz16")
+			if dg.Market == types.MarketCNStock && math.Abs(dg.HeldQty) <= 1e-8 {
+				hasFlatCN = true
+			}
+			if dg.Market != types.MarketCNStock || !isETF || math.Abs(dg.HeldQty) > 1e-8 {
+				allFlatCNETFs = false
+			}
+		}
 		if totOpenCycles > 0 {
 			rep.Headline = fmt.Sprintf("今日盘中已稳定巡检 %d 次（0 次报错），因暂未出现高胜率买点而主动空仓保本", totOpenCycles)
 		} else {
 			rep.Headline = fmt.Sprintf("交易链路全部正常（%d 个策略已就绪），当前暂未出现高胜率买点", runningBots)
 		}
-		rep.Explanation = "行情源、券商连接、资金门槛与风控守卫全部通过校验；A 股王牌策略在弱势或无方向震荡行情中会宁缺毋滥、严禁盲目乱买，下方可查看每只标的的具体等待理由。"
-		rep.ActionType = "none"
+		if allFlatCNETFs && totBuySignals == 0 && totOrdersPlaced == 0 {
+			rep.Explanation = "行情源、券商连接、资金门槛与风控守卫全部通过校验；当前监控的均是波动较慢的大盘/行业 ETF，可点右侧「🔍 换入活跃个股」立即扫描全市场 50 只活跃 A 股个股（盘中长时间无买点也会自动轮动换股）。"
+			rep.ActionHint = "点击右侧「🔍 换入活跃个股」，从全市场 57 只活跃 A 股个股/ETF 中一键切换买点标的"
+			rep.ActionType = "rotate_stocks"
+		} else if hasFlatCN && totOpenCycles >= 30 && totBuySignals == 0 && totOrdersPlaced == 0 {
+			rep.Explanation = "行情源、券商连接、资金门槛与风控守卫全部通过校验；当前监控标的暂处于震荡观望期，您可点「🔍 换入活跃个股」一键扫描全市场正在触发买点的活跃 A 股个股。"
+			rep.ActionHint = "点击右侧「🔍 换入活跃个股」切换全市场多因子高评分个股"
+			rep.ActionType = "rotate_stocks"
+		} else {
+			rep.Explanation = "行情源、券商连接、资金门槛与风控守卫全部通过校验；A 股王牌策略在弱势或无方向震荡行情中会宁缺毋滥、严禁盲目乱买，下方可查看每只标的的具体等待理由。"
+			rep.ActionType = "none"
+		}
 	}
 
 	return rep

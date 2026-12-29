@@ -267,11 +267,15 @@ st, edge_val = req("/api/scripts/validate", "POST", {"language": "js", "code": "
 assert st == 200 and edge_val["ok"], f"JS TA zero-period edge guard failed: {st} {edge_val}"
 print("  [PASS] JS sandbox infinite-loop breaker & zero-period TA panic guards verified!")
 
-# Test Unified Cross-Sector A-Share Smart Picker (/api/autopilot/smart-pick)
+# Test Unified Cross-Sector A-Share Smart Picker (/api/autopilot/smart-pick) — including ¥5,000 small account picking real individual stocks!
 st, pick = req("/api/autopilot/smart-pick?brokerId=paper&riskProfile=balanced&capital=100000&count=3")
 assert st == 200 and pick["ok"] and len(pick.get("candidates") or []) == 3, f"smart-pick failed: {st} {pick}"
 assert all(c["lotCost"] <= 100000 for c in pick["candidates"]), f"smart-pick returned unaffordable target: {pick['candidates']}"
-print(f"  [PASS] Unified cross-sector A-share smart-pick verified: {[c['name'] + '(' + c['sector'] + ')' for c in pick['candidates']]}")
+st5, pick5 = req("/api/autopilot/smart-pick?brokerId=paper&riskProfile=aggressive&capital=5000&count=3")
+assert st5 == 200 and pick5["ok"] and len(pick5.get("candidates") or []) == 3, f"smart-pick 5k failed: {st5} {pick5}"
+indiv5 = [c for c in pick5["candidates"] if not c.get("isEtf")]
+assert len(indiv5) >= 2, f"expected >=2 individual A-share stocks on ¥5k account, got {pick5['candidates']}"
+print(f"  [PASS] 57-target A-share smart-pick verified (¥5k picked {len(indiv5)}/3 individual stocks: {[c['name'] for c in pick5['candidates']]})")
 
 # Test One-Click Autopilot (auto-substitution to sh510300 + balanced risk + running bots + repeat-click deduplication)
 st, oc = req("/api/autopilot/one-click", "POST", {"symbols": ["sh600519", "usQQQ"], "riskProfile": "balanced", "totalCapital": 100000, "brokerId": "paper"})
@@ -282,7 +286,7 @@ st, oc2 = req("/api/autopilot/one-click", "POST", {"symbols": ["sh600519", "usQQ
 assert st == 200 and oc2["ok"] and len(oc2["bots"]) == len(oc["bots"]), f"repeat one-click spawned duplicate bots: before={len(oc['bots'])} after={len(oc2['bots'])}"
 print(f"  [PASS] One-click autopilot + duplicate-click deduplication verified ({len(oc2['bots'])} unique bots, symbols={[b['symbol'] for b in oc2['createdBots']]})")
 
-# Test Homepage Risk-Profile Lever & Next-Open Automatic Trading Plan (/api/autopilot/risk-profile & /api/autopilot/plan)
+# Test Homepage Risk-Profile Lever, Trading Plan, 5-Point Trade-Health, Dynamic Budget Rebalance & Active Stock Opportunity Rotation
 st, rp = req("/api/autopilot/risk-profile", "POST", {"riskProfile": "conservative", "brokerId": "paper"})
 assert st == 200 and rp["ok"] and rp["risk"]["maxDrawdownPct"] == 5.0 and rp["plan"]["riskProfile"] == "conservative", f"risk-profile lever failed: {st} {rp}"
 st, pl = req("/api/autopilot/plan?brokerId=paper&riskProfile=conservative")
@@ -293,7 +297,9 @@ st, th = req("/api/diagnostics/trade-health?brokerId=paper&probe=1")
 assert st == 200 and th["ok"] and th["health"]["probedLive"] and len(th["health"].get("checks") or []) == 5 and th["health"]["verdict"], f"trade-health failed: {st} {th}"
 st, rb = req("/api/autopilot/rebalance-budgets", "POST", {"brokerId": "paper", "riskProfile": "balanced"})
 assert st == 200 and rb["ok"] and rb["result"]["tradableCount"] >= 1 and rb["result"]["utilizationPct"] >= 95.0, f"rebalance-budgets failed: {st} {rb}"
-print(f"  [PASS] Risk-profile lever, next-open trading plan, 5-point trade-health & dynamic optimal budget rebalance verified ({rb['result']['tradableCount']}/{rb['result']['totalBots']} tradable, {rb['result']['utilizationPct']:.0f}% util)")
+st, rot = req("/api/autopilot/rotate-opportunities", "POST", {"brokerId": "paper", "riskProfile": "aggressive"})
+assert st == 200 and rot["ok"] and rot["result"]["scannedCount"] >= 50, f"rotate-opportunities failed: {st} {rot}"
+print(f"  [PASS] Risk-profile, trading plan, trade-health, budget rebalance & A-share opportunity rotation verified (scanned={rot['result']['scannedCount']}, rotated={rot['result']['rotatedCount']})")
 
 # Test Manual Override Endpoints (stop-all without kill-switch, 1-click close position, HK integer shares, cancel-order guard, paper reset)
 st, sa = req("/api/bots/stop-all", "POST", {"deleteAll": False})

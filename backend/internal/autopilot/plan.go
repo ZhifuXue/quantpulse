@@ -579,6 +579,12 @@ func PlainSignalReason(raw string) string {
 		return s
 	case strings.Contains(s, "防重复委托锁"):
 		return s
+	case strings.Contains(s, "无机构持仓束缚") || strings.Contains(s, "暗盘流") || strings.Contains(s, "熵 "):
+		return "主力资金尚未形成合流、盘面偏震荡，继续空仓等待明确买点"
+	case strings.Contains(s, "非多头趋势 100% 空仓保本"):
+		return "当前未进入多头上升趋势，策略空仓保本避险（可点「换入活跃个股」切换全市场多头个股）"
+	case strings.Contains(s, "进取多头顺势启动") || strings.Contains(s, "回踩20日线企稳"):
+		return "多头趋势顺畅且回踩企稳，触发高胜率顺势买点"
 	case strings.Contains(s, "监控半方差偏度") || strings.Contains(s, "dVol=") || strings.Contains(s, "半方差"):
 		return "当前涨跌动能尚不占优、波动结构未形成强突破，继续空仓耐心等待买点"
 	case strings.Contains(s, "熊市浴火凤凰") || strings.Contains(s, "恐慌两阶段"):
