@@ -693,4 +693,62 @@ func TestJSSandboxInfiniteLoopAndTAEdgeCases(t *testing.T) {
 	}
 }
 
+func TestCNFusionZeroOneDayChurnAndBearCashShield(t *testing.T) {
+	bullBars := makeTrendingBullBars(240)
+	divBars := makeCNDividendDipBars(240)
+	bearBars := makeBearCrashBars(220)
+
+	// 1. Zero Entry/Exit Symmetry Violation (0% 1-day churn):
+	// Across all 3 CN archetypes (Bluechip, Growth, Dividend) and Conservative/Balanced/Aggressive profiles,
+	// whenever EvalSymbolApexFusion emits BUY from flat on bar t, evaluating active long (curWeight=0.5)
+	// on the exact same bar t MUST NEVER return CLOSE!
+	cases := []struct {
+		sym  string
+		name string
+		bars []types.Bar
+	}{
+		{"sh600519", "贵州茅台", bullBars},
+		{"sz300750", "宁德时代", bullBars},
+		{"sh600900", "长江电力", divBars},
+		{"sh601857", "中国石油", bullBars},
+		{"sh601166", "兴业银行", divBars},
+	}
+	for _, tc := range cases {
+		spec := ResolveSymbolFusionSpec(tc.sym, tc.name, types.MarketCNStock, tc.bars)
+		for _, rl := range []int{35, 65, 88} {
+			for i := 75; i < len(tc.bars); i++ {
+				w := tc.bars[:i+1]
+				flatSig := EvalSymbolApexFusion(spec, w, rl, 0)
+				if flatSig.Action == "BUY" {
+					holdSig := EvalSymbolApexFusion(spec, w, rl, 0.5)
+					if holdSig.Action == "CLOSE" {
+						t.Fatalf("1-day churn violation on %s (archetype=%s, lead=%s, risk=%d, bar=%d): flat=BUY(%s) but active=CLOSE(%s)",
+							tc.sym, spec.Archetype, spec.Mode, rl, i, flatSig.Regime, holdSig.Regime)
+					}
+				}
+			}
+		}
+	}
+
+	// 2. 100% T+1 Bear Cash-Shield: on prolonged structural bear crash, A-share fusion stays strictly flat (0 knife-catching!)
+	for _, sym := range []string{"sh601390", "sh600519", "sz300750", "sh600900"} {
+		spec := ResolveSymbolFusionSpec(sym, sym, types.MarketCNStock, bearBars)
+		for _, rl := range []int{35, 65, 88} {
+			res, err := RunBacktest(bearBars, BacktestRequest{
+				Symbol: sym, Market: types.MarketCNStock, Interval: "1d",
+				StrategyID: "symbol_apex_fusion", RiskLevel: rl, InitialCapital: 1000000, SlippageBps: 3,
+			}, func(b []types.Bar, r int, cw float64) types.Signal {
+				return EvalSymbolApexFusion(spec, b, r, cw)
+			}, spec.StrategyName, "synthetic_bear")
+			if err != nil {
+				t.Fatalf("bear backtest failed for %s rl=%d: %v", sym, rl, err)
+			}
+			if res.TotalReturnPct < -1.0 || res.MaxDrawdownPct > 2.0 {
+				t.Fatalf("expected A-share bear cash-shield on %s (rl=%d), got ret=%.2f%% dd=-%.2f%% trades=%d",
+					sym, rl, res.TotalReturnPct, res.MaxDrawdownPct, res.TotalTrades)
+			}
+		}
+	}
+}
+
 

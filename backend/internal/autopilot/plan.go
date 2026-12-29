@@ -583,6 +583,12 @@ func PlainSignalReason(raw string) string {
 		return "主力资金尚未形成合流、盘面偏震荡，继续空仓等待明确买点"
 	case strings.Contains(s, "非多头趋势 100% 空仓保本"):
 		return "当前未进入多头上升趋势，策略空仓保本避险（可点「换入活跃个股」切换全市场多头个股）"
+	case strings.Contains(s, "熊市空头避险护盾"):
+		return "当前处于下跌空头趋势，策略 100% 空仓避险绝不盲目接飞刀"
+	case strings.Contains(s, "主升趋势突破20日新高") || strings.Contains(s, "回踩20日线首次企稳反包"):
+		return "多头主升趋势确认，触发高胜率突破/回踩企稳买点"
+	case strings.Contains(s, "多头主升浪加速持有中"):
+		return "主升浪趋势加速中，继续持仓并用移动止盈保护利润"
 	case strings.Contains(s, "进取多头顺势启动") || strings.Contains(s, "回踩20日线企稳"):
 		return "多头趋势顺畅且回踩企稳，触发高胜率顺势买点"
 	case strings.Contains(s, "监控半方差偏度") || strings.Contains(s, "dVol=") || strings.Contains(s, "半方差"):

@@ -27,19 +27,21 @@ type autoTargetCandidate struct {
 
 // SmartPickCandidate represents one intelligently selected A-share target with full transparent scoring rationale.
 type SmartPickCandidate struct {
-	Symbol     string            `json:"symbol"`
-	Name       string            `json:"name"`
-	Sector     string            `json:"sector"`
-	Market     types.MarketClass `json:"market"`
-	Price      float64           `json:"price"`
-	LotCost    float64           `json:"lotCost"`
-	ChangePct  float64           `json:"changePct"`
-	Score      float64           `json:"score"`
-	SignalHint string            `json:"signalHint"`
-	Reason     string            `json:"reason"`
-	Affordable bool              `json:"affordable"`
-	Held       bool              `json:"held"`
-	IsETF      bool              `json:"isEtf"`
+	Symbol            string            `json:"symbol"`
+	Name              string            `json:"name"`
+	Sector            string            `json:"sector"`
+	Market            types.MarketClass `json:"market"`
+	Price             float64           `json:"price"`
+	LotCost           float64           `json:"lotCost"`
+	ChangePct         float64           `json:"changePct"`
+	Score             float64           `json:"score"`
+	SignalHint        string            `json:"signalHint"`
+	BacktestReturnPct float64           `json:"backtestReturnPct,omitempty"`
+	BacktestMaxDDPct  float64           `json:"backtestMaxDdPct,omitempty"`
+	Reason            string            `json:"reason"`
+	Affordable        bool              `json:"affordable"`
+	Held              bool              `json:"held"`
+	IsETF             bool              `json:"isEtf"`
 }
 
 type cnPoolEntry struct {
@@ -394,13 +396,53 @@ func SmartPickCNTargets(
 					score -= 14.0
 					reasons = append(reasons, "短线超买降权")
 				}
-				// 5. Real Symbol Apex Fusion live signal resonance (+28 for live BUY — actionable opportunities ALWAYS rise to #1!)
+				// 5. Real Symbol Apex Fusion 160-bar causal profit-expectancy audit + live signal resonance:
+				// Prioritizes stocks where our fusion strategy ACTUALLY makes money with clean drawdown — never chases losing whipsaws!
 				spec := strategy.ResolveSymbolFusionSpec(p.entry.Symbol, p.entry.Name, types.MarketCNStock, bars)
+				btRet := 0.0
+				btHasProof := false
+				if len(bars) >= 110 {
+					btRes, btErr := strategy.RunBacktest(bars, strategy.BacktestRequest{
+						Symbol:         p.entry.Symbol,
+						Market:         types.MarketCNStock,
+						Interval:       "1d",
+						StrategyID:     "symbol_apex_fusion",
+						RiskLevel:      riskLvl,
+						InitialCapital: 1000000,
+						SlippageBps:    3.0,
+						EvalStartIdx:   60,
+					}, func(b []types.Bar, rl int, cw float64) types.Signal {
+						return strategy.EvalSymbolApexFusion(spec, b, rl, cw)
+					}, spec.StrategyName, src)
+					if btErr == nil && !math.IsNaN(btRes.TotalReturnPct) {
+						btHasProof = true
+						btRet = btRes.TotalReturnPct
+						cand.BacktestReturnPct = math.Round(btRes.TotalReturnPct*10) / 10
+						cand.BacktestMaxDDPct = math.Round(btRes.MaxDrawdownPct*10) / 10
+						if btRes.TotalReturnPct >= 1.5 {
+							score += math.Min(24.0, btRes.TotalReturnPct*1.25)
+							if btRes.SharpeRatio >= 1.2 && btRes.MaxDrawdownPct <= 10.0 {
+								score += 5.0
+							}
+							reasons = append([]string{fmt.Sprintf("策略近半年实测赚%+.1f%%(回撤-%.1f%%)", btRes.TotalReturnPct, btRes.MaxDrawdownPct)}, reasons...)
+						} else if btRes.TotalReturnPct <= -3.0 {
+							score -= math.Min(20.0, math.Abs(btRes.TotalReturnPct)*1.3)
+						}
+						if btRes.MaxDrawdownPct > 18.0 {
+							score -= 6.0
+						}
+					}
+				}
 				sig := strategy.EvalSymbolApexFusion(spec, bars, riskLvl, 0)
 				cand.SignalHint = sig.Action
 				if sig.Action == "BUY" {
-					score += 28.0
-					reasons = append(reasons, "🔥王牌策略实时触发买点")
+					if !btHasProof || btRet >= -3.0 {
+						score += 28.0
+						reasons = append(reasons, "🔥王牌策略实时触发买点")
+					} else {
+						score += 8.0
+						reasons = append(reasons, "触发买点（近期策略波动偏大，审慎排序）")
+					}
 				}
 			}
 
@@ -423,8 +465,10 @@ func SmartPickCNTargets(
 		if scored[i].Held != scored[j].Held {
 			return scored[i].Held
 		}
-		if (scored[i].SignalHint == "BUY") != (scored[j].SignalHint == "BUY") {
-			return scored[i].SignalHint == "BUY"
+		iProfitBuy := scored[i].SignalHint == "BUY" && scored[i].BacktestReturnPct >= -1.5
+		jProfitBuy := scored[j].SignalHint == "BUY" && scored[j].BacktestReturnPct >= -1.5
+		if iProfitBuy != jProfitBuy {
+			return iProfitBuy
 		}
 		return scored[i].Score > scored[j].Score
 	})

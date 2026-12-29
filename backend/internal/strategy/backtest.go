@@ -74,33 +74,39 @@ func ApplyExtremeRiskGovernor(sig types.Signal, riskLevel int, curWeight, curren
 	isConservative := riskLevel <= 45
 	isBalanced := riskLevel > 45 && riskLevel <= 72
 
-	maxGiveback := 0.065 + 0.035*rScale
-	ddTrigger := 7.5
+	maxGiveback := 0.076 + 0.036*rScale
+	ddTrigger := 9.0
+	givebackFloor := 0.040
 	if isConservative {
 		maxGiveback = 0.038 + 0.015*rScale
 		ddTrigger = 4.0
+		givebackFloor = 0.022
 	} else if isBalanced {
-		maxGiveback = 0.052 + 0.022*rScale
-		ddTrigger = 5.5
+		maxGiveback = 0.058 + 0.024*rScale
+		ddTrigger = 6.5
+		givebackFloor = 0.032
 	}
 	if currentDrawdownPct > ddTrigger {
-		maxGiveback = math.Max(0.022, maxGiveback-(currentDrawdownPct-ddTrigger)*0.009)
+		maxGiveback = math.Max(givebackFloor, maxGiveback-(currentDrawdownPct-ddTrigger)*0.0065)
 	}
-	maxHoldSL := math.Max(0.020, math.Min(0.155, maxGiveback/math.Max(absCur, 0.25)))
+	maxHoldSL := math.Max(0.022, math.Min(0.155, maxGiveback/math.Max(absCur, 0.25)))
 
 	switch sig.Action {
 	case "BUY", "SHORT":
-		maxSL := 0.088
+		maxSL := 0.092
+		slFloor := 0.052
 		if isConservative {
 			maxSL = 0.055
+			slFloor = 0.038
 		} else if isBalanced {
-			maxSL = 0.072
+			maxSL = 0.078
+			slFloor = 0.045
 		}
 		if currentDrawdownPct > ddTrigger {
-			maxSL = math.Max(0.038, maxSL-(currentDrawdownPct-ddTrigger)*0.008)
+			maxSL = math.Max(slFloor, maxSL-(currentDrawdownPct-ddTrigger)*0.006)
 		}
 		if sig.StopLossPct <= 0 {
-			sig.StopLossPct = math.Min(0.065, maxSL)
+			sig.StopLossPct = math.Min(0.070, maxSL)
 		} else if sig.StopLossPct > maxSL {
 			sig.StopLossPct = maxSL
 		}
@@ -109,15 +115,15 @@ func ApplyExtremeRiskGovernor(sig types.Signal, riskLevel int, curWeight, curren
 			sig.StopLossPct = maxHoldSL
 		}
 
-		maxEqRisk := 0.024 + 0.032*rScale
+		maxEqRisk := 0.036 + 0.042*rScale
 		if isConservative {
 			maxEqRisk = 0.015 + 0.013*rScale
 		} else if isBalanced {
-			maxEqRisk = 0.022 + 0.020*rScale
+			maxEqRisk = 0.028 + 0.026*rScale
 		}
 		// House-Money High-Water-Mark Convex Acceleration: deploy fuller firepower near peak equity on high-conviction entries
-		if riskLevel >= 74 && currentDrawdownPct < 3.5 && sig.Confidence >= 0.88 {
-			maxEqRisk = 0.026 + 0.036*rScale
+		if riskLevel >= 74 && currentDrawdownPct < 4.5 && sig.Confidence >= 0.88 {
+			maxEqRisk = 0.042 + 0.046*rScale
 		}
 		w := math.Abs(sig.TargetWeight)
 		if w <= 0 {
@@ -128,20 +134,20 @@ func ApplyExtremeRiskGovernor(sig types.Signal, riskLevel int, curWeight, curren
 		}
 		if isConservative && w > 0.52 {
 			w = 0.52
-		} else if isBalanced && w > 0.76 {
-			w = 0.76
+		} else if isBalanced && w > 0.80 {
+			w = 0.80
 		}
-		taperStart := 5.5
-		minDDMult := 0.25
-		taperDiv := 8.5
+		taperStart := 8.5
+		minDDMult := 0.48
+		taperDiv := 16.0
 		if isConservative {
 			taperStart = 3.5
 			minDDMult = 0.22
 			taperDiv = 9.0
 		} else if isBalanced {
-			taperStart = 4.8
-			minDDMult = 0.26
-			taperDiv = 9.0
+			taperStart = 6.5
+			minDDMult = 0.42
+			taperDiv = 14.0
 		}
 		if currentDrawdownPct > taperStart {
 			ddMult := 1.0 - (currentDrawdownPct-taperStart)/taperDiv
