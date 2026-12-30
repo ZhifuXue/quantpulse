@@ -3,10 +3,12 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -81,7 +83,26 @@ func runPowerShellUTF8(ctx context.Context, script string) ([]byte, error) {
 	enc := EncodePSCommandUTF16LE(full)
 	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", enc)
 	configureBackgroundCmd(cmd)
-	return cmd.Output()
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return outBuf.Bytes(), fmt.Errorf("Windows UIA 探测超时")
+		}
+		errMsg := strings.TrimSpace(errBuf.String())
+		if errMsg != "" {
+			errMsg = strings.ReplaceAll(errMsg, "\r", " ")
+			errMsg = strings.ReplaceAll(errMsg, "\n", " ")
+			if r := []rune(errMsg); len(r) > 160 {
+				errMsg = string(r[:160]) + "..."
+			}
+			return outBuf.Bytes(), fmt.Errorf("%v (%s)", err, errMsg)
+		}
+		return outBuf.Bytes(), err
+	}
+	return outBuf.Bytes(), nil
 }
 
 // RunningBrokerProc describes a running broker process found via Win32 Toolhelp32 snapshot.
@@ -380,63 +401,139 @@ try {
 	return out
 }
 
+type uiaProbeRect struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+type uiaProbeEnvelope struct {
+	Root  uiaProbeRect    `json:"root"`
+	Nodes json.RawMessage `json:"nodes"`
+}
+
 // ProbeUIABrokerWindow walks the Windows UI Automation accessibility tree of a running broker window
-// (supporting Qt5/Qt6, DirectUI, WPF, Chromium/CEF, and Win32 clients like 国投交易 / 安翼 / 东财)
-// with strict node/time bounds and pure UTF-8 JSON output.
+// (full mode: portfolio summary + holdings grid + trade form) with zero runtime C# compilation (no csc.exe!),
+// bounded live-tick-safe TreeWalker BFS, automatic RawViewWalker fallback, and Per-Monitor-V2 DPI rescaling in Go.
 func ProbeUIABrokerWindow(ctx context.Context, hwnd uintptr) ([]UIANode, error) {
+	return probeUIABrokerWindow(ctx, hwnd, false)
+}
+
+// ProbeUIATradeWindow performs a fast (~250-500ms) UIA BFS focused on the Buy/Sell order form and action buttons,
+// skipping DataGrid/Table/List subtrees so live-ticking market quotes and holdings grids never stall order placement.
+func ProbeUIATradeWindow(ctx context.Context, hwnd uintptr) ([]UIANode, error) {
+	return probeUIABrokerWindow(ctx, hwnd, true)
+}
+
+func probeUIABrokerWindow(ctx context.Context, hwnd uintptr, tradeOnly bool) ([]UIANode, error) {
 	if hwnd == 0 {
 		return nil, fmt.Errorf("无效窗口句柄")
 	}
-	pctx, cancel := context.WithTimeout(ctx, 4200*time.Millisecond)
+	timeout := 8500 * time.Millisecond
+	if tradeOnly {
+		timeout = 6500 * time.Millisecond
+	}
+	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	skipHeavy := "$false"
+	maxVis, maxEmit, maxDepth := 2200, 1600, 16
+	if tradeOnly {
+		skipHeavy = "$true"
+		maxVis, maxEmit, maxDepth = 480, 320, 12
+	}
+
 	psScript := fmt.Sprintf(`
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class QpDpi {
-  [DllImport("user32.dll")]
-  public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-  [DllImport("user32.dll")]
-  public static extern bool SetProcessDPIAware();
-}
-"@ -ErrorAction SilentlyContinue
-try { [void][QpDpi]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { try { [void][QpDpi]::SetProcessDPIAware() } catch {} }
+$ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]%d)
-if ($null -eq $root) { Write-Output "[]"; exit 0 }
-$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+if ($null -eq $root) { Write-Output '{"root":{"x":0,"y":0,"w":0,"h":0},"nodes":[]}'; exit 0 }
+$rootRect = @{ x=0; y=0; w=0; h=0 }
+try {
+  $rrc = $root.Current.BoundingRectangle
+  if (-not $rrc.IsEmpty -and -not [Double]::IsInfinity($rrc.X) -and -not [Double]::IsNaN($rrc.X)) {
+    $rootRect = @{ x=[int][Math]::Round($rrc.X); y=[int][Math]::Round($rrc.Y); w=[int][Math]::Round($rrc.Width); h=[int][Math]::Round($rrc.Height) }
+  }
+} catch {}
+
 $out = New-Object System.Collections.Generic.List[object]
-$max = [Math]::Min($all.Count, 1800)
-for ($i = 0; $i -lt $max; $i++) {
-  try {
-    $el = $all.Item($i)
-    $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-    $nm = [string]$el.Current.Name
-    $aid = [string]$el.Current.AutomationId
-    $val = ''
-    try {
-      $vp = $null
-      if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
-        $val = [string]$vp.Current.Value
+$interactiveTypes = @('Edit','ComboBox','Spinner','Document','Custom','Pane','Button','TabItem','ListItem')
+
+function Invoke-UiaWalk($walker, [int]$maxV, [int]$maxE, [int]$maxD, [bool]$skipHeavyGrids) {
+  $q = New-Object System.Collections.Queue
+  $q.Enqueue(@($root, 0))
+  $visited = 0
+  while ($q.Count -gt 0 -and $visited -lt $maxV -and $out.Count -lt $maxE) {
+    $pair = $q.Dequeue()
+    $cur = $pair[0]
+    $depth = [int]$pair[1]
+    $child = $null
+    try { $child = $walker.GetFirstChild($cur) } catch { $child = $null }
+    while ($null -ne $child -and $visited -lt $maxV -and $out.Count -lt $maxE) {
+      $visited++
+      $ct = ''
+      $nm = ''
+      $aid = ''
+      $val = ''
+      $foc = $false
+      $hasVP = $false
+      $hasIP = $false
+      $x = 0; $y = 0; $w = 0; $h = 0
+      $skipSub = $false
+      try {
+        $ct = $child.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        $nm = [string]$child.Current.Name
+        $aid = [string]$child.Current.AutomationId
+        $foc = [bool]$child.Current.IsKeyboardFocusable
+        if ($ct -eq 'MenuBar' -or $ct -eq 'ScrollBar' -or $ct -eq 'TitleBar' -or $ct -eq 'StatusBar') {
+          $skipSub = $true
+        } elseif ($skipHeavyGrids -and ($ct -eq 'DataGrid' -or $ct -eq 'Table' -or $ct -eq 'List')) {
+          $skipSub = $true
+        }
+        $rc = $child.Current.BoundingRectangle
+        if (-not $rc.IsEmpty -and -not [Double]::IsInfinity($rc.X) -and -not [Double]::IsNaN($rc.X)) {
+          $x = [int][Math]::Round($rc.X)
+          $y = [int][Math]::Round($rc.Y)
+          $w = [int][Math]::Round($rc.Width)
+          $h = [int][Math]::Round($rc.Height)
+        }
+        if ($interactiveTypes -contains $ct) {
+          try {
+            $vp = $null
+            if ($child.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
+              $hasVP = $true
+              $val = [string]$vp.Current.Value
+            }
+          } catch {}
+          try {
+            $ip = $null
+            if ($child.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip) -and $null -ne $ip) {
+              $hasIP = $true
+            }
+          } catch {}
+        }
+        $keep = (-not [string]::IsNullOrWhiteSpace($nm)) -or (-not [string]::IsNullOrWhiteSpace($val)) -or $hasVP -or $hasIP -or $foc -or ($ct -eq 'Edit') -or ($ct -eq 'Button') -or ($ct -eq 'ComboBox') -or ($ct -eq 'Spinner')
+        if ($keep -and -not ($ct -eq 'ScrollBar' -or $ct -eq 'Thumb')) {
+          $out.Add([PSCustomObject]@{ t=$ct; n=$nm; v=$val; id=$aid; x=$x; y=$y; w=$w; h=$h; f=$foc; vp=$hasVP; ip=$hasIP }) | Out-Null
+        }
+      } catch {}
+      if (-not $skipSub -and $depth -lt $maxD) {
+        $q.Enqueue(@($child, ($depth + 1)))
       }
-    } catch {}
-    if ([string]::IsNullOrWhiteSpace($nm) -and [string]::IsNullOrWhiteSpace($val) -and $ct -ne 'Edit' -and $ct -ne 'Button' -and $ct -ne 'ComboBox') {
-      continue
+      try { $child = $walker.GetNextSibling($child) } catch { $child = $null }
     }
-    $rc = $el.Current.BoundingRectangle
-    $x = 0; $y = 0; $w = 0; $h = 0
-    if (-not $rc.IsEmpty -and -not [Double]::IsInfinity($rc.X) -and -not [Double]::IsNaN($rc.X)) {
-      $x = [int][Math]::Round($rc.X)
-      $y = [int][Math]::Round($rc.Y)
-      $w = [int][Math]::Round($rc.Width)
-      $h = [int][Math]::Round($rc.Height)
-    }
-    $out.Add([PSCustomObject]@{ t=$ct; n=$nm; v=$val; id=$aid; x=$x; y=$y; w=$w; h=$h }) | Out-Null
-  } catch {}
+  }
 }
-if ($out.Count -eq 0) { Write-Output "[]" } else { $out | ConvertTo-Json -Compress -Depth 3 }
-`, uint64(hwnd))
+
+Invoke-UiaWalk ([System.Windows.Automation.TreeWalker]::ControlViewWalker) %d %d %d %s
+if ($out.Count -lt 4) {
+  Invoke-UiaWalk ([System.Windows.Automation.TreeWalker]::RawViewWalker) 380 240 12 %s
+}
+
+$res = @{ root=$rootRect; nodes=@($out.ToArray()) }
+$res | ConvertTo-Json -Compress -Depth 4
+`, uint64(hwnd), maxVis, maxEmit, maxDepth, skipHeavy, skipHeavy)
 
 	raw, err := runPowerShellUTF8(pctx, psScript)
 	if err != nil {
@@ -446,17 +543,34 @@ if ($out.Count -eq 0) { Write-Output "[]" } else { $out | ConvertTo-Json -Compre
 	if trimmed == "" || trimmed == "[]" {
 		return nil, nil
 	}
-	// PowerShell ConvertTo-Json emits a single JSON object (not array) if Count == 1
-	if strings.HasPrefix(trimmed, "{") {
-		var single UIANode
-		if jerr := json.Unmarshal([]byte(trimmed), &single); jerr != nil {
-			return nil, jerr
-		}
-		return []UIANode{single}, nil
+	if idx := strings.Index(trimmed, "{"); idx > 0 {
+		trimmed = trimmed[idx:]
+	}
+
+	var env uiaProbeEnvelope
+	if jerr := json.Unmarshal([]byte(trimmed), &env); jerr != nil {
+		return nil, fmt.Errorf("解析 UIA 控件树失败: %w", jerr)
+	}
+	nodesRaw := strings.TrimSpace(string(env.Nodes))
+	if nodesRaw == "" || nodesRaw == "null" || nodesRaw == "[]" {
+		return nil, nil
 	}
 	var nodes []UIANode
-	if jerr := json.Unmarshal([]byte(trimmed), &nodes); jerr != nil {
-		return nil, jerr
+	if strings.HasPrefix(nodesRaw, "{") {
+		var single UIANode
+		if jerr := json.Unmarshal([]byte(nodesRaw), &single); jerr != nil {
+			return nil, jerr
+		}
+		nodes = []UIANode{single}
+	} else {
+		if jerr := json.Unmarshal([]byte(nodesRaw), &nodes); jerr != nil {
+			return nil, jerr
+		}
+	}
+
+	// Rescale coordinates from PowerShell logical DPI space onto Go's Per-Monitor-V2 physical GetWindowRect!
+	if physX, physY, physW, physH, okRect := getWindowRect(hwnd); okRect && env.Root.W > 0 && env.Root.H > 0 {
+		nodes = RescaleUIANodesToPhysicalRect(nodes, env.Root.X, env.Root.Y, env.Root.W, env.Root.H, physX, physY, physW, physH)
 	}
 	return nodes, nil
 }
@@ -507,10 +621,9 @@ func fillUIANodeText(hwnd uintptr, brokerPID uint32, n *UIANode, text string) er
 	if !writeClipboardText(text) {
 		return fmt.Errorf("写入剪贴板失败（可能被其他程序占用），已中止粘贴委托参数")
 	}
-	cx := n.X + n.W/2
-	cy := n.Y + n.H/2
+	cx, cy := UIAClickPointForInput(n)
 	clickScreenPoint(cx, cy)
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(65 * time.Millisecond)
 	if !isForegroundOwnedByPID(hwnd, brokerPID) {
 		return fmt.Errorf("券商交易窗口失去焦点，已中止本次输入")
 	}
@@ -520,20 +633,87 @@ func fillUIANodeText(hwnd uintptr, brokerPID uint32, n *UIANode, text string) er
 	_, _, _ = procKeybdEvent.Call(vkBack, 0, keyeventfKeyUp, 0)
 	time.Sleep(35 * time.Millisecond)
 	sendCtrlKey(vkV)
-	time.Sleep(80 * time.Millisecond)
+	time.Sleep(85 * time.Millisecond)
 	return nil
 }
 
-// PlaceOrderViaUIA fills code/price/quantity and clicks Buy/Sell inside modern Qt/DirectUI/CEF broker windows
-// (such as 国投交易, 安翼金融终端, 东方财富) using DPI-accurate UI Automation coordinates + verified clipboard input + PID-scoped popup confirmation.
+// PlaceOrderViaUIA fills code/price/quantity and clicks Buy/Sell inside modern Qt/DirectUI/CEF broker windows.
 func PlaceOrderViaUIA(ctx context.Context, hwnd uintptr, brokerPID uint32, winTitle string, side types.Side, code6, priceStr, qtyStr string) (string, error) {
-	nodes, err := ProbeUIABrokerWindow(ctx, hwnd)
-	if err != nil || len(nodes) == 0 {
-		return "", fmt.Errorf("未从【%s】读取到可交互的现代界面控件（该客户端可能采用了加密自绘或需要以管理员身份运行 QuantPulse）", winTitle)
+	return PlaceOrderViaUIAWithNodes(ctx, hwnd, brokerPID, winTitle, side, code6, priceStr, qtyStr, nil, "", nil)
+}
+
+// PlaceOrderViaUIAWithNodes executes an order via Windows UI Automation using optional silently pre-probed nodes,
+// supports automatic Buy/Sell side-tab switching, DPI-accurate input clicks, PID-scoped popup confirmation
+// (supporting classic #32770, Qt/DirectUI top-level popups, and in-window overlays), and honest diagnostic errors.
+func PlaceOrderViaUIAWithNodes(
+	ctx context.Context,
+	hwnd uintptr,
+	brokerPID uint32,
+	winTitle string,
+	side types.Side,
+	code6, priceStr, qtyStr string,
+	preNodes []UIANode,
+	win32Diag string,
+	preProbeErr error,
+) (string, error) {
+	nodes := preNodes
+	probeErr := preProbeErr
+	if len(nodes) == 0 && probeErr == nil {
+		nodes, probeErr = ProbeUIATradeWindow(ctx, hwnd)
 	}
+	if len(nodes) == 0 {
+		if probeErr != nil {
+			diag := ""
+			if win32Diag != "" {
+				diag = "；Win32可见控件=" + win32Diag
+			}
+			return "", fmt.Errorf("探测【%s】下单控件时异常（%v%s），已暂停重复跳转防打扰；请保持客户端处于「普通交易→买入/卖出」页面，或改用免费同花顺电脑版 / miniQMT 稳定全自动托管", winTitle, probeErr, diag)
+		}
+		diag := ""
+		if win32Diag != "" {
+			diag = "，Win32可见控件=" + win32Diag
+		}
+		return "", fmt.Errorf("未从【%s】读取到可交互的现代界面控件（UIA节点=0%s；该客户端可能采用了加密自绘保护或需要管理员权限，建议改用免费同花顺电脑版登录同一资金账号或开通 miniQMT）", winTitle, diag)
+	}
+
 	codeNode, priceNode, qtyNode, submitNode, ok := FindUIATradeTargets(nodes, side)
 	if !ok {
-		return "", fmt.Errorf("已在【%s】识别到 %d 个界面元素，但未定位到完整下单输入框（请先切到「普通交易 → 买入/卖出」页面后重试）", winTitle, len(nodes))
+		// If the panel is currently on the opposite side tab (e.g. 买入 tab when we need SELL, or 持仓 tab),
+		// switch side tab ONCE and re-probe!
+		approxCodeY := 0
+		if codeNode != nil {
+			approxCodeY = codeNode.Y
+		}
+		if tabNode, hasTab := FindUIASideSwitchTab(nodes, side, approxCodeY); hasTab {
+			if !isForegroundOwnedByPID(hwnd, brokerPID) {
+				_, _, _ = procSetForegroundWindow.Call(hwnd)
+				time.Sleep(150 * time.Millisecond)
+			}
+			if isForegroundOwnedByPID(hwnd, brokerPID) {
+				clickScreenPoint(tabNode.X+tabNode.W/2, tabNode.Y+tabNode.H/2)
+				time.Sleep(260 * time.Millisecond)
+				if freshNodes, ferr := ProbeUIATradeWindow(ctx, hwnd); ferr == nil && len(freshNodes) > 0 {
+					nodes = freshNodes
+					codeNode, priceNode, qtyNode, submitNode, ok = FindUIATradeTargets(nodes, side)
+				}
+			}
+		}
+	}
+	if !ok {
+		missing := []string{}
+		if codeNode == nil {
+			missing = append(missing, "证券代码框")
+		}
+		if priceNode == nil {
+			missing = append(missing, "委托价格框")
+		}
+		if qtyNode == nil {
+			missing = append(missing, "委托数量框")
+		}
+		if submitNode == nil {
+			missing = append(missing, "买入/卖出下单按钮")
+		}
+		return "", fmt.Errorf("已在【%s】识别到 %d 个界面元素，但仍缺少 %s（请确认客户端停留在「普通交易 → 买入/卖出」页面，或改用免费同花顺电脑版 / miniQMT）", winTitle, len(nodes), strings.Join(missing, "、"))
 	}
 
 	// Ensure broker window is strictly foreground before sending UIA clicks/keystrokes
@@ -555,11 +735,11 @@ func PlaceOrderViaUIA(ctx context.Context, hwnd uintptr, brokerPID uint32, winTi
 	if err := fillUIANodeText(hwnd, brokerPID, codeNode, code6); err != nil {
 		return "", err
 	}
-	time.Sleep(240 * time.Millisecond)
+	time.Sleep(280 * time.Millisecond)
 	if err := fillUIANodeText(hwnd, brokerPID, priceNode, priceStr); err != nil {
 		return "", err
 	}
-	time.Sleep(110 * time.Millisecond)
+	time.Sleep(120 * time.Millisecond)
 	if err := fillUIANodeText(hwnd, brokerPID, qtyNode, qtyStr); err != nil {
 		return "", err
 	}
@@ -570,14 +750,17 @@ func PlaceOrderViaUIA(ctx context.Context, hwnd uintptr, brokerPID uint32, winTi
 	}
 	// Click submit button at its center coordinate
 	clickScreenPoint(submitNode.X+submitNode.W/2, submitNode.Y+submitNode.H/2)
-	rejectReason := autoConfirmPopupDialogs(brokerPID, winTitle)
+	rejectReason := autoConfirmPopupDialogs(ctx, hwnd, brokerPID, winTitle, true)
 	return rejectReason, nil
 }
 
 // CancelOrderViaUIA locates and clicks the 全撤 / 撤单 button in modern Qt/DirectUI/CEF broker windows.
 func CancelOrderViaUIA(ctx context.Context, hwnd uintptr, brokerPID uint32, winTitle string) (string, error) {
-	nodes, err := ProbeUIABrokerWindow(ctx, hwnd)
-	if err != nil || len(nodes) == 0 {
+	nodes, err := ProbeUIATradeWindow(ctx, hwnd)
+	if err != nil {
+		return "", fmt.Errorf("探测【%s】撤单控件失败（%v）", winTitle, err)
+	}
+	if len(nodes) == 0 {
 		return "", fmt.Errorf("未从【%s】读取到撤单按钮控件", winTitle)
 	}
 	cancelNode, ok := FindUIACancelTarget(nodes)
@@ -592,5 +775,5 @@ func CancelOrderViaUIA(ctx context.Context, hwnd uintptr, brokerPID uint32, winT
 		}
 	}
 	clickScreenPoint(cancelNode.X+cancelNode.W/2, cancelNode.Y+cancelNode.H/2)
-	return autoConfirmPopupDialogs(brokerPID, winTitle), nil
+	return autoConfirmPopupDialogs(ctx, hwnd, brokerPID, winTitle, true), nil
 }

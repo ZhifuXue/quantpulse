@@ -405,3 +405,167 @@ func TestPickBrokerLoginExecutableAndElevationError(t *testing.T) {
 	}
 }
 
+func TestFindWin32OrderControls_THSHiddenTabsAndGuotouComboAndOwnerDrawn(t *testing.T) {
+	// Case A: Standard THS xiadan.exe with HIDDEN controls from inactive tab + VISIBLE controls from active Buy tab
+	thsCtrls := []Win32ChildCtrl{
+		{HWND: 1001, ClassName: "Edit", CtrlID: 0x408, X: 200, Y: 100, W: 120, H: 24, Visible: false, Enabled: true},
+		{HWND: 1002, ClassName: "Edit", CtrlID: 0x409, X: 200, Y: 140, W: 120, H: 24, Visible: false, Enabled: true},
+		{HWND: 1003, ClassName: "Edit", CtrlID: 0x40A, X: 200, Y: 180, W: 120, H: 24, Visible: false, Enabled: true},
+		{HWND: 1004, ClassName: "Button", Text: "卖出", CtrlID: 0x3EE, X: 220, Y: 240, W: 100, H: 32, Visible: false, Enabled: true},
+
+		{HWND: 2001, ClassName: "Edit", CtrlID: 0x408, X: 200, Y: 100, W: 120, H: 24, Visible: true, Enabled: true},
+		{HWND: 2002, ClassName: "Edit", CtrlID: 0x409, X: 200, Y: 140, W: 120, H: 24, Visible: true, Enabled: true},
+		{HWND: 2003, ClassName: "Edit", CtrlID: 0x40A, X: 200, Y: 180, W: 120, H: 24, Visible: true, Enabled: true},
+		{HWND: 2004, ClassName: "Button", Text: "买入", CtrlID: 0x3EE, X: 220, Y: 240, W: 100, H: 32, Visible: true, Enabled: true},
+	}
+	c, p, q, s, ok := FindWin32OrderControls(thsCtrls, types.SideBuy, 1280)
+	if !ok || c != 2001 || p != 2002 || q != 2003 || s != 2004 {
+		t.Fatalf("THS visible-only lookup got (%d,%d,%d,%d,%v), want (2001,2002,2003,2004,true)", c, p, q, s, ok)
+	}
+
+	// Case B: 国投交易 / TDX layout with ComboBox + inner Edit, top 买入 tab (Y=145), and bottom 买入 submit button (Y=400)
+	guotouWin32 := []Win32ChildCtrl{
+		{HWND: 3001, ClassName: "Button", Text: "买入", X: 220, Y: 145, W: 100, H: 28, Visible: true, Enabled: true},
+		{HWND: 3002, ClassName: "Button", Text: "卖出", X: 325, Y: 145, W: 100, H: 28, Visible: true, Enabled: true},
+		{HWND: 3010, ClassName: "Static", Text: "证券代码", X: 220, Y: 195, W: 64, H: 22, Visible: true, Enabled: true},
+		{HWND: 3011, ClassName: "ComboBox", X: 295, Y: 192, W: 150, H: 28, Visible: true, Enabled: true},
+		{HWND: 3012, ParentHWND: 3011, ClassName: "Edit", X: 298, Y: 194, W: 120, H: 24, Visible: true, Enabled: true},
+		{HWND: 3020, ClassName: "Static", Text: "限价市价", X: 220, Y: 255, W: 64, H: 22, Visible: true, Enabled: true},
+		{HWND: 3021, ClassName: "TdxEdit", X: 295, Y: 252, W: 140, H: 28, Visible: true, Enabled: true},
+		{HWND: 3030, ClassName: "Static", Text: "数量金额", X: 220, Y: 315, W: 64, H: 22, Visible: true, Enabled: true},
+		{HWND: 3031, ClassName: "RichEdit20W", X: 295, Y: 312, W: 140, H: 28, Visible: true, Enabled: true},
+		{HWND: 3040, ClassName: "Button", Text: "清除", X: 220, Y: 400, W: 70, H: 36, Visible: true, Enabled: true},
+		{HWND: 3041, ClassName: "Button", Text: "买入", X: 310, Y: 400, W: 130, H: 36, Visible: true, Enabled: true},
+	}
+	c, p, q, s, ok = FindWin32OrderControls(guotouWin32, types.SideBuy, 1280)
+	if !ok || c != 3012 || p != 3021 || q != 3031 || s != 3041 {
+		t.Fatalf("Guotou Win32 spatial lookup got (%d,%d,%d,%d,%v), want (3012,3021,3031,3041,true)", c, p, q, s, ok)
+	}
+
+	// Case C: Owner-drawn labels (ZERO Static label controls, 3 vertically stacked Edit boxes + bottom 买入 button)
+	ownerDrawn := []Win32ChildCtrl{
+		{HWND: 4001, ClassName: "Edit", X: 300, Y: 192, W: 140, H: 28, Visible: true, Enabled: true},
+		{HWND: 4002, ClassName: "Edit", X: 300, Y: 252, W: 140, H: 28, Visible: true, Enabled: true},
+		{HWND: 4003, ClassName: "Edit", X: 300, Y: 312, W: 140, H: 28, Visible: true, Enabled: true},
+		// Right-side search box (should be ignored via X > 0.72*winW)
+		{HWND: 4099, ClassName: "Edit", X: 1050, Y: 40, W: 150, H: 24, Visible: true, Enabled: true},
+		{HWND: 4010, ClassName: "Button", Text: "买入", X: 310, Y: 400, W: 130, H: 36, Visible: true, Enabled: true},
+	}
+	c, p, q, s, ok = FindWin32OrderControls(ownerDrawn, types.SideBuy, 1280)
+	if !ok || c != 4001 || p != 4002 || q != 4003 || s != 4010 {
+		t.Fatalf("Owner-drawn 3-row stack lookup got (%d,%d,%d,%d,%v), want (4001,4002,4003,4010,true)", c, p, q, s, ok)
+	}
+}
+
+func TestFindUIATradeTargets_GuotouDirectUIAndOwnerDrawnAndSideSwitch(t *testing.T) {
+	// Case A: 国投交易 dark-skin using DirectUI Custom/Pane controls with ValuePattern/Focusable
+	directUI := []UIANode{
+		{ControlType: "Custom", Name: "买入", X: 220, Y: 145, W: 100, H: 28},
+		{ControlType: "Custom", Name: "卖出", X: 325, Y: 145, W: 100, H: 28},
+		{ControlType: "Text", Name: "证券代码", X: 220, Y: 195, W: 64, H: 22},
+		{ControlType: "Custom", Name: "", AutomationID: "duiCode", X: 295, Y: 192, W: 180, H: 28, HasValuePattern: true, Focusable: true},
+		{ControlType: "Text", Name: "限价市价", X: 220, Y: 255, W: 64, H: 22},
+		{ControlType: "Pane", Name: "", AutomationID: "duiPrice", X: 295, Y: 252, W: 180, H: 28, Focusable: true},
+		{ControlType: "Text", Name: "数量金额", X: 220, Y: 315, W: 64, H: 22},
+		{ControlType: "Custom", Name: "", AutomationID: "duiQty", X: 295, Y: 312, W: 180, H: 28, HasValuePattern: true},
+		{ControlType: "Custom", Name: "买入", AutomationID: "duiBuySubmit", X: 310, Y: 400, W: 140, H: 38, HasInvokePattern: true},
+	}
+	codeN, priceN, qtyN, submitN, ok := FindUIATradeTargets(directUI, types.SideBuy)
+	if !ok {
+		t.Fatalf("expected DirectUI FindUIATradeTargets = true")
+	}
+	if codeN.AutomationID != "duiCode" || priceN.AutomationID != "duiPrice" || qtyN.AutomationID != "duiQty" || submitN.AutomationID != "duiBuySubmit" {
+		t.Fatalf("unexpected DirectUI targets: code=%s price=%s qty=%s submit=%s", codeN.AutomationID, priceN.AutomationID, qtyN.AutomationID, submitN.AutomationID)
+	}
+	// Wide 180px composite input should shift click X slightly left of center (~0.42*W) to avoid right-side "股东▾" / "+ 股"
+	cx, cy := UIAClickPointForInput(priceN)
+	if cx != 295+76 || cy != 252+14 {
+		t.Fatalf("UIAClickPointForInput(180px) = (%d,%d), want (%d,%d)", cx, cy, 295+76, 252+14)
+	}
+
+	// Switching to SideSell when currently on Buy card: FindUIATradeTargets returns false, FindUIASideSwitchTab locates top 卖出 tab!
+	if _, _, _, _, sellOK := FindUIATradeTargets(directUI, types.SideSell); sellOK {
+		t.Fatalf("expected SideSell FindUIATradeTargets = false while on Buy card")
+	}
+	tabN, tabOK := FindUIASideSwitchTab(directUI, types.SideSell, codeN.Y)
+	if !tabOK || tabN.Name != "卖出" || tabN.Y != 145 {
+		t.Fatalf("FindUIASideSwitchTab(SideSell) = (%v, %+v), want top 卖出 tab at Y=145", tabOK, tabN)
+	}
+
+	// Case B: Owner-drawn inputs where UIA exposes only the 3 aligned labels + bottom red 买入 button
+	ownerDrawnUIA := []UIANode{
+		{ControlType: "Text", Name: "证券代码", X: 220, Y: 195, W: 64, H: 22},
+		{ControlType: "Text", Name: "限价市价", X: 220, Y: 255, W: 64, H: 22},
+		{ControlType: "Text", Name: "数量金额", X: 220, Y: 315, W: 64, H: 22},
+		{ControlType: "Custom", Name: "买入", X: 310, Y: 400, W: 140, H: 38},
+	}
+	c2, p2, q2, s2, ok2 := FindUIATradeTargets(ownerDrawnUIA, types.SideBuy)
+	if !ok2 || c2.X <= 284 || p2.Y != 255 || q2.Y != 315 || s2.Y != 400 {
+		t.Fatalf("Owner-drawn UIA label-anchor fallback failed: ok=%v c=%+v p=%+v q=%+v s=%+v", ok2, c2, p2, q2, s2)
+	}
+}
+
+func TestRescaleUIANodesToPhysicalRect_150PctDPI(t *testing.T) {
+	logical := []UIANode{
+		{ControlType: "Edit", Name: "code", X: 200, Y: 150, W: 100, H: 20},
+		{ControlType: "Button", Name: "买入", X: 300, Y: 350, W: 120, H: 30},
+	}
+	// Logical root rect (100, 50, 1280x720) -> Physical 150% DPI rect (150, 75, 1920x1080)
+	scaled := RescaleUIANodesToPhysicalRect(logical, 100, 50, 1280, 720, 150, 75, 1920, 1080)
+	if scaled[0].X != 300 || scaled[0].Y != 225 || scaled[0].W != 150 || scaled[0].H != 30 {
+		t.Fatalf("scaled[0] = %+v, want X=300 Y=225 W=150 H=30", scaled[0])
+	}
+	if scaled[1].X != 450 || scaled[1].Y != 525 || scaled[1].W != 180 || scaled[1].H != 45 {
+		t.Fatalf("scaled[1] = %+v, want X=450 Y=525 W=180 H=45", scaled[1])
+	}
+	// 1:1 DPI should remain unchanged
+	same := RescaleUIANodesToPhysicalRect(logical, 100, 50, 1280, 720, 100, 50, 1280, 720)
+	if same[0].X != 200 || same[0].W != 100 {
+		t.Fatalf("1:1 DPI rescaling unexpectedly altered coords: %+v", same[0])
+	}
+}
+
+func TestInspectUIAPopupDialog_ConfirmRejectAndFullPanelGuard(t *testing.T) {
+	// 1. Clean Qt/DirectUI order confirmation dialog -> confirm!
+	confirmDlg := []UIANode{
+		{ControlType: "Text", Name: "委托确认", X: 400, Y: 300, W: 100, H: 22},
+		{ControlType: "Text", Name: "买入 601166 价格 20.49 数量 100股", X: 400, Y: 340, W: 260, H: 22},
+		{ControlType: "Button", Name: "确认买入", X: 420, Y: 400, W: 90, H: 30},
+		{ControlType: "Button", Name: "取消", X: 530, Y: 400, W: 80, H: 30},
+	}
+	act, reason, btn := InspectUIAPopupDialog(confirmDlg, false)
+	if act != "confirm" || reason != "" || btn == nil || btn.Name != "确认买入" {
+		t.Fatalf("confirm dialog got (%q, %q, %+v), want confirm/确认买入", act, reason, btn)
+	}
+
+	// 2. Broker rejection notice -> reject + dismiss button (NEVER confirm!)
+	rejectDlg := []UIANode{
+		{ControlType: "Text", Name: "委托失败：可用资金不足，本次需 2049.00 元", X: 400, Y: 340, W: 280, H: 22},
+		{ControlType: "Button", Name: "确定", X: 460, Y: 400, W: 80, H: 30},
+	}
+	act, reason, btn = InspectUIAPopupDialog(rejectDlg, false)
+	if act != "reject" || !strings.Contains(reason, "可用资金不足") || btn == nil || btn.Name != "确定" {
+		t.Fatalf("reject dialog got (%q, %q, %+v), want reject with 资金不足", act, reason, btn)
+	}
+
+	// 3. In-window overlay safety: normal main trade panel without explicit confirmation modal returns "none"
+	normalMain := []UIANode{
+		{ControlType: "Text", Name: "证券代码", X: 220, Y: 195, W: 64, H: 22},
+		{ControlType: "Button", Name: "买入", X: 310, Y: 400, W: 140, H: 38},
+		{ControlType: "Button", Name: "确定", X: 800, Y: 40, W: 60, H: 24},
+	}
+	if act, _, _ = InspectUIAPopupDialog(normalMain, true); act != "none" {
+		t.Fatalf("expected normal main panel inWindowOverlay = none, got %q", act)
+	}
+
+	// 4. Separate detached full trading panel containing 账户简况 MUST NOT be mistaken for a popup dialog!
+	detachedPanel := []UIANode{
+		{ControlType: "Text", Name: "账户简况", X: 640, Y: 145, W: 70, H: 20},
+		{ControlType: "Button", Name: "确认", X: 310, Y: 400, W: 100, H: 30},
+	}
+	if act, _, _ = InspectUIAPopupDialog(detachedPanel, false); act != "none" {
+		t.Fatalf("expected detached trade panel = none, got %q", act)
+	}
+}
+
+

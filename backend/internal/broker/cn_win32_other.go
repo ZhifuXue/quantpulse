@@ -31,6 +31,8 @@ func DetectNativeWin32BrokerFor(_ string) NativeWin32BrokerInfo {
 
 func InvalidateNativeWin32Cache() {}
 
+func ResetNativeWin32OrderBackoff() {}
+
 func SeedNativeWin32Cache(_ string, _ types.AccountSnapshot, _ []types.Position) {}
 
 func NativeWin32ReadPortfolio(_ context.Context, _, _ string) (types.AccountSnapshot, []types.Position, error) {

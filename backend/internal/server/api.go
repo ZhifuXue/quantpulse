@@ -1127,6 +1127,9 @@ func (s *Server) handlePortfolio(w http.ResponseWriter, r *http.Request) {
 	baseCtx := r.Context()
 	if interactive {
 		broker.InvalidateNativeWin32Cache()
+		if s.Daemon != nil {
+			s.Daemon.ResetBrokerOrderBackoff(brokerID)
+		}
 	} else {
 		baseCtx = broker.WithSilentWin32Read(baseCtx)
 	}
@@ -1427,7 +1430,7 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(broker.WithManualOrderRetry(r.Context()), 20*time.Second)
 		defer cancel()
 		ord, riskRes, err := s.Brokers.ExecuteGuardedOrder(ctx, req)
 		if err != nil {
@@ -1727,7 +1730,7 @@ func (s *Server) handleClosePosition(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ord, riskRes, oerr := s.Brokers.ExecuteGuardedOrder(ctx, types.OrderRequest{
+	ord, riskRes, oerr := s.Brokers.ExecuteGuardedOrder(broker.WithManualOrderRetry(ctx), types.OrderRequest{
 		ClientOrderID: fmt.Sprintf("qp_close_%d", time.Now().UnixNano()),
 		BrokerID:      bid,
 		Symbol:        target.Symbol,
@@ -1934,6 +1937,9 @@ func (s *Server) handleBrokerOneClickConnect(w http.ResponseWriter, r *http.Requ
 		})
 	}
 	if resp.Connected {
+		if s.Daemon != nil {
+			s.Daemon.ResetBrokerOrderBackoff(resp.Broker.ID)
+		}
 		if ad, aerr := s.Brokers.Get(resp.Broker.ID); aerr == nil && resp.Positions == nil {
 			if pos, perr := ad.GetPositions(ctx); perr == nil {
 				resp.Positions = pos
@@ -2531,7 +2537,7 @@ func (s *Server) handleBotAction(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bot": bot, "bots": s.Daemon.ListBots()})
 	case "run_once":
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(broker.WithManualOrderRetry(r.Context()), 20*time.Second)
 		defer cancel()
 		bot, err := s.Daemon.RunBotOnce(ctx, req.ID)
 		if err != nil {

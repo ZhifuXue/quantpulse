@@ -1246,6 +1246,26 @@ func IsSilentWin32Read(ctx context.Context) bool {
 	return v
 }
 
+type manualOrderRetryCtxKey struct{}
+
+// WithManualOrderRetry marks ctx so explicit user-initiated actions (e.g. clicking "立即检查")
+// bypass automatic desktop-order failure backoff and perform a fresh probe/order attempt immediately.
+func WithManualOrderRetry(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, manualOrderRetryCtxKey{}, true)
+}
+
+// IsManualOrderRetry reports whether ctx represents an explicit user-initiated retry.
+func IsManualOrderRetry(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(manualOrderRetryCtxKey{}).(bool)
+	return v
+}
+
 // HasLiveLocalBrokerEndpointOrWindow performs an ultra-lightweight (<1ms in-memory EnumWindows / fast /health ping,
 // zero disk scan, zero subprocess) check to detect when a user opens their desktop broker client after opening QuantPulse.
 func (r *Registry) HasLiveLocalBrokerEndpointOrWindow(ctx context.Context, brokerID string) bool {

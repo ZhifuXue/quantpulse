@@ -15,14 +15,33 @@ import (
 // UIANode represents a single control node extracted from a modern Windows desktop broker UI
 // (Qt5/Qt6, DirectUI, WPF, Chromium/CEF, or Win32) via Windows UI Automation.
 type UIANode struct {
-	ControlType  string `json:"t"`
-	Name         string `json:"n"`
-	Value        string `json:"v,omitempty"`
-	AutomationID string `json:"id,omitempty"`
-	X            int    `json:"x"`
-	Y            int    `json:"y"`
-	W            int    `json:"w"`
-	H            int    `json:"h"`
+	ControlType      string `json:"t"`
+	Name             string `json:"n"`
+	Value            string `json:"v,omitempty"`
+	AutomationID     string `json:"id,omitempty"`
+	X                int    `json:"x"`
+	Y                int    `json:"y"`
+	W                int    `json:"w"`
+	H                int    `json:"h"`
+	Focusable        bool   `json:"f,omitempty"`
+	HasValuePattern  bool   `json:"vp,omitempty"`
+	HasInvokePattern bool   `json:"ip,omitempty"`
+}
+
+// Win32ChildCtrl captures one enumerated Win32 child HWND with its screen bounding rect and visibility
+// for spatial & class-aware broker order panel discovery (pure Go, zero PowerShell).
+type Win32ChildCtrl struct {
+	HWND       uintptr
+	ParentHWND uintptr
+	ClassName  string
+	Text       string
+	CtrlID     int
+	X          int
+	Y          int
+	W          int
+	H          int
+	Visible    bool
+	Enabled    bool
 }
 
 // InstalledBrokerEntry describes a trading client discovered from Windows Registry or Start Menu.
@@ -762,23 +781,385 @@ func isLikelyCNAssetCode6(code6 string) bool {
 	return false
 }
 
-// FindUIATradeTargets locates the 3 order inputs (stock code, price, quantity) and the submit button
-// inside a modern desktop broker UI (国投交易/安翼, 国泰海通富易, 东财, 华泰, 中信至信, 银河海王星, 广发易淘金, 平安智投, 金太阳, 同花顺新版) via label + spatial matching.
-func FindUIATradeTargets(nodes []UIANode, side types.Side) (codeNode, priceNode, qtyNode, submitNode *UIANode, ok bool) {
-	var edits []int
-	var buttons []int
+// RescaleUIANodesToPhysicalRect maps UIA node coordinates from PowerShell's logical DPI coordinate space
+// directly onto the exact Per-Monitor-V2 physical window rect obtained by Go's GetWindowRect(hwnd),
+// completely eliminating runtime C# compilation (`Add-Type -TypeDefinition` / csc.exe) on Windows!
+func RescaleUIANodesToPhysicalRect(nodes []UIANode, psRootX, psRootY, psRootW, psRootH, physX, physY, physW, physH int) []UIANode {
+	if len(nodes) == 0 || psRootW <= 0 || psRootH <= 0 || physW <= 0 || physH <= 0 {
+		return nodes
+	}
+	sx := float64(physW) / float64(psRootW)
+	sy := float64(physH) / float64(psRootH)
+	// Skip rescaling if already 1:1 physical coordinates (within 2% tolerance)
+	if math.Abs(sx-1.0) < 0.02 && math.Abs(sy-1.0) < 0.02 && absInt(physX-psRootX) <= 4 && absInt(physY-psRootY) <= 4 {
+		return nodes
+	}
+	out := make([]UIANode, len(nodes))
 	for i, n := range nodes {
-		lt := strings.ToLower(n.ControlType)
-		if lt == "edit" || lt == "combobox" || lt == "spinner" {
-			edits = append(edits, i)
-		} else if lt == "button" {
-			buttons = append(buttons, i)
+		cp := n
+		if cp.W > 0 || cp.H > 0 {
+			cp.X = physX + int(math.Round(float64(cp.X-psRootX)*sx))
+			cp.Y = physY + int(math.Round(float64(cp.Y-psRootY)*sy))
+			cp.W = int(math.Round(float64(cp.W) * sx))
+			cp.H = int(math.Round(float64(cp.H) * sy))
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func isWin32EditableClass(cls string) bool {
+	c := strings.ToLower(strings.TrimSpace(cls))
+	if c == "" {
+		return false
+	}
+	switch c {
+	case "edit", "richedit", "richedit20w", "richedit20a", "richedit50w", "combobox", "comboboxex32",
+		"tdxedit", "atl:edit", "qlineedit", "dui_edit", "wedit", "superedit", "maskededit":
+		return true
+	}
+	return strings.Contains(c, "edit") || strings.Contains(c, "combobox")
+}
+
+func isWin32ButtonClass(cls string) bool {
+	c := strings.ToLower(strings.TrimSpace(cls))
+	return c == "button" || strings.Contains(c, "button") || strings.Contains(c, "btn")
+}
+
+// FindWin32OrderControls locates the 3 visible order input controls (code, price, quantity) and the Buy/Sell
+// submit button using visible-only filtering, standard THS IDs, spatial GetWindowRect label-to-right matching,
+// and vertical 3-input stack fallback (for DirectUI/TDX skins with owner-drawn labels!).
+func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (codeHWND, priceHWND, qtyHWND, submitHWND uintptr, ok bool) {
+	// Filter to visible controls only (eliminates hidden controls on inactive Sell/Cancel/Market tabs!)
+	vis := make([]Win32ChildCtrl, 0, len(ctrls))
+	for _, c := range ctrls {
+		if c.Visible && c.HWND != 0 {
+			vis = append(vis, c)
+		}
+	}
+	if len(vis) == 0 {
+		return 0, 0, 0, 0, false
+	}
+
+	// Build parent->inner Edit map so ComboBox resolves to its actual editable child Edit HWND
+	comboInnerEdit := make(map[uintptr]uintptr)
+	for _, c := range vis {
+		if strings.ToLower(strings.TrimSpace(c.ClassName)) == "edit" && c.ParentHWND != 0 {
+			comboInnerEdit[c.ParentHWND] = c.HWND
+		}
+	}
+	resolveEditable := func(c Win32ChildCtrl) uintptr {
+		if strings.Contains(strings.ToLower(c.ClassName), "combo") {
+			if inner, exists := comboInnerEdit[c.HWND]; exists && inner != 0 {
+				return inner
+			}
+		}
+		return c.HWND
+	}
+
+	// Pass 1: Standard 同花顺 xiadan.exe visible control IDs (0x408, 0x409, 0x40A, 0x3EE)
+	for _, c := range vis {
+		switch c.CtrlID {
+		case 0x408:
+			if codeHWND == 0 {
+				codeHWND = resolveEditable(c)
+			}
+		case 0x409:
+			if priceHWND == 0 {
+				priceHWND = resolveEditable(c)
+			}
+		case 0x40A:
+			if qtyHWND == 0 {
+				qtyHWND = resolveEditable(c)
+			}
+		case 0x3EE:
+			if submitHWND == 0 {
+				submitHWND = c.HWND
+			}
+		}
+	}
+	if codeHWND != 0 && priceHWND != 0 && qtyHWND != 0 && submitHWND != 0 {
+		return codeHWND, priceHWND, qtyHWND, submitHWND, true
+	}
+
+	var edits []Win32ChildCtrl
+	var labels []Win32ChildCtrl
+	var buttons []Win32ChildCtrl
+	for _, c := range vis {
+		if c.W <= 0 || c.H <= 0 {
+			continue
+		}
+		if isWin32EditableClass(c.ClassName) {
+			// Skip outer ComboBox if its inner visible Edit is already in vis (avoid duplicates)
+			if strings.Contains(strings.ToLower(c.ClassName), "combo") && comboInnerEdit[c.HWND] != 0 {
+				continue
+			}
+			edits = append(edits, c)
+		} else if isWin32ButtonClass(c.ClassName) {
+			buttons = append(buttons, c)
+		} else if strings.TrimSpace(c.Text) != "" {
+			labels = append(labels, c)
 		}
 	}
 
-	findEditByLabel := func(keywords []string) *UIANode {
-		// Pass 1: Edit node's own Name or AutomationID matches
-		for _, ei := range edits {
+	findEditByLabel := func(keywords []string, used map[uintptr]bool) (Win32ChildCtrl, bool) {
+		// 2a. Spatial right-hand match (immune to Z-order mismatch, spin buttons, or container nesting!)
+		for _, lb := range labels {
+			t := strings.TrimSpace(lb.Text)
+			if len([]rune(t)) > 16 {
+				continue
+			}
+			matched := false
+			for _, kw := range keywords {
+				if kw != "" && strings.Contains(t, kw) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			lcy := lb.Y + lb.H/2
+			bestIdx := -1
+			bestScore := 999999
+			for ei, ed := range edits {
+				h := resolveEditable(ed)
+				if used[h] || ed.W < 36 || ed.H < 12 || ed.H > 58 {
+					continue
+				}
+				ecy := ed.Y + ed.H/2
+				dy := absInt(ecy - lcy)
+				dx := ed.X - lb.X
+				if dy <= 30 && dx >= -12 && dx <= 380 {
+					sc := dy*4 + dx
+					if sc < bestScore {
+						bestScore = sc
+						bestIdx = ei
+					}
+				}
+			}
+			if bestIdx >= 0 {
+				return edits[bestIdx], true
+			}
+		}
+		return Win32ChildCtrl{}, false
+	}
+
+	used := make(map[uintptr]bool)
+	var codeCtrl, priceCtrl, qtyCtrl Win32ChildCtrl
+	hasCode, hasPrice, hasQty := false, false, false
+
+	if c, okC := findEditByLabel([]string{"证券代码", "股票代码", "标的代码", "代码"}, used); okC {
+		codeCtrl, hasCode = c, true
+		used[resolveEditable(c)] = true
+	}
+	priceKWs := []string{"买入价格", "限价市价", "委托价格", "价格"}
+	qtyKWs := []string{"买入数量", "数量金额", "委托数量", "买入股数", "股数", "数量"}
+	if side == types.SideSell {
+		priceKWs = []string{"卖出价格", "限价市价", "委托价格", "价格"}
+		qtyKWs = []string{"卖出数量", "数量金额", "委托数量", "卖出股数", "股数", "数量"}
+	}
+	if p, okP := findEditByLabel(priceKWs, used); okP {
+		priceCtrl, hasPrice = p, true
+		used[resolveEditable(p)] = true
+	}
+	if q, okQ := findEditByLabel(qtyKWs, used); okQ {
+		qtyCtrl, hasQty = q, true
+		used[resolveEditable(q)] = true
+	}
+
+	// Pass 3: Owner-drawn label fallback — find a clean 3-row vertical stack of visible Edit boxes
+	// (common in DirectUI/TDX dark skins like 国投交易/安翼 where Static labels are painted on canvas!)
+	if (!hasCode || !hasPrice || !hasQty) && len(edits) >= 3 {
+		var cand []Win32ChildCtrl
+		for _, ed := range edits {
+			if ed.W >= 55 && ed.W <= 360 && ed.H >= 14 && ed.H <= 54 {
+				if winW > 0 && ed.X > int(float64(winW)*0.72) {
+					continue
+				}
+				cand = append(cand, ed)
+			}
+		}
+		sort.SliceStable(cand, func(i, j int) bool {
+			if cand[i].Y != cand[j].Y {
+				return cand[i].Y < cand[j].Y
+			}
+			return cand[i].X < cand[j].X
+		})
+		for i := 0; i < len(cand); i++ {
+			var stack []Win32ChildCtrl
+			stack = append(stack, cand[i])
+			for j := i + 1; j < len(cand) && len(stack) < 3; j++ {
+				prev := stack[len(stack)-1]
+				gapY := cand[j].Y - prev.Y
+				if absInt(cand[j].X-cand[i].X) <= 45 && gapY >= 20 && gapY <= 125 {
+					stack = append(stack, cand[j])
+				}
+			}
+			if len(stack) == 3 {
+				codeCtrl, priceCtrl, qtyCtrl = stack[0], stack[1], stack[2]
+				hasCode, hasPrice, hasQty = true, true, true
+				break
+			}
+		}
+	}
+
+	if hasCode {
+		codeHWND = resolveEditable(codeCtrl)
+	}
+	if hasPrice {
+		priceHWND = resolveEditable(priceCtrl)
+	}
+	if hasQty {
+		qtyHWND = resolveEditable(qtyCtrl)
+	}
+
+	// Pass 4: Exact Submit Button Matching (visible button only, strongly preferring button BELOW qtyCtrl!)
+	wantBtns := []string{"买入下单", "确认买入", "立即买入", "买入(B)", "买入", "下单"}
+	if side == types.SideSell {
+		wantBtns = []string{"卖出下单", "确认卖出", "立即卖出", "卖出(S)", "卖出", "下单"}
+	}
+	bestBtnScore := -1
+	for _, b := range buttons {
+		name := strings.TrimSpace(b.Text)
+		if name == "" || strings.Contains(name, "[F1]") || strings.Contains(name, "[F2]") || strings.Contains(name, "撤") || strings.Contains(name, "清除") {
+			continue
+		}
+		sc := 0
+		for prio, kw := range wantBtns {
+			if name == kw {
+				sc = 100 - prio*10
+				break
+			}
+			if strings.Contains(name, kw) && len([]rune(name)) <= 8 {
+				sc = 60 - prio*10
+				break
+			}
+		}
+		if sc == 0 {
+			continue
+		}
+		if hasQty && b.Y >= qtyCtrl.Y+qtyCtrl.H-8 {
+			sc += 60
+		} else if hasCode && b.Y < codeCtrl.Y {
+			// Penalize top "买入/卖出" tab buttons sitting ABOVE the stock code input!
+			sc -= 40
+		}
+		if b.W >= 72 {
+			sc += 12
+		}
+		if sc > bestBtnScore {
+			bestBtnScore = sc
+			submitHWND = b.HWND
+		}
+	}
+
+	ok = codeHWND != 0 && priceHWND != 0 && qtyHWND != 0 && submitHWND != 0
+	return
+}
+
+// FindUIASideSwitchTab locates the top "买入"/"卖出" tab or left sidebar "买入[F1]"/"卖出[F2]" node
+// when a modern broker UI is currently showing the opposite side's order panel.
+func FindUIASideSwitchTab(nodes []UIANode, side types.Side, codeNodeY int) (*UIANode, bool) {
+	tabWord := "买入"
+	hotkeyWord := "买入[F1]"
+	if side == types.SideSell {
+		tabWord = "卖出"
+		hotkeyWord = "卖出[F2]"
+	}
+	var best *UIANode
+	bestScore := -1
+	for i := range nodes {
+		n := nodes[i]
+		if n.W <= 0 || n.H <= 0 {
+			continue
+		}
+		t := strings.TrimSpace(n.Name)
+		if t == "" || strings.Contains(t, "撤") {
+			continue
+		}
+		sc := 0
+		if strings.Contains(t, hotkeyWord) {
+			sc = 90
+		} else if t == tabWord {
+			// Top side tab sits above codeNodeY (or near the upper half of the order card)
+			if codeNodeY > 0 && n.Y < codeNodeY {
+				sc = 110
+			} else if codeNodeY == 0 {
+				sc = 60
+			}
+		}
+		if sc > bestScore {
+			bestScore = sc
+			cp := n
+			best = &cp
+		}
+	}
+	return best, best != nil
+}
+
+// FindUIATradeTargets locates the 3 order inputs (stock code, price, quantity) and the submit button
+// inside a modern desktop broker UI (国投交易/安翼, 国泰海通富易, 东财, 华泰, 中信至信, 银河海王星, 广发易淘金, 平安智投, 金太阳, 同花顺新版)
+// via standard Edit/ComboBox/Spinner matching, DirectUI Custom/Document/Pane matching, and verified label-to-right spatial fallback.
+func FindUIATradeTargets(nodes []UIANode, side types.Side) (codeNode, priceNode, qtyNode, submitNode *UIANode, ok bool) {
+	var edits []int
+	var softInputs []int
+	var buttons []int
+	var softButtons []int
+	for i, n := range nodes {
+		lt := strings.ToLower(n.ControlType)
+		switch lt {
+		case "edit", "combobox", "spinner", "document":
+			edits = append(edits, i)
+		case "button":
+			buttons = append(buttons, i)
+		case "custom", "pane":
+			if n.W >= 45 && n.W <= 420 && n.H >= 14 && n.H <= 60 {
+				if n.HasValuePattern || n.Focusable {
+					edits = append(edits, i)
+				} else {
+					softInputs = append(softInputs, i)
+				}
+			}
+			if n.W >= 36 && n.H >= 18 && strings.TrimSpace(n.Name) != "" {
+				softButtons = append(softButtons, i)
+			}
+		case "text", "listitem":
+			if n.W >= 36 && n.H >= 18 && strings.TrimSpace(n.Name) != "" {
+				softButtons = append(softButtons, i)
+			}
+		}
+	}
+
+	findLabelNode := func(keywords []string) *UIANode {
+		for _, n := range nodes {
+			if n.W <= 0 && n.H <= 0 {
+				continue
+			}
+			t := strings.TrimSpace(n.Name)
+			if t == "" || len([]rune(t)) > 16 {
+				continue
+			}
+			for _, kw := range keywords {
+				if kw != "" && strings.Contains(t, kw) {
+					cp := n
+					return &cp
+				}
+			}
+		}
+		return nil
+	}
+
+	findInputByLabel := func(keywords []string, pool []int) *UIANode {
+		// Pass 1: Input node's own Name or AutomationID matches
+		for _, ei := range pool {
 			comb := nodes[ei].Name + " " + nodes[ei].AutomationID
 			for _, kw := range keywords {
 				if kw != "" && strings.Contains(comb, kw) {
@@ -806,15 +1187,15 @@ func FindUIATradeTargets(nodes []UIANode, side types.Side) (codeNode, priceNode,
 			cy := n.Y + n.H/2
 			bestIdx := -1
 			bestDist := 999999
-			for _, ei := range edits {
+			for _, ei := range pool {
 				e := nodes[ei]
-				ecy := e.Y + e.H/2
-				dy := ecy - cy
-				if dy < 0 {
-					dy = -dy
+				if e.W <= 0 || e.H <= 0 {
+					continue
 				}
+				ecy := e.Y + e.H/2
+				dy := absInt(ecy - cy)
 				dx := e.X - n.X
-				if dy <= 28 && dx >= -10 && dx < 320 {
+				if dy <= 30 && dx >= -10 && dx < 360 {
 					score := dy*4 + dx
 					if score < bestDist {
 						bestDist = score
@@ -830,57 +1211,135 @@ func FindUIATradeTargets(nodes []UIANode, side types.Side) (codeNode, priceNode,
 		return nil
 	}
 
-	codeNode = findEditByLabel([]string{"证券代码", "股票代码", "标的代码", "代码"})
-	if side == types.SideBuy {
-		priceNode = findEditByLabel([]string{"买入价格", "限价市价", "委托价格", "价格"})
-		qtyNode = findEditByLabel([]string{"买入数量", "数量金额", "委托数量", "买入股数", "股数", "数量"})
-	} else {
-		priceNode = findEditByLabel([]string{"卖出价格", "限价市价", "委托价格", "价格"})
-		qtyNode = findEditByLabel([]string{"卖出数量", "数量金额", "委托数量", "卖出股数", "股数", "数量"})
+	codeKWs := []string{"证券代码", "股票代码", "标的代码", "代码"}
+	priceKWs := []string{"买入价格", "限价市价", "委托价格", "价格"}
+	qtyKWs := []string{"买入数量", "数量金额", "委托数量", "买入股数", "股数", "数量"}
+	if side == types.SideSell {
+		priceKWs = []string{"卖出价格", "限价市价", "委托价格", "价格"}
+		qtyKWs = []string{"卖出数量", "数量金额", "委托数量", "卖出股数", "股数", "数量"}
 	}
 
-	// Submit button: prefer the prominent bottom action button (Y below qtyNode when multiple "买入" tabs exist!)
+	codeNode = findInputByLabel(codeKWs, edits)
+	priceNode = findInputByLabel(priceKWs, edits)
+	qtyNode = findInputByLabel(qtyKWs, edits)
+
+	// Secondary pass: custom DirectUI/Qt container inputs (Custom/Pane) sitting right of labels
+	if codeNode == nil && len(softInputs) > 0 {
+		codeNode = findInputByLabel(codeKWs, softInputs)
+	}
+	if priceNode == nil && len(softInputs) > 0 {
+		priceNode = findInputByLabel(priceKWs, softInputs)
+	}
+	if qtyNode == nil && len(softInputs) > 0 {
+		qtyNode = findInputByLabel(qtyKWs, softInputs)
+	}
+
+	// Verified Label-Anchor Fallback for owner-drawn DirectUI panels (e.g. 国投交易 dark skin where
+	// UIA exposes the 3 exact aligned labels 证券代码 / 限价市价 / 数量金额 + bottom 买入/卖出 button,
+	// while custom-drawn input boxes sit immediately to the right of each label!)
+	if codeNode == nil || priceNode == nil || qtyNode == nil {
+		lbCode := findLabelNode([]string{"证券代码", "股票代码", "标的代码"})
+		lbPrice := findLabelNode([]string{"限价市价", "买入价格", "卖出价格", "委托价格"})
+		lbQty := findLabelNode([]string{"数量金额", "买入数量", "卖出数量", "委托数量"})
+		if lbCode != nil && lbPrice != nil && lbQty != nil &&
+			absInt(lbCode.X-lbPrice.X) <= 32 && absInt(lbPrice.X-lbQty.X) <= 32 &&
+			lbCode.Y < lbPrice.Y && lbPrice.Y < lbQty.Y && (lbQty.Y-lbCode.Y) <= 320 {
+			makeRightBox := func(lb *UIANode) *UIANode {
+				h := lb.H
+				if h < 22 {
+					h = 26
+				}
+				gap := lb.W / 2
+				if gap < 28 {
+					gap = 28
+				}
+				boxW := (lb.W * 3) / 2
+				if boxW < 96 {
+					boxW = 96
+				}
+				return &UIANode{
+					ControlType: "Custom",
+					Name:        lb.Name + "_input",
+					X:           lb.X + lb.W + gap,
+					Y:           lb.Y,
+					W:           boxW,
+					H:           h,
+				}
+			}
+			if codeNode == nil {
+				codeNode = makeRightBox(lbCode)
+			}
+			if priceNode == nil {
+				priceNode = makeRightBox(lbPrice)
+			}
+			if qtyNode == nil {
+				qtyNode = makeRightBox(lbQty)
+			}
+		}
+	}
+
+	// Submit button: prefer prominent bottom action button (Y below qtyNode when multiple "买入" tabs exist!)
 	wantBtns := []string{"买入下单", "确认买入", "立即买入", "买入(B)", "买入", "下单"}
 	if side == types.SideSell {
 		wantBtns = []string{"卖出下单", "确认卖出", "立即卖出", "卖出(S)", "卖出", "下单"}
 	}
-	bestBtnIdx := -1
-	bestScore := -1
-	for _, bi := range buttons {
-		b := nodes[bi]
-		name := strings.TrimSpace(b.Name)
-		if name == "" || strings.Contains(name, "[F1]") || strings.Contains(name, "[F2]") || strings.Contains(name, "撤") {
-			continue
-		}
-		score := 0
-		for prio, kw := range wantBtns {
-			if name == kw {
-				score = 100 - prio*10
-				break
+	scoreButtonPool := func(pool []int, requireBelowQty bool) *UIANode {
+		bestBtnIdx := -1
+		bestScore := -1
+		for _, bi := range pool {
+			b := nodes[bi]
+			if b.W <= 0 || b.H <= 0 {
+				continue
 			}
-			if strings.Contains(name, kw) && len([]rune(name)) <= 8 {
-				score = 60 - prio*10
-				break
+			name := strings.TrimSpace(b.Name)
+			if name == "" || strings.Contains(name, "[F1]") || strings.Contains(name, "[F2]") || strings.Contains(name, "撤") || strings.Contains(name, "清除") {
+				continue
+			}
+			if requireBelowQty && qtyNode != nil && b.Y <= qtyNode.Y {
+				continue
+			}
+			score := 0
+			for prio, kw := range wantBtns {
+				if name == kw {
+					score = 100 - prio*10
+					break
+				}
+				if strings.Contains(name, kw) && len([]rune(name)) <= 8 {
+					score = 60 - prio*10
+					break
+				}
+			}
+			if score == 0 {
+				continue
+			}
+			// In 国投交易/东财/富易, there is a top tab "买入" AND a big bottom button "买入" below 数量; prefer the one below qtyNode!
+			if qtyNode != nil && b.Y > qtyNode.Y {
+				score += 60
+			} else if codeNode != nil && b.Y < codeNode.Y {
+				// Do NOT pick a top tab sitting above 证券代码 as the submit button!
+				continue
+			}
+			if b.W >= 80 {
+				score += 12
+			}
+			if b.HasInvokePattern {
+				score += 10
+			}
+			if score > bestScore {
+				bestScore = score
+				bestBtnIdx = bi
 			}
 		}
-		if score == 0 {
-			continue
+		if bestBtnIdx >= 0 {
+			cp := nodes[bestBtnIdx]
+			return &cp
 		}
-		// In 国投交易/东财/富易, there is a top tab "买入" AND a big bottom button "买入" below 数量; prefer the one below qtyNode!
-		if qtyNode != nil && b.Y > qtyNode.Y {
-			score += 50
-		}
-		if b.W >= 80 {
-			score += 10
-		}
-		if score > bestScore {
-			bestScore = score
-			bestBtnIdx = bi
-		}
+		return nil
 	}
-	if bestBtnIdx >= 0 {
-		cp := nodes[bestBtnIdx]
-		submitNode = &cp
+
+	submitNode = scoreButtonPool(buttons, false)
+	if submitNode == nil && len(softButtons) > 0 {
+		submitNode = scoreButtonPool(softButtons, true)
 	}
 
 	ok = codeNode != nil && priceNode != nil && qtyNode != nil && submitNode != nil
@@ -891,7 +1350,8 @@ func FindUIATradeTargets(nodes []UIANode, side types.Side) (codeNode, priceNode,
 func FindUIACancelTarget(nodes []UIANode) (*UIANode, bool) {
 	for _, want := range []string{"一键全撤", "全部撤单", "全撤", "撤单(Z)", "撤单"} {
 		for _, n := range nodes {
-			if strings.ToLower(n.ControlType) != "button" {
+			lt := strings.ToLower(n.ControlType)
+			if lt != "button" && lt != "custom" && lt != "text" {
 				continue
 			}
 			t := strings.TrimSpace(n.Name)
@@ -902,6 +1362,130 @@ func FindUIACancelTarget(nodes []UIANode) (*UIANode, bool) {
 		}
 	}
 	return nil, false
+}
+
+// UIAClickPointForInput computes a safe click coordinate inside an input box, shifting slightly left of center
+// on wide composite boxes (>= 130px) so broker widgets with right-hand "股东▾" or "+ / 股 / 🔒" controls
+// always receive focus inside the editable text area rather than triggering a dropdown or spin button.
+func UIAClickPointForInput(n *UIANode) (int, int) {
+	if n == nil || (n.W <= 0 && n.H <= 0) {
+		return 0, 0
+	}
+	cx := n.X + n.W/2
+	if n.W >= 130 {
+		cx = n.X + int(math.Round(float64(n.W)*0.42))
+	}
+	cy := n.Y + n.H/2
+	return cx, cy
+}
+
+// InspectUIAPopupDialog classifies a modern Qt/DirectUI/CEF popup (or in-window modal overlay when inWindowOverlay=true)
+// belonging to a broker process into:
+//   - "reject": error, rejection, or session-lock/password prompt (NEVER confirms; returns reason + safe dismiss button if any)
+//   - "confirm": clean order confirmation dialog (returns the exact confirm button to click)
+//   - "none": no actionable confirmation or rejection dialog detected
+func InspectUIAPopupDialog(nodes []UIANode, inWindowOverlay bool) (action string, reason string, clickNode *UIANode) {
+	if len(nodes) == 0 {
+		return "none", "", nil
+	}
+	loginKeywords := []string{"用户登录", "交易登录", "通讯密码", "重新登录", "请输入密码", "交易密码", "会话超时", "界面锁定", "解锁"}
+	rejectKeywords := []string{
+		"不足", "失败", "错误", "非交易", "无效", "超出", "停牌", "锁定", "禁止", "不能", "未开通", "限售",
+		"超时", "重新登录", "未登录", "断开", "未连接", "休市", "废单", "涨停", "跌停", "冻结", "整数倍", "权限", "异常", "解锁",
+	}
+
+	var texts []string
+	for _, n := range nodes {
+		if t := strings.TrimSpace(n.Name); t != "" {
+			texts = append(texts, t)
+		}
+		if v := strings.TrimSpace(n.Value); v != "" && v != strings.TrimSpace(n.Name) {
+			texts = append(texts, v)
+		}
+	}
+	combined := strings.Join(texts, " ")
+
+	findBtn := func(keywords []string) *UIANode {
+		for _, kw := range keywords {
+			for i := range nodes {
+				n := nodes[i]
+				if n.W <= 0 || n.H <= 0 {
+					continue
+				}
+				lt := strings.ToLower(n.ControlType)
+				if lt != "button" && lt != "custom" && lt != "pane" && lt != "text" {
+					continue
+				}
+				t := strings.TrimSpace(n.Name)
+				if t == kw || (strings.Contains(t, kw) && len([]rune(t)) <= 8) {
+					cp := n
+					return &cp
+				}
+			}
+		}
+		return nil
+	}
+
+	for _, lkw := range loginKeywords {
+		if strings.Contains(combined, lkw) {
+			return "reject", "券商客户端会话已锁定或需要重新输入密码登录，请在券商窗口完成登录后自动恢复", nil
+		}
+	}
+
+	hasSuccessHint := strings.Contains(combined, "委托成功") || strings.Contains(combined, "合同编号") || strings.Contains(combined, "委托已提交")
+	if !hasSuccessHint {
+		for _, rkw := range rejectKeywords {
+			if strings.Contains(combined, rkw) {
+				// Pick the most descriptive sentence containing the rejection keyword
+				bestMsg := ""
+				for _, seg := range texts {
+					if strings.Contains(seg, rkw) && len([]rune(seg)) > len([]rune(bestMsg)) && len([]rune(seg)) <= 120 {
+						bestMsg = seg
+					}
+				}
+				if bestMsg == "" {
+					bestMsg = combined
+					if len([]rune(bestMsg)) > 120 {
+						bestMsg = string([]rune(bestMsg)[:120])
+					}
+				}
+				dismiss := findBtn([]string{"取消", "否(N)", "关闭", "我知道了", "确定", "好的"})
+				return "reject", strings.TrimSpace(bestMsg), dismiss
+			}
+		}
+	}
+
+	if inWindowOverlay {
+		// Inside the main broker window, require explicit modal confirmation wording or explicit confirmation button title
+		// so we never click unrelated buttons on the main trading screen!
+		if btn := findBtn([]string{"确认买入", "确认卖出", "确认下单", "确定买入", "确定卖出", "确认委托", "继续委托"}); btn != nil {
+			return "confirm", "", btn
+		}
+		hasModalPrompt := strings.Contains(combined, "委托确认") || strings.Contains(combined, "买入确认") ||
+			strings.Contains(combined, "卖出确认") || strings.Contains(combined, "是否确认") ||
+			strings.Contains(combined, "确认要买入") || strings.Contains(combined, "确认要卖出") ||
+			strings.Contains(combined, "交易确认") || hasSuccessHint
+		if hasModalPrompt {
+			if btn := findBtn([]string{"是(Y)", "是(&Y)", "确认", "确定", "我知道了"}); btn != nil {
+				return "confirm", "", btn
+			}
+		}
+		return "none", "", nil
+	}
+
+	// Separate top-level dialog belonging strictly to brokerPID (never mistake a full detached trade window for a popup!)
+	if strings.Contains(combined, "账户简况") || strings.Contains(combined, "持仓/查询") || strings.Contains(combined, "证券总额") {
+		return "none", "", nil
+	}
+	hasOrderContext := hasSuccessHint || strings.Contains(combined, "委托") || strings.Contains(combined, "买入") ||
+		strings.Contains(combined, "卖出") || strings.Contains(combined, "确认") ||
+		strings.Contains(combined, "数量") || strings.Contains(combined, "价格") || strings.Contains(combined, "提示")
+	if hasOrderContext {
+		if btn := findBtn([]string{"是(Y)", "确认下单", "确认买入", "确认卖出", "确定买入", "确定卖出", "是(&Y)", "确认", "确定", "是", "我知道了"}); btn != nil {
+			return "confirm", "", btn
+		}
+	}
+	return "none", "", nil
 }
 
 // ParseWin32HoldingsTSV parses tab-separated holdings copied from THS xiadan.exe, TDX, EastMoney, Fuyi, or 国投交易 tables.
