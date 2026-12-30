@@ -158,17 +158,21 @@ func enumChildWindows(root uintptr, fn func(child uintptr) bool) {
 }
 
 const (
-	wmSetText   = 0x000C
-	wmGetText   = 0x000D
-	wmSetFocus  = 0x0007
-	wmKillFocus = 0x0008
-	wmKeyDown   = 0x0100
-	wmKeyUp     = 0x0101
-	wmCommand   = 0x0111
-	emSetSel    = 0x00B1
-	wmPaste     = 0x0302
-	bmClick     = 0x00F5
-	enChange    = 0x0300
+	wmSetText     = 0x000C
+	wmGetText     = 0x000D
+	wmSetFocus    = 0x0007
+	wmKillFocus   = 0x0008
+	wmKeyDown     = 0x0100
+	wmKeyUp       = 0x0101
+	wmCommand     = 0x0111
+	wmLButtonDown = 0x0201
+	wmLButtonUp   = 0x0202
+	emSetSel      = 0x00B1
+	wmPaste       = 0x0302
+	bmClick       = 0x00F5
+	enKillFocus   = 0x0200
+	enChange      = 0x0300
+	enUpdate      = 0x0400
 
 	smtoBlock       = 0x0001
 	smtoAbortIfHung = 0x0002
@@ -449,12 +453,44 @@ func setControlText(hwnd uintptr, text string) {
 	}
 	_, _ = sendMsgTimeout(hwnd, wmSetText, 0, uintptr(unsafe.Pointer(u16)), 300)
 	runtime.KeepAlive(u16)
-	// Notify parent dialog with EN_CHANGE so xiadan.exe immediately refreshes quote/name for the code
+	// Notify parent dialog with EN_UPDATE + EN_CHANGE so xiadan.exe / TDX / 国投交易 immediately refreshes quote/name for the code
 	if parent, _, _ := procGetParent.Call(hwnd); parent != 0 {
 		ctrlID, _, _ := procGetDlgCtrlID.Call(hwnd)
-		wParam := (uintptr(enChange) << 16) | (ctrlID & 0xFFFF)
-		_, _ = sendMsgTimeout(parent, wmCommand, wParam, hwnd, 300)
+		_, _ = sendMsgTimeout(parent, wmCommand, (uintptr(enUpdate)<<16)|(ctrlID&0xFFFF), hwnd, 250)
+		_, _ = sendMsgTimeout(parent, wmCommand, (uintptr(enChange)<<16)|(ctrlID&0xFFFF), hwnd, 300)
 	}
+}
+
+func notifyEditBlur(hwnd, nextFocus uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	_, _ = sendMsgTimeout(hwnd, wmKillFocus, nextFocus, 0, 200)
+	if parent, _, _ := procGetParent.Call(hwnd); parent != 0 {
+		ctrlID, _, _ := procGetDlgCtrlID.Call(hwnd)
+		_, _ = sendMsgTimeout(parent, wmCommand, (uintptr(enKillFocus)<<16)|(ctrlID&0xFFFF), hwnd, 250)
+	}
+}
+
+func clickWin32Button(hwnd uintptr, cls string) {
+	if hwnd == 0 {
+		return
+	}
+	lc := strings.ToLower(strings.TrimSpace(cls))
+	if lc == "" || lc == "button" {
+		_, _ = sendMsgTimeout(hwnd, bmClick, 0, 0, 400)
+		return
+	}
+	// Custom skinned *Btn* control: send WM_LBUTTONDOWN + WM_LBUTTONUP at center
+	_, _, w, h, ok := getWindowRect(hwnd)
+	cx, cy := 12, 12
+	if ok && w > 4 && h > 4 {
+		cx, cy = w/2, h/2
+	}
+	lParam := uintptr((cy << 16) | (cx & 0xFFFF))
+	_, _ = sendMsgTimeout(hwnd, wmLButtonDown, 1, lParam, 250)
+	time.Sleep(25 * time.Millisecond)
+	_, _ = sendMsgTimeout(hwnd, wmLButtonUp, 0, lParam, 250)
 }
 
 func findChildByCtrlID(root uintptr, targetID int) uintptr {
@@ -658,6 +694,7 @@ func snapshotWin32ChildControls(root uintptr) ([]Win32ChildCtrl, string) {
 	}
 	var ctrls []Win32ChildCtrl
 	visEdits, visBtns, visStatics := 0, 0, 0
+	var btnSamples []string
 	enumChildWindows(root, func(child uintptr) bool {
 		visRaw, _, _ := procIsWindowVisible.Call(child)
 		vis := visRaw != 0
@@ -676,6 +713,9 @@ func snapshotWin32ChildControls(root uintptr) ([]Win32ChildCtrl, string) {
 				visEdits++
 			case isWin32ButtonClass(cls):
 				visBtns++
+				if clean := stripCNSpaces(txt); clean != "" && len(btnSamples) < 6 && len([]rune(clean)) <= 8 {
+					btnSamples = append(btnSamples, clean)
+				}
 			case strings.EqualFold(cls, "static"):
 				visStatics++
 			}
@@ -695,12 +735,16 @@ func snapshotWin32ChildControls(root uintptr) ([]Win32ChildCtrl, string) {
 		})
 		return true
 	})
-	diag := fmt.Sprintf("Edit=%d/Btn=%d/Static=%d/Total=%d", visEdits, visBtns, visStatics, len(ctrls))
+	btnDetail := fmt.Sprintf("Btn=%d", visBtns)
+	if len(btnSamples) > 0 {
+		btnDetail = fmt.Sprintf("Btn=%d[%s]", visBtns, strings.Join(btnSamples, ","))
+	}
+	diag := fmt.Sprintf("Edit=%d/%s/Static=%d/Total=%d", visEdits, btnDetail, visStatics, len(ctrls))
 	return ctrls, diag
 }
 
 // autoConfirmPopupDialogs automatically confirms entrust popups belonging STRICTLY to brokerPID
-// (supporting classic #32770 Win32 dialogs AND modern Qt/DirectUI/CEF top-level popups / in-window overlays)
+// (supporting classic #32770 Win32 dialogs, custom MFC/TDX Win32 dialogs in pure Go <2ms, AND modern Qt/DirectUI/CEF popups)
 // and dismisses/cancels rejection or session-lock dialogs (NEVER confirming an error/warning/password popup!).
 func autoConfirmPopupDialogs(ctx context.Context, mainHWND uintptr, brokerPID uint32, _ string, checkModernUI bool) string {
 	rejectKeywords := []string{
@@ -780,42 +824,32 @@ func autoConfirmPopupDialogs(ctx context.Context, mainHWND uintptr, brokerPID ui
 			continue
 		}
 
-		// Modern Qt / DirectUI / CEF popup confirmation & rejection detection (strictly scoped to brokerPID!)
-		if checkModernUI && brokerPID != 0 && ctx.Err() == nil {
+		// Pure-Go Win32 check for custom MFC / TDX / 国投交易 non-#32770 popups belonging strictly to brokerPID (<2ms, ZERO PowerShell!)
+		if brokerPID != 0 {
 			popups := findSamePIDVisibleWindows(brokerPID, mainHWND, 160, 90, 920, 700)
 			handledPopup := false
 			for _, popHWND := range popups {
-				pctx, cancel := context.WithTimeout(ctx, 2200*time.Millisecond)
-				pNodes, perr := ProbeUIATradeWindow(pctx, popHWND)
-				cancel()
-				if perr != nil || len(pNodes) == 0 {
-					continue
-				}
-				act, reason, clickBtn := InspectUIAPopupDialog(pNodes, false)
+				popTitle := strings.TrimSpace(getTopLevelWindowText(popHWND))
+				popCtrls, _ := snapshotWin32ChildControls(popHWND)
+				act, reason, clickHWND, clickCls := InspectWin32PopupControls(popTitle, popCtrls)
 				if act == "reject" {
 					if strings.Contains(reason, "锁定") || strings.Contains(reason, "重新输入密码") {
 						win32CacheAt = time.Time{}
 					}
-					if clickBtn != nil && isForegroundOwnedByPID(popHWND, brokerPID) {
-						clickScreenPoint(clickBtn.X+clickBtn.W/2, clickBtn.Y+clickBtn.H/2)
+					if clickHWND != 0 {
+						clickWin32Button(clickHWND, clickCls)
 					} else {
 						sendHotkey(popHWND, vkEscape)
 					}
 					return reason
 				}
-				if act == "confirm" && clickBtn != nil {
-					if !isForegroundOwnedByPID(popHWND, brokerPID) {
-						_, _, _ = procSetForegroundWindow.Call(popHWND)
-						time.Sleep(100 * time.Millisecond)
-					}
-					if isForegroundOwnedByPID(popHWND, brokerPID) {
-						clickScreenPoint(clickBtn.X+clickBtn.W/2, clickBtn.Y+clickBtn.H/2)
-						handledPopup = true
-						if maxAttempts < attempt+3 {
-							maxAttempts = attempt + 3
-							if maxAttempts > 6 {
-								maxAttempts = 6
-							}
+				if act == "confirm" && clickHWND != 0 {
+					clickWin32Button(clickHWND, clickCls)
+					handledPopup = true
+					if maxAttempts < attempt+4 {
+						maxAttempts = attempt + 4
+						if maxAttempts > 7 {
+							maxAttempts = 7
 						}
 					}
 					break
@@ -824,24 +858,68 @@ func autoConfirmPopupDialogs(ctx context.Context, mainHWND uintptr, brokerPID ui
 			if handledPopup {
 				continue
 			}
-			// Check once for an in-window modal confirmation overlay (e.g. 国投交易/安翼 embedded confirm card)
-			if !checkedInWindowOverlay && attempt == 1 && mainHWND != 0 {
-				checkedInWindowOverlay = true
-				mctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-				mNodes, merr := ProbeUIATradeWindow(mctx, mainHWND)
-				cancel()
-				if merr == nil && len(mNodes) > 0 {
-					act, reason, clickBtn := InspectUIAPopupDialog(mNodes, true)
+
+			// Modern Qt / DirectUI / CEF UIA popup confirmation (only when order ran via UIA and Win32 saw no controls!)
+			if checkModernUI && ctx.Err() == nil {
+				for _, popHWND := range popups {
+					pctx, cancel := context.WithTimeout(ctx, 2600*time.Millisecond)
+					pNodes, perr := ProbeUIATradeWindow(pctx, popHWND)
+					cancel()
+					if perr != nil || len(pNodes) == 0 {
+						continue
+					}
+					act, reason, clickBtn := InspectUIAPopupDialog(pNodes, false)
 					if act == "reject" {
-						if clickBtn != nil && isForegroundOwnedByPID(mainHWND, brokerPID) {
+						if strings.Contains(reason, "锁定") || strings.Contains(reason, "重新输入密码") {
+							win32CacheAt = time.Time{}
+						}
+						if clickBtn != nil && isForegroundOwnedByPID(popHWND, brokerPID) {
 							clickScreenPoint(clickBtn.X+clickBtn.W/2, clickBtn.Y+clickBtn.H/2)
+						} else {
+							sendHotkey(popHWND, vkEscape)
 						}
 						return reason
 					}
-					if act == "confirm" && clickBtn != nil && isForegroundOwnedByPID(mainHWND, brokerPID) {
-						clickScreenPoint(clickBtn.X+clickBtn.W/2, clickBtn.Y+clickBtn.H/2)
-						if maxAttempts < attempt+3 {
-							maxAttempts = attempt + 3
+					if act == "confirm" && clickBtn != nil {
+						if !isForegroundOwnedByPID(popHWND, brokerPID) {
+							_, _, _ = procSetForegroundWindow.Call(popHWND)
+							time.Sleep(100 * time.Millisecond)
+						}
+						if isForegroundOwnedByPID(popHWND, brokerPID) {
+							clickScreenPoint(clickBtn.X+clickBtn.W/2, clickBtn.Y+clickBtn.H/2)
+							handledPopup = true
+							if maxAttempts < attempt+3 {
+								maxAttempts = attempt + 3
+								if maxAttempts > 6 {
+									maxAttempts = 6
+								}
+							}
+						}
+						break
+					}
+				}
+				if handledPopup {
+					continue
+				}
+				// Check once for an in-window modal confirmation overlay (only for UIA-driven orders)
+				if !checkedInWindowOverlay && attempt == 1 && mainHWND != 0 {
+					checkedInWindowOverlay = true
+					mctx, cancel := context.WithTimeout(ctx, 2800*time.Millisecond)
+					mNodes, merr := ProbeUIATradeWindow(mctx, mainHWND)
+					cancel()
+					if merr == nil && len(mNodes) > 0 {
+						act, reason, clickBtn := InspectUIAPopupDialog(mNodes, true)
+						if act == "reject" {
+							if clickBtn != nil && isForegroundOwnedByPID(mainHWND, brokerPID) {
+								clickScreenPoint(clickBtn.X+clickBtn.W/2, clickBtn.Y+clickBtn.H/2)
+							}
+							return reason
+						}
+						if act == "confirm" && clickBtn != nil && isForegroundOwnedByPID(mainHWND, brokerPID) {
+							clickScreenPoint(clickBtn.X+clickBtn.W/2, clickBtn.Y+clickBtn.H/2)
+							if maxAttempts < attempt+3 {
+								maxAttempts = attempt + 3
+							}
 						}
 					}
 				}
@@ -1802,42 +1880,69 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 		return list
 	}
 
-	tryWin32OrderControls := func() (targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn uintptr, diag string, ok bool) {
+	tryWin32OrderControls := func(allowSideSwitch bool) (targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn uintptr, submitCls, diag string, ok bool) {
+		findClass := func(ctrls []Win32ChildCtrl, hwnd uintptr) string {
+			for _, c := range ctrls {
+				if c.HWND == hwnd {
+					return c.ClassName
+				}
+			}
+			return getClassName(hwnd)
+		}
 		for idx, h := range candidateHWNDs() {
 			ctrls, d := snapshotWin32ChildControls(h)
 			if idx == 0 {
 				diag = d
 			}
-			_, _, winW, _, _ := getWindowRect(h)
-			if c, p, q, s, found := FindWin32OrderControls(ctrls, req.Side, winW); found {
-				return h, c, p, q, s, d, true
+			winX, _, winW, _, _ := getWindowRect(h)
+			if c, p, q, s, found := FindWin32OrderControls(ctrls, req.Side, winX, winW); found {
+				return h, c, p, q, s, findClass(ctrls, s), d, true
+			}
+			if allowSideSwitch {
+				if tabHWND, tabCls := FindWin32SideSwitchButton(ctrls, req.Side, 0); tabHWND != 0 {
+					clickWin32Button(tabHWND, tabCls)
+					time.Sleep(200 * time.Millisecond)
+					ctrls2, d2 := snapshotWin32ChildControls(h)
+					if idx == 0 {
+						diag = d2
+					}
+					if c, p, q, s, found := FindWin32OrderControls(ctrls2, req.Side, winX, winW); found {
+						return h, c, p, q, s, findClass(ctrls2, s), d2, true
+					}
+				}
 			}
 		}
-		return info.HWND, 0, 0, 0, 0, diag, false
+		return info.HWND, 0, 0, 0, 0, "", diag, false
 	}
 
-	execWin32Order := func(targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn uintptr) error {
+	execWin32Order := func(targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn uintptr, submitCls string) error {
 		if !isWinEnabled(submitBtn) {
 			win32CacheAt = time.Time{}
 			return fmt.Errorf("券商下单按钮当前处于禁用状态（可能未登录或会话已锁定），请检查券商交易端")
 		}
 		fillWin32OrderInput(codeEdit, targetHWND, info.PID, code6, &touchedFocus, wasIconic)
+		notifyEditBlur(codeEdit, priceEdit)
 		time.Sleep(260 * time.Millisecond)
 		fillWin32OrderInput(priceEdit, targetHWND, info.PID, priceStr, &touchedFocus, wasIconic)
+		notifyEditBlur(priceEdit, qtyEdit)
 		time.Sleep(110 * time.Millisecond)
 		fillWin32OrderInput(qtyEdit, targetHWND, info.PID, qtyStr, &touchedFocus, wasIconic)
+		notifyEditBlur(qtyEdit, submitBtn)
 		time.Sleep(110 * time.Millisecond)
-		// Guard against async quote lookup in xiadan.exe overwriting priceEdit or qtyEdit right before click!
+		// Guard against async quote lookup in xiadan.exe / TDX / 国投交易 overwriting priceEdit or qtyEdit right before click!
 		if gotPx := strings.TrimSpace(getChildControlText(priceEdit)); gotPx != "" && gotPx != priceStr {
 			fillWin32OrderInput(priceEdit, targetHWND, info.PID, priceStr, &touchedFocus, wasIconic)
+			notifyEditBlur(priceEdit, qtyEdit)
 			time.Sleep(80 * time.Millisecond)
 		}
 		if gotQty := strings.TrimSpace(getChildControlText(qtyEdit)); gotQty != "" && gotQty != qtyStr {
 			fillWin32OrderInput(qtyEdit, targetHWND, info.PID, qtyStr, &touchedFocus, wasIconic)
+			notifyEditBlur(qtyEdit, submitBtn)
 			time.Sleep(80 * time.Millisecond)
 		}
-		_, _ = sendMsgTimeout(submitBtn, bmClick, 0, 0, 400)
-		if rejectReason := autoConfirmPopupDialogs(ctx, targetHWND, info.PID, info.WindowTitle, info.ClientKind != "ths_xiadan"); rejectReason != "" {
+		clickWin32Button(submitBtn, submitCls)
+		// Pure-Go Win32 popup confirmation handles BOTH #32770 AND custom MFC/TDX/国投交易 popups in <2ms without PowerShell!
+		if rejectReason := autoConfirmPopupDialogs(ctx, targetHWND, info.PID, info.WindowTitle, false); rejectReason != "" {
 			return fmt.Errorf("券商拒绝本次委托：%s", rejectReason)
 		}
 		return nil
@@ -1863,20 +1968,20 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 		win32OrderFailErr = ""
 	}
 
-	// ==================== PHASE 1: 100% SILENT Win32 Discovery (Zero Focus Stealing!) ====================
-	targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn, win32Diag, foundWin32 := tryWin32OrderControls()
-	if !foundWin32 && info.ClientKind != "modern_broker_ui" {
+	// ==================== PHASE 1: 100% SILENT Win32 Discovery (Zero Focus Stealing, Zero PowerShell!) ====================
+	targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn, submitCls, win32Diag, foundWin32 := tryWin32OrderControls(true)
+	if !foundWin32 {
 		// Send background F1/F2 PostMessage silently (never activates window!) then re-check Win32 controls
 		if req.Side == types.SideBuy {
 			sendHotkey(info.HWND, vkF1)
 		} else {
 			sendHotkey(info.HWND, vkF2)
 		}
-		time.Sleep(160 * time.Millisecond)
-		targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn, win32Diag, foundWin32 = tryWin32OrderControls()
+		time.Sleep(180 * time.Millisecond)
+		targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn, submitCls, win32Diag, foundWin32 = tryWin32OrderControls(false)
 	}
 	if foundWin32 {
-		if oerr := execWin32Order(targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn); oerr != nil {
+		if oerr := execWin32Order(targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn, submitCls); oerr != nil {
 			return types.Order{}, oerr
 		}
 		clearControlFailure()
@@ -1940,9 +2045,9 @@ func NativeWin32PlaceOrder(ctx context.Context, brokerID string, req types.Order
 		time.Sleep(260 * time.Millisecond)
 	}
 
-	targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn, win32Diag, foundWin32 = tryWin32OrderControls()
+	targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn, submitCls, win32Diag, foundWin32 = tryWin32OrderControls(true)
 	if foundWin32 {
-		if oerr := execWin32Order(targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn); oerr != nil {
+		if oerr := execWin32Order(targetHWND, codeEdit, priceEdit, qtyEdit, submitBtn, submitCls); oerr != nil {
 			return types.Order{}, oerr
 		}
 		clearControlFailure()

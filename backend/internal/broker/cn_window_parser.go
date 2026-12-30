@@ -833,10 +833,15 @@ func isWin32ButtonClass(cls string) bool {
 	return c == "button" || strings.Contains(c, "button") || strings.Contains(c, "btn")
 }
 
+func stripCNSpaces(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\u3000", " ")), "")
+}
+
 // FindWin32OrderControls locates the 3 visible order input controls (code, price, quantity) and the Buy/Sell
-// submit button using visible-only filtering, standard THS IDs, spatial GetWindowRect label-to-right matching,
-// and vertical 3-input stack fallback (for DirectUI/TDX skins with owner-drawn labels!).
-func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (codeHWND, priceHWND, qtyHWND, submitHWND uintptr, ok bool) {
+// submit button using visible-only filtering, standard THS IDs, window-relative HiDPI spatial label-to-right matching
+// (including clickable Button toggles such as 国投交易's 限价市价/数量金额), partial-label recovery,
+// best-aligned 3-row Edit stack fallback, and bottom submit button matching (including spaced or owner-drawn red buttons next to 清除).
+func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winX, winW int) (codeHWND, priceHWND, qtyHWND, submitHWND uintptr, ok bool) {
 	// Filter to visible controls only (eliminates hidden controls on inactive Sell/Cancel/Market tabs!)
 	vis := make([]Win32ChildCtrl, 0, len(ctrls))
 	for _, c := range ctrls {
@@ -902,18 +907,31 @@ func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (
 				continue
 			}
 			edits = append(edits, c)
-		} else if isWin32ButtonClass(c.ClassName) {
-			buttons = append(buttons, c)
-		} else if strings.TrimSpace(c.Text) != "" {
-			labels = append(labels, c)
+		} else {
+			if isWin32ButtonClass(c.ClassName) {
+				buttons = append(buttons, c)
+			}
+			// Include ANY visible non-Edit control with text (Static AND clickable Button toggles like 限价市价 / 数量金额!)
+			if stripCNSpaces(c.Text) != "" {
+				labels = append(labels, c)
+			}
 		}
 	}
 
+	isInOrderRegion := func(c Win32ChildCtrl) bool {
+		if winW <= 0 {
+			return true
+		}
+		relX := c.X - winX
+		// Order panel sits within the left/center 78% of the window (using window-relative X, safe on any monitor!)
+		return relX >= -20 && relX <= int(float64(winW)*0.78)
+	}
+
 	findEditByLabel := func(keywords []string, used map[uintptr]bool) (Win32ChildCtrl, bool) {
-		// 2a. Spatial right-hand match (immune to Z-order mismatch, spin buttons, or container nesting!)
+		// Pass 2: Spatial right-hand match (immune to Z-order mismatch, spin buttons, HiDPI, or Button-toggle labels!)
 		for _, lb := range labels {
-			t := strings.TrimSpace(lb.Text)
-			if len([]rune(t)) > 16 {
+			t := stripCNSpaces(lb.Text)
+			if t == "" || len([]rune(t)) > 16 {
 				continue
 			}
 			matched := false
@@ -931,13 +949,13 @@ func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (
 			bestScore := 999999
 			for ei, ed := range edits {
 				h := resolveEditable(ed)
-				if used[h] || ed.W < 36 || ed.H < 12 || ed.H > 58 {
+				if used[h] || ed.W < 30 || ed.H < 10 || ed.H > 96 {
 					continue
 				}
 				ecy := ed.Y + ed.H/2
 				dy := absInt(ecy - lcy)
 				dx := ed.X - lb.X
-				if dy <= 30 && dx >= -12 && dx <= 380 {
+				if dy <= 48 && dx >= -16 && dx <= 540 {
 					sc := dy*4 + dx
 					if sc < bestScore {
 						bestScore = sc
@@ -960,10 +978,10 @@ func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (
 		codeCtrl, hasCode = c, true
 		used[resolveEditable(c)] = true
 	}
-	priceKWs := []string{"买入价格", "限价市价", "委托价格", "价格"}
+	priceKWs := []string{"买入价格", "限价市价", "委托价格", "限价", "市价", "价格"}
 	qtyKWs := []string{"买入数量", "数量金额", "委托数量", "买入股数", "股数", "数量"}
 	if side == types.SideSell {
-		priceKWs = []string{"卖出价格", "限价市价", "委托价格", "价格"}
+		priceKWs = []string{"卖出价格", "限价市价", "委托价格", "限价", "市价", "价格"}
 		qtyKWs = []string{"卖出数量", "数量金额", "委托数量", "卖出股数", "股数", "数量"}
 	}
 	if p, okP := findEditByLabel(priceKWs, used); okP {
@@ -975,15 +993,52 @@ func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (
 		used[resolveEditable(q)] = true
 	}
 
-	// Pass 3: Owner-drawn label fallback — find a clean 3-row vertical stack of visible Edit boxes
-	// (common in DirectUI/TDX dark skins like 国投交易/安翼 where Static labels are painted on canvas!)
+	// Pass 3a: Partial-label recovery — if codeCtrl was anchored by label (e.g. 证券代码 Static)
+	// while price/qty labels are owner-drawn or custom widgets, locate the 2 stacked Edits directly beneath codeCtrl!
+	if hasCode && (!hasPrice || !hasQty) {
+		var below []Win32ChildCtrl
+		for _, ed := range edits {
+			h := resolveEditable(ed)
+			if h == resolveEditable(codeCtrl) {
+				continue
+			}
+			if ed.W >= 36 && ed.W <= 560 && ed.H >= 12 && ed.H <= 96 &&
+				ed.Y > codeCtrl.Y+12 && ed.Y <= codeCtrl.Y+420 &&
+				absInt(ed.X-codeCtrl.X) <= 130 {
+				below = append(below, ed)
+			}
+		}
+		sort.SliceStable(below, func(i, j int) bool {
+			if below[i].Y != below[j].Y {
+				return below[i].Y < below[j].Y
+			}
+			return below[i].X < below[j].X
+		})
+		if !hasPrice && !hasQty && len(below) >= 2 {
+			priceCtrl, hasPrice = below[0], true
+			qtyCtrl, hasQty = below[1], true
+		} else if !hasPrice && hasQty {
+			for _, ed := range below {
+				if ed.Y < qtyCtrl.Y && resolveEditable(ed) != resolveEditable(qtyCtrl) {
+					priceCtrl, hasPrice = ed, true
+					break
+				}
+			}
+		} else if hasPrice && !hasQty {
+			for _, ed := range below {
+				if ed.Y > priceCtrl.Y && resolveEditable(ed) != resolveEditable(priceCtrl) {
+					qtyCtrl, hasQty = ed, true
+					break
+				}
+			}
+		}
+	}
+
+	// Pass 3b: Full 3-row vertical Edit stack fallback (handles owner-drawn labels AND HiDPI + left "-" spin button offset!)
 	if (!hasCode || !hasPrice || !hasQty) && len(edits) >= 3 {
 		var cand []Win32ChildCtrl
 		for _, ed := range edits {
-			if ed.W >= 55 && ed.W <= 360 && ed.H >= 14 && ed.H <= 54 {
-				if winW > 0 && ed.X > int(float64(winW)*0.72) {
-					continue
-				}
+			if ed.W >= 40 && ed.W <= 560 && ed.H >= 12 && ed.H <= 96 && isInOrderRegion(ed) {
 				cand = append(cand, ed)
 			}
 		}
@@ -993,21 +1048,33 @@ func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (
 			}
 			return cand[i].X < cand[j].X
 		})
+		bestPenalty := 999999
+		var bestStack [3]Win32ChildCtrl
+		foundStack := false
 		for i := 0; i < len(cand); i++ {
-			var stack []Win32ChildCtrl
-			stack = append(stack, cand[i])
-			for j := i + 1; j < len(cand) && len(stack) < 3; j++ {
-				prev := stack[len(stack)-1]
-				gapY := cand[j].Y - prev.Y
-				if absInt(cand[j].X-cand[i].X) <= 45 && gapY >= 20 && gapY <= 125 {
-					stack = append(stack, cand[j])
+			for j := i + 1; j < len(cand); j++ {
+				gap1 := cand[j].Y - cand[i].Y
+				if gap1 < 16 || gap1 > 240 || absInt(cand[j].X-cand[i].X) > 120 {
+					continue
+				}
+				for k := j + 1; k < len(cand); k++ {
+					gap2 := cand[k].Y - cand[j].Y
+					if gap2 < 16 || gap2 > 240 || absInt(cand[k].X-cand[j].X) > 120 || absInt(cand[k].X-cand[i].X) > 120 {
+						continue
+					}
+					// Prefer evenly spaced, well-aligned 3-row order stack over stray top search bars!
+					pen := absInt(gap1-gap2)*3 + absInt(cand[j].X-cand[k].X)*2 + absInt(cand[i].X-cand[j].X)
+					if pen < bestPenalty {
+						bestPenalty = pen
+						bestStack = [3]Win32ChildCtrl{cand[i], cand[j], cand[k]}
+						foundStack = true
+					}
 				}
 			}
-			if len(stack) == 3 {
-				codeCtrl, priceCtrl, qtyCtrl = stack[0], stack[1], stack[2]
-				hasCode, hasPrice, hasQty = true, true, true
-				break
-			}
+		}
+		if foundStack {
+			codeCtrl, priceCtrl, qtyCtrl = bestStack[0], bestStack[1], bestStack[2]
+			hasCode, hasPrice, hasQty = true, true, true
 		}
 	}
 
@@ -1021,15 +1088,25 @@ func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (
 		qtyHWND = resolveEditable(qtyCtrl)
 	}
 
-	// Pass 4: Exact Submit Button Matching (visible button only, strongly preferring button BELOW qtyCtrl!)
-	wantBtns := []string{"买入下单", "确认买入", "立即买入", "买入(B)", "买入", "下单"}
+	// Pass 4: Exact Submit Button Matching (visible button strictly BELOW codeCtrl, strongly preferring below qtyCtrl!)
+	wantBtns := []string{"买入下单", "确认买入", "立即买入", "买入(B)", "买入[B]", "买入", "下单"}
 	if side == types.SideSell {
-		wantBtns = []string{"卖出下单", "确认卖出", "立即卖出", "卖出(S)", "卖出", "下单"}
+		wantBtns = []string{"卖出下单", "确认卖出", "立即卖出", "卖出(S)", "卖出[S]", "卖出", "下单"}
 	}
 	bestBtnScore := -1
-	for _, b := range buttons {
-		name := strings.TrimSpace(b.Text)
-		if name == "" || strings.Contains(name, "[F1]") || strings.Contains(name, "[F2]") || strings.Contains(name, "撤") || strings.Contains(name, "清除") {
+	var clearBtn *Win32ChildCtrl
+	for i := range buttons {
+		b := buttons[i]
+		name := stripCNSpaces(b.Text)
+		if name == "清除" || name == "重置" || name == "清空" {
+			cp := b
+			clearBtn = &cp
+		}
+		if name == "" || strings.Contains(name, "[F1]") || strings.Contains(name, "[F2]") || strings.Contains(name, "撤") || strings.Contains(name, "清除") || strings.Contains(name, "重置") {
+			continue
+		}
+		// Never mistake a top 买入/卖出 tab above 证券代码 for the submit button!
+		if hasCode && b.Y < codeCtrl.Y {
 			continue
 		}
 		sc := 0
@@ -1046,11 +1123,14 @@ func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (
 		if sc == 0 {
 			continue
 		}
-		if hasQty && b.Y >= qtyCtrl.Y+qtyCtrl.H-8 {
-			sc += 60
-		} else if hasCode && b.Y < codeCtrl.Y {
-			// Penalize top "买入/卖出" tab buttons sitting ABOVE the stock code input!
-			sc -= 40
+		if hasQty && b.Y >= qtyCtrl.Y+qtyCtrl.H-12 {
+			sc += 80
+		}
+		if clearBtn != nil && absInt(b.Y-clearBtn.Y) <= 24 && b.X > clearBtn.X {
+			sc += 40
+		}
+		if hasCode && absInt(b.X-codeCtrl.X) <= 260 {
+			sc += 20
 		}
 		if b.W >= 72 {
 			sc += 12
@@ -1061,8 +1141,162 @@ func FindWin32OrderControls(ctrls []Win32ChildCtrl, side types.Side, winW int) (
 		}
 	}
 
+	// Pass 4b: Owner-drawn (BS_OWNERDRAW) prominent action button fallback directly below qtyCtrl
+	// (handles dark-skinned MFC/TDX clients like 国投交易 where the red 买入 / blue 卖出 button paints its own label!)
+	if submitHWND == 0 && hasCode && hasPrice && hasQty {
+		bestOwnerScore := -1
+		for _, b := range buttons {
+			if !b.Enabled || b.W < 76 || b.H < 22 || b.H > 96 {
+				continue
+			}
+			name := stripCNSpaces(b.Text)
+			// Skip buttons with unrelated non-empty text (like 清除, 全部, 1/2, 撤买, 撤卖, 全撤)
+			if name != "" {
+				continue
+			}
+			if b.Y < qtyCtrl.Y+qtyCtrl.H-6 || b.Y > qtyCtrl.Y+300 {
+				continue
+			}
+			if b.X < codeCtrl.X-180 || b.X > codeCtrl.X+codeCtrl.W+220 {
+				continue
+			}
+			sc := b.W
+			if clearBtn != nil && absInt(b.Y-clearBtn.Y) <= 28 && b.X > clearBtn.X {
+				sc += 400
+			}
+			if sc > bestOwnerScore {
+				bestOwnerScore = sc
+				submitHWND = b.HWND
+			}
+		}
+	}
+
 	ok = codeHWND != 0 && priceHWND != 0 && qtyHWND != 0 && submitHWND != 0
 	return
+}
+
+// FindWin32SideSwitchButton locates a visible top "买入"/"卖出" tab or left sidebar "买入[F1]"/"卖出[F2]"
+// Win32 control when the broker panel needs to switch sides before submitting an order.
+func FindWin32SideSwitchButton(ctrls []Win32ChildCtrl, side types.Side, codeY int) (uintptr, string) {
+	tabWord := "买入"
+	hotkeyWord := "买入[F1]"
+	if side == types.SideSell {
+		tabWord = "卖出"
+		hotkeyWord = "卖出[F2]"
+	}
+	var bestHWND uintptr
+	var bestCls string
+	bestScore := -1
+	for _, c := range ctrls {
+		if !c.Visible || !c.Enabled || c.HWND == 0 || c.W <= 0 || c.H <= 0 {
+			continue
+		}
+		t := stripCNSpaces(c.Text)
+		if t == "" || strings.Contains(t, "撤") {
+			continue
+		}
+		sc := 0
+		if strings.Contains(t, hotkeyWord) {
+			sc = 90
+		} else if t == tabWord {
+			if codeY > 0 && c.Y < codeY {
+				sc = 120
+			} else if codeY == 0 && isWin32ButtonClass(c.ClassName) {
+				sc = 60
+			}
+		}
+		if sc > bestScore {
+			bestScore = sc
+			bestHWND = c.HWND
+			bestCls = c.ClassName
+		}
+	}
+	return bestHWND, bestCls
+}
+
+// InspectWin32PopupControls classifies a separate visible Win32 popup window belonging strictly to brokerPID
+// (both standard #32770 dialogs AND custom MFC/TDX/安翼 dialog classes) in pure Go with zero PowerShell.
+func InspectWin32PopupControls(dialogTitle string, ctrls []Win32ChildCtrl) (action string, reason string, clickHWND uintptr, clickClass string) {
+	loginKeywords := []string{"用户登录", "交易登录", "通讯密码", "重新登录", "请输入密码", "交易密码", "会话超时", "界面锁定", "解锁"}
+	rejectKeywords := []string{
+		"不足", "失败", "错误", "非交易", "无效", "超出", "停牌", "锁定", "禁止", "不能", "未开通", "限售",
+		"超时", "重新登录", "未登录", "断开", "未连接", "休市", "废单", "涨停", "跌停", "冻结", "整数倍", "权限", "异常", "解锁",
+	}
+
+	var texts []string
+	if t := strings.TrimSpace(dialogTitle); t != "" {
+		texts = append(texts, t)
+	}
+	var visBtns []Win32ChildCtrl
+	for _, c := range ctrls {
+		if !c.Visible || c.HWND == 0 {
+			continue
+		}
+		if isWin32ButtonClass(c.ClassName) {
+			visBtns = append(visBtns, c)
+		}
+		if txt := strings.TrimSpace(c.Text); txt != "" && !isWin32ButtonClass(c.ClassName) {
+			texts = append(texts, txt)
+		}
+	}
+	if len(texts) == 0 && len(visBtns) == 0 {
+		return "none", "", 0, ""
+	}
+	combined := strings.Join(texts, " ")
+	// Never mistake a detached main trading panel for a popup dialog!
+	if strings.Contains(combined, "账户简况") || strings.Contains(combined, "持仓/查询") || strings.Contains(combined, "证券总额") {
+		return "none", "", 0, ""
+	}
+
+	findBtn := func(keywords []string) (uintptr, string) {
+		for _, kw := range keywords {
+			for _, b := range visBtns {
+				if !b.Enabled {
+					continue
+				}
+				name := stripCNSpaces(b.Text)
+				if name == kw || (strings.Contains(name, kw) && len([]rune(name)) <= 8) {
+					return b.HWND, b.ClassName
+				}
+			}
+		}
+		return 0, ""
+	}
+
+	for _, lkw := range loginKeywords {
+		if strings.Contains(combined, lkw) {
+			return "reject", "券商客户端会话已锁定或需要重新输入密码登录，请在券商窗口完成登录后自动恢复", 0, ""
+		}
+	}
+
+	hasSuccessHint := strings.Contains(combined, "委托成功") || strings.Contains(combined, "合同编号") || strings.Contains(combined, "委托已提交")
+	if !hasSuccessHint {
+		for _, rkw := range rejectKeywords {
+			if strings.Contains(combined, rkw) {
+				bestMsg := ""
+				for _, seg := range texts {
+					if strings.Contains(seg, rkw) && len([]rune(seg)) > len([]rune(bestMsg)) && len([]rune(seg)) <= 140 {
+						bestMsg = seg
+					}
+				}
+				if bestMsg == "" {
+					bestMsg = combined
+				}
+				h, cls := findBtn([]string{"取消", "否(N)", "关闭", "我知道了", "确定", "好的"})
+				return "reject", strings.TrimSpace(bestMsg), h, cls
+			}
+		}
+	}
+
+	hasOrderContext := hasSuccessHint || strings.Contains(combined, "委托") || strings.Contains(combined, "买入") ||
+		strings.Contains(combined, "卖出") || strings.Contains(combined, "确认") ||
+		strings.Contains(combined, "数量") || strings.Contains(combined, "价格") || strings.Contains(combined, "提示")
+	if hasOrderContext {
+		if h, cls := findBtn([]string{"是(Y)", "确认下单", "确认买入", "确认卖出", "确定买入", "确定卖出", "是(&Y)", "确认", "确定", "是", "我知道了"}); h != 0 {
+			return "confirm", "", h, cls
+		}
+	}
+	return "none", "", 0, ""
 }
 
 // FindUIASideSwitchTab locates the top "买入"/"卖出" tab or left sidebar "买入[F1]"/"卖出[F2]" node

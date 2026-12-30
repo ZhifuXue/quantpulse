@@ -430,18 +430,18 @@ func probeUIABrokerWindow(ctx context.Context, hwnd uintptr, tradeOnly bool) ([]
 	if hwnd == 0 {
 		return nil, fmt.Errorf("无效窗口句柄")
 	}
-	timeout := 8500 * time.Millisecond
+	timeout := 11000 * time.Millisecond
 	if tradeOnly {
-		timeout = 6500 * time.Millisecond
+		timeout = 9500 * time.Millisecond
 	}
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	skipHeavy := "$false"
-	maxVis, maxEmit, maxDepth := 2200, 1600, 16
+	maxVis, maxEmit, maxDepth := 1800, 1400, 14
 	if tradeOnly {
 		skipHeavy = "$true"
-		maxVis, maxEmit, maxDepth = 480, 320, 12
+		maxVis, maxEmit, maxDepth = 300, 220, 10
 	}
 
 	psScript := fmt.Sprintf(`
@@ -457,78 +457,88 @@ try {
   }
 } catch {}
 
+$cr = New-Object System.Windows.Automation.CacheRequest
+$cr.TreeScope = [System.Windows.Automation.TreeScope]::Element
+$cr.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::NameProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)
+$cr.Add([System.Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty)
+
 $out = New-Object System.Collections.Generic.List[object]
-$interactiveTypes = @('Edit','ComboBox','Spinner','Document','Custom','Pane','Button','TabItem','ListItem')
+$interactiveTypes = @('Edit','ComboBox','Spinner','Document','Custom','Pane','Button','TabItem')
 
 function Invoke-UiaWalk($walker, [int]$maxV, [int]$maxE, [int]$maxD, [bool]$skipHeavyGrids) {
   $q = New-Object System.Collections.Queue
   $q.Enqueue(@($root, 0))
   $visited = 0
-  while ($q.Count -gt 0 -and $visited -lt $maxV -and $out.Count -lt $maxE) {
-    $pair = $q.Dequeue()
-    $cur = $pair[0]
-    $depth = [int]$pair[1]
-    $child = $null
-    try { $child = $walker.GetFirstChild($cur) } catch { $child = $null }
-    while ($null -ne $child -and $visited -lt $maxV -and $out.Count -lt $maxE) {
-      $visited++
-      $ct = ''
-      $nm = ''
-      $aid = ''
-      $val = ''
-      $foc = $false
-      $hasVP = $false
-      $hasIP = $false
-      $x = 0; $y = 0; $w = 0; $h = 0
-      $skipSub = $false
-      try {
-        $ct = $child.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-        $nm = [string]$child.Current.Name
-        $aid = [string]$child.Current.AutomationId
-        $foc = [bool]$child.Current.IsKeyboardFocusable
-        if ($ct -eq 'MenuBar' -or $ct -eq 'ScrollBar' -or $ct -eq 'TitleBar' -or $ct -eq 'StatusBar') {
-          $skipSub = $true
-        } elseif ($skipHeavyGrids -and ($ct -eq 'DataGrid' -or $ct -eq 'Table' -or $ct -eq 'List')) {
-          $skipSub = $true
+  $scope = $cr.Activate()
+  try {
+    while ($q.Count -gt 0 -and $visited -lt $maxV -and $out.Count -lt $maxE) {
+      $pair = $q.Dequeue()
+      $cur = $pair[0]
+      $depth = [int]$pair[1]
+      $child = $null
+      try { $child = $walker.GetFirstChild($cur) } catch { $child = $null }
+      while ($null -ne $child -and $visited -lt $maxV -and $out.Count -lt $maxE) {
+        $visited++
+        $ct = ''
+        $nm = ''
+        $aid = ''
+        $val = ''
+        $foc = $false
+        $hasVP = $false
+        $hasIP = $false
+        $x = 0; $y = 0; $w = 0; $h = 0
+        $skipSub = $false
+        try {
+          $ct = $child.Cached.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+          $nm = [string]$child.Cached.Name
+          $aid = [string]$child.Cached.AutomationId
+          $foc = [bool]$child.Cached.IsKeyboardFocusable
+          if ($ct -eq 'MenuBar' -or $ct -eq 'ScrollBar' -or $ct -eq 'TitleBar' -or $ct -eq 'StatusBar') {
+            $skipSub = $true
+          } elseif ($skipHeavyGrids -and ($ct -eq 'DataGrid' -or $ct -eq 'Table' -or $ct -eq 'List')) {
+            $skipSub = $true
+          }
+          $rc = $child.Cached.BoundingRectangle
+          if (-not $rc.IsEmpty -and -not [Double]::IsInfinity($rc.X) -and -not [Double]::IsNaN($rc.X)) {
+            $x = [int][Math]::Round($rc.X)
+            $y = [int][Math]::Round($rc.Y)
+            $w = [int][Math]::Round($rc.Width)
+            $h = [int][Math]::Round($rc.Height)
+          }
+          if ($ct -eq 'Edit' -or $ct -eq 'ComboBox' -or $ct -eq 'Spinner' -or $ct -eq 'Document' -or ($foc -and ($ct -eq 'Custom' -or $ct -eq 'Pane'))) {
+            try {
+              $vp = $null
+              if ($child.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
+                $hasVP = $true
+                $val = [string]$vp.Current.Value
+              }
+            } catch {}
+          }
+          if ($ct -eq 'Button' -or ($interactiveTypes -contains $ct -and -not [string]::IsNullOrWhiteSpace($nm))) {
+            if ($ct -eq 'Button') { $hasIP = $true }
+          }
+          $keep = (-not [string]::IsNullOrWhiteSpace($nm)) -or (-not [string]::IsNullOrWhiteSpace($val)) -or $hasVP -or $hasIP -or $foc -or ($ct -eq 'Edit') -or ($ct -eq 'Button') -or ($ct -eq 'ComboBox') -or ($ct -eq 'Spinner')
+          if ($keep -and -not ($ct -eq 'ScrollBar' -or $ct -eq 'Thumb')) {
+            $out.Add([PSCustomObject]@{ t=$ct; n=$nm; v=$val; id=$aid; x=$x; y=$y; w=$w; h=$h; f=$foc; vp=$hasVP; ip=$hasIP }) | Out-Null
+          }
+        } catch {}
+        if (-not $skipSub -and $depth -lt $maxD) {
+          $q.Enqueue(@($child, ($depth + 1)))
         }
-        $rc = $child.Current.BoundingRectangle
-        if (-not $rc.IsEmpty -and -not [Double]::IsInfinity($rc.X) -and -not [Double]::IsNaN($rc.X)) {
-          $x = [int][Math]::Round($rc.X)
-          $y = [int][Math]::Round($rc.Y)
-          $w = [int][Math]::Round($rc.Width)
-          $h = [int][Math]::Round($rc.Height)
-        }
-        if ($interactiveTypes -contains $ct) {
-          try {
-            $vp = $null
-            if ($child.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
-              $hasVP = $true
-              $val = [string]$vp.Current.Value
-            }
-          } catch {}
-          try {
-            $ip = $null
-            if ($child.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$ip) -and $null -ne $ip) {
-              $hasIP = $true
-            }
-          } catch {}
-        }
-        $keep = (-not [string]::IsNullOrWhiteSpace($nm)) -or (-not [string]::IsNullOrWhiteSpace($val)) -or $hasVP -or $hasIP -or $foc -or ($ct -eq 'Edit') -or ($ct -eq 'Button') -or ($ct -eq 'ComboBox') -or ($ct -eq 'Spinner')
-        if ($keep -and -not ($ct -eq 'ScrollBar' -or $ct -eq 'Thumb')) {
-          $out.Add([PSCustomObject]@{ t=$ct; n=$nm; v=$val; id=$aid; x=$x; y=$y; w=$w; h=$h; f=$foc; vp=$hasVP; ip=$hasIP }) | Out-Null
-        }
-      } catch {}
-      if (-not $skipSub -and $depth -lt $maxD) {
-        $q.Enqueue(@($child, ($depth + 1)))
+        try { $child = $walker.GetNextSibling($child) } catch { $child = $null }
       }
-      try { $child = $walker.GetNextSibling($child) } catch { $child = $null }
     }
+  } finally {
+    if ($null -ne $scope) { $scope.Dispose() }
   }
 }
 
 Invoke-UiaWalk ([System.Windows.Automation.TreeWalker]::ControlViewWalker) %d %d %d %s
 if ($out.Count -lt 4) {
-  Invoke-UiaWalk ([System.Windows.Automation.TreeWalker]::RawViewWalker) 380 240 12 %s
+  Invoke-UiaWalk ([System.Windows.Automation.TreeWalker]::RawViewWalker) 260 180 10 %s
 }
 
 $res = @{ root=$rootRect; nodes=@($out.ToArray()) }

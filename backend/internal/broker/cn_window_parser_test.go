@@ -418,7 +418,7 @@ func TestFindWin32OrderControls_THSHiddenTabsAndGuotouComboAndOwnerDrawn(t *test
 		{HWND: 2003, ClassName: "Edit", CtrlID: 0x40A, X: 200, Y: 180, W: 120, H: 24, Visible: true, Enabled: true},
 		{HWND: 2004, ClassName: "Button", Text: "买入", CtrlID: 0x3EE, X: 220, Y: 240, W: 100, H: 32, Visible: true, Enabled: true},
 	}
-	c, p, q, s, ok := FindWin32OrderControls(thsCtrls, types.SideBuy, 1280)
+	c, p, q, s, ok := FindWin32OrderControls(thsCtrls, types.SideBuy, 0, 1280)
 	if !ok || c != 2001 || p != 2002 || q != 2003 || s != 2004 {
 		t.Fatalf("THS visible-only lookup got (%d,%d,%d,%d,%v), want (2001,2002,2003,2004,true)", c, p, q, s, ok)
 	}
@@ -435,25 +435,87 @@ func TestFindWin32OrderControls_THSHiddenTabsAndGuotouComboAndOwnerDrawn(t *test
 		{HWND: 3030, ClassName: "Static", Text: "数量金额", X: 220, Y: 315, W: 64, H: 22, Visible: true, Enabled: true},
 		{HWND: 3031, ClassName: "RichEdit20W", X: 295, Y: 312, W: 140, H: 28, Visible: true, Enabled: true},
 		{HWND: 3040, ClassName: "Button", Text: "清除", X: 220, Y: 400, W: 70, H: 36, Visible: true, Enabled: true},
-		{HWND: 3041, ClassName: "Button", Text: "买入", X: 310, Y: 400, W: 130, H: 36, Visible: true, Enabled: true},
+		{HWND: 3041, ClassName: "Button", Text: "买  入", X: 310, Y: 400, W: 130, H: 36, Visible: true, Enabled: true},
 	}
-	c, p, q, s, ok = FindWin32OrderControls(guotouWin32, types.SideBuy, 1280)
+	c, p, q, s, ok = FindWin32OrderControls(guotouWin32, types.SideBuy, 0, 1280)
 	if !ok || c != 3012 || p != 3021 || q != 3031 || s != 3041 {
 		t.Fatalf("Guotou Win32 spatial lookup got (%d,%d,%d,%d,%v), want (3012,3021,3031,3041,true)", c, p, q, s, ok)
 	}
 
-	// Case C: Owner-drawn labels (ZERO Static label controls, 3 vertically stacked Edit boxes + bottom 买入 button)
-	ownerDrawn := []Win32ChildCtrl{
-		{HWND: 4001, ClassName: "Edit", X: 300, Y: 192, W: 140, H: 28, Visible: true, Enabled: true},
-		{HWND: 4002, ClassName: "Edit", X: 300, Y: 252, W: 140, H: 28, Visible: true, Enabled: true},
-		{HWND: 4003, ClassName: "Edit", X: 300, Y: 312, W: 140, H: 28, Visible: true, Enabled: true},
-		// Right-side search box (should be ignored via X > 0.72*winW)
-		{HWND: 4099, ClassName: "Edit", X: 1050, Y: 40, W: 150, H: 24, Visible: true, Enabled: true},
-		{HWND: 4010, ClassName: "Button", Text: "买入", X: 310, Y: 400, W: 130, H: 36, Visible: true, Enabled: true},
+	// Case C: Owner-drawn labels on a centered/second-monitor window (winX=650, winW=1100!) + HiDPI 150%
+	// with 4 visible Edits (1 top search bar + 3 order inputs with "-" spin button shifting X by +55px and gapY=145px)
+	// AND owner-drawn empty-text red 买入 submit button right of 清除!
+	guotouHiDPI := []Win32ChildCtrl{
+		// Stray top-right Edit (4th Edit in window!)
+		{HWND: 4099, ClassName: "Edit", X: 650 + 880, Y: 40, W: 150, H: 32, Visible: true, Enabled: true},
+		// Top tabs above code input (must NOT be chosen as submit button!)
+		{HWND: 4101, ClassName: "Button", Text: "买入", X: 650 + 220, Y: 140, W: 130, H: 38, Visible: true, Enabled: true},
+		{HWND: 4102, ClassName: "Button", Text: "卖出", X: 650 + 360, Y: 140, W: 130, H: 38, Visible: true, Enabled: true},
+		// 3 order Edit controls at 150% DPI (price & qty shifted right by +55px due to "-" spin button, gapY=145px!)
+		{HWND: 4001, ClassName: "Edit", X: 650 + 300, Y: 220, W: 190, H: 40, Visible: true, Enabled: true},
+		{HWND: 4002, ClassName: "Edit", X: 650 + 355, Y: 365, W: 145, H: 40, Visible: true, Enabled: true},
+		{HWND: 4003, ClassName: "Edit", X: 650 + 355, Y: 510, W: 145, H: 40, Visible: true, Enabled: true},
+		// Quick-ratio + Clear + Owner-drawn red Buy button (empty Win32 text!)
+		{HWND: 4008, ClassName: "Button", Text: "全部", X: 650 + 220, Y: 580, W: 60, H: 30, Visible: true, Enabled: true},
+		{HWND: 4009, ClassName: "Button", Text: "清除", X: 650 + 220, Y: 635, W: 95, H: 48, Visible: true, Enabled: true},
+		{HWND: 4010, ClassName: "Button", Text: "", X: 650 + 330, Y: 635, W: 195, H: 48, Visible: true, Enabled: true},
 	}
-	c, p, q, s, ok = FindWin32OrderControls(ownerDrawn, types.SideBuy, 1280)
+	c, p, q, s, ok = FindWin32OrderControls(guotouHiDPI, types.SideBuy, 650, 1100)
 	if !ok || c != 4001 || p != 4002 || q != 4003 || s != 4010 {
-		t.Fatalf("Owner-drawn 3-row stack lookup got (%d,%d,%d,%d,%v), want (4001,4002,4003,4010,true)", c, p, q, s, ok)
+		t.Fatalf("HiDPI centered Guotou owner-drawn lookup got (%d,%d,%d,%d,%v), want (4001,4002,4003,4010,true)", c, p, q, s, ok)
+	}
+
+	// Case D: Clickable Button toggles for 限价市价 & 数量金额 (国投交易 actual toggle labels!)
+	guotouToggles := []Win32ChildCtrl{
+		{HWND: 5001, ClassName: "Static", Text: "证券代码", X: 820, Y: 220, W: 90, H: 32, Visible: true, Enabled: true},
+		{HWND: 5002, ClassName: "Edit", X: 930, Y: 218, W: 180, H: 38, Visible: true, Enabled: true},
+		{HWND: 5003, ClassName: "Button", Text: "限价市价", X: 820, Y: 365, W: 90, H: 32, Visible: true, Enabled: true},
+		{HWND: 5004, ClassName: "Edit", X: 965, Y: 363, W: 150, H: 38, Visible: true, Enabled: true},
+		{HWND: 5005, ClassName: "Button", Text: "数量金额", X: 820, Y: 510, W: 90, H: 32, Visible: true, Enabled: true},
+		{HWND: 5006, ClassName: "Edit", X: 965, Y: 508, W: 150, H: 38, Visible: true, Enabled: true},
+		{HWND: 5007, ClassName: "Button", Text: "卖出", X: 940, Y: 620, W: 180, H: 46, Visible: true, Enabled: true},
+	}
+	c, p, q, s, ok = FindWin32OrderControls(guotouToggles, types.SideSell, 600, 1200)
+	if !ok || c != 5002 || p != 5004 || q != 5006 || s != 5007 {
+		t.Fatalf("Guotou Button-toggle label lookup got (%d,%d,%d,%d,%v), want (5002,5004,5006,5007,true)", c, p, q, s, ok)
+	}
+
+	// Verify FindWin32SideSwitchButton locates top 卖出 tab when switching sides
+	tabH, _ := FindWin32SideSwitchButton(guotouHiDPI, types.SideSell, 220)
+	if tabH != 4102 {
+		t.Fatalf("FindWin32SideSwitchButton(SideSell) = %d, want 4102", tabH)
+	}
+}
+
+func TestInspectWin32PopupControls_CustomMFCDialogs(t *testing.T) {
+	// 1. Custom MFC/TDX order confirmation popup -> confirm!
+	confirmCtrls := []Win32ChildCtrl{
+		{HWND: 6001, ClassName: "Static", Text: "买入委托确认：601919 价格 19.24 数量 100股", Visible: true, Enabled: true},
+		{HWND: 6002, ClassName: "Button", Text: "确 认", Visible: true, Enabled: true},
+		{HWND: 6003, ClassName: "Button", Text: "取 消", Visible: true, Enabled: true},
+	}
+	act, reason, h, _ := InspectWin32PopupControls("委托确认", confirmCtrls)
+	if act != "confirm" || reason != "" || h != 6002 {
+		t.Fatalf("InspectWin32PopupControls confirm got (%q,%q,%d), want (confirm,'',6002)", act, reason, h)
+	}
+
+	// 2. Rejection popup -> reject + dismiss button (NEVER confirms!)
+	rejectCtrls := []Win32ChildCtrl{
+		{HWND: 6011, ClassName: "Static", Text: "委托失败：可用资金不足", Visible: true, Enabled: true},
+		{HWND: 6012, ClassName: "Button", Text: "确定", Visible: true, Enabled: true},
+	}
+	act, reason, h, _ = InspectWin32PopupControls("提示", rejectCtrls)
+	if act != "reject" || !strings.Contains(reason, "可用资金不足") || h != 6012 {
+		t.Fatalf("InspectWin32PopupControls reject got (%q,%q,%d), want reject/6012", act, reason, h)
+	}
+
+	// 3. Full detached trade frame containing 账户简况 must NEVER be treated as a popup!
+	mainFrameCtrls := []Win32ChildCtrl{
+		{HWND: 6021, ClassName: "Static", Text: "账户简况", Visible: true, Enabled: true},
+		{HWND: 6022, ClassName: "Button", Text: "确认", Visible: true, Enabled: true},
+	}
+	if act, _, _, _ = InspectWin32PopupControls("国投交易", mainFrameCtrls); act != "none" {
+		t.Fatalf("expected detached trade panel InspectWin32PopupControls = none, got %q", act)
 	}
 }
 
